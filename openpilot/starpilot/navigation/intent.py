@@ -12,6 +12,7 @@ from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
 SERVICE = 'starpilotNavigation'
 MAX_AGE_NS = 2_500_000_000
 NAVIGATION_BRAKE_MAGNITUDE = 1.0
+SMOOTH_CEILING_CAR = 'HONDA_CIVIC_2022'
 TARGET_MPH = {'uturn': 5., 'sharpLeft': 10., 'sharpRight': 10., 'left': 14., 'right': 14.}
 
 
@@ -67,7 +68,7 @@ def turn_speed(maneuver, min_steer_speed: float, slowdown_percent: int = DEFAULT
     target = 5.
   elif 'roundabout' in kind or 'rotary' in kind:
     target = 12.
-  if target is None or not math.isfinite(maneuver.distanceMeters) or maneuver.distanceMeters < 0:
+  if target is None:
     return None
   target = max(target * CV.MPH_TO_MS, min_steer_speed)
   ordinary = kind == 'turn' and modifier in ('left', 'right')
