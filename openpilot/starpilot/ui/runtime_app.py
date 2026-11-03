@@ -1514,6 +1514,8 @@ class StarShellSession(TeslaSpeedActions):
     return snapshot
 
   def render(self, mode: ShellMode, rect: rl.Rectangle, parent_clip: rl.Rectangle | None = None) -> None:
+    if mode != ShellMode.ONROAD and (uniden := getattr(self.view.onroad, 'uniden', None)):
+      uniden.feed.set_enabled(False)
     self._poll_aol_save()
     if mode == ShellMode.ONROAD and self.profile == Profile.LARGE:
       if rect.width != self._onroad_page_width:
