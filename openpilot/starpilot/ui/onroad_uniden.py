@@ -125,6 +125,57 @@ class RoundedFrame:
     rl.draw_rectangle_rounded_lines_ex(inner, 2 * (self.radius - t) / min(inner.width, inner.height), 24, t, color)
 
 
+def hex_color(value):
+  return rl.Color(*(int(value[i:i + 2], 16) for i in (1, 3, 5, 7)))
+
+
+def threat(alerts, bands):
+  """The most serious live alert the driver asked to be warned about; locked out and quiet ones do not count."""
+  for band in ('LASER', 'KA', 'K'):
+    if band in bands:
+      for alert in alerts:
+        if alert['band'] == band and not (alert.get('filtered') or alert.get('quiet') or alert.get('timed')) and \
+           (alert.get('breakthrough') or not alert.get('muted')):
+          return alert
+  return None
+
+
+def chase_lap(strength):
+  """Seconds per lap: a stronger signal runs faster."""
+  return 1.8 - .14 * (min(8, max(1, strength)) - 1)
+
+
+def chase_share(strength):
+  """Share of the outline the bright segment covers: a stronger signal lights more of it."""
+  return .15 + .02 * (min(8, max(1, strength)) - 1)
+
+
+def perimeter_spans(width, height, start, length):
+  """Clockwise (side, from, to) pieces of a rectangle's outline, wrapping past the end of the lap."""
+  sides = (('top', width), ('right', height), ('bottom', width), ('left', height))
+  total, start = 2 * (width + height), start % (2 * (width + height))
+  windows = [(start, min(start + length, total))] + ([(0, start + length - total)] if start + length > total else [])
+  spans, offset = [], 0
+  for side, size in sides:
+    for begin, end in windows:
+      low, high = max(begin, offset), min(end, offset + size)
+      if high > low:
+        spans.append((side, low - offset, high - offset))
+    offset += size
+  return spans
+
+
+def side_rect(frame, thickness, side, begin, end):
+  x, y, width, height = frame.x, frame.y, frame.width, frame.height
+  if side == 'top':
+    return rl.Rectangle(x + begin, y, end - begin, thickness)
+  if side == 'right':
+    return rl.Rectangle(x + width - thickness, y + begin, thickness, end - begin)
+  if side == 'bottom':
+    return rl.Rectangle(x + width - end, y + height - thickness, end - begin, thickness)
+  return rl.Rectangle(x, y + height - end, thickness, end - begin)
+
+
 def card_scale(config):
   value = config.get('scale', 100)
   return min(UNIDEN_SCALE_RANGE[1], max(UNIDEN_SCALE_RANGE[0], value)) / 100 if type(value) is int else 1.
