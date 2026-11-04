@@ -337,6 +337,10 @@ export const UnidenPanel = {
                 </div>
               </div>
             </div>
+            <template v-if="config.timed_mute">
+            <div class="gx-row gx-uniden__preference"><div class="gx-row__info"><span class="gx-row__label">Unmute at that strength</span><span class="gx-row__desc">Also tell the detector to unmute so it beeps again. This command has not been tested on the detector, so try it parked first. It only undoes a mute this feature sent.</span></div>
+              <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Unmute when the signal strengthens" v-model="config.unmute_on_breakthrough" /><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
+            </template>
             <div class="gx-row gx-uniden__preference"><div class="gx-row__info"><span class="gx-row__label">Learn lockouts automatically</span><span class="gx-row__desc">After the same fixed source is passed on separate trips (three for X and K, five for Ka and Laser), lock it out at that place. A source that repeats at one spot but is missing on many drive-bys, like a patrol spot, is not learned. A signal stronger than ever seen there still alerts.</span></div>
               <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Learn lockouts automatically" v-model="config.auto_learn" /><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
             <div v-if="config.auto_learn" class="gx-uniden__sub">
