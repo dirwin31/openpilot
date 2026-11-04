@@ -324,7 +324,6 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
               ({'size', 'scale', 'bluetooth', 'wifiName'} if key == SIGNAL_WIDGET else set()) |
               (UNIDEN_DISPLAY_FIELDS if key == UNIDEN_WIDGET else set()) |
               ({'width', 'height'} if widget.get('box') else set()) |
-              ({'transparency', 'hide_when_no_alert'} if key == UNIDEN_WIDGET else set()) |
               ({'opacity'} if key == NAV_MAP else set()))
     if type(placement) is not dict or set(placement) != fields or type(placement['enabled']) is not bool:
       raise ValueError('Invalid projection widget')
