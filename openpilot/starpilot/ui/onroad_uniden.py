@@ -130,33 +130,18 @@ def hex_color(value):
 
 
 def threat(alerts, bands):
-  """The most serious live alert the driver asked to be warned about; locked out and quiet ones do not count.
-  A mute, by hand or timed, only silences the detector: the signal is still there, so the frame stays up."""
+  """The most serious shown alert in a band the driver chose. Muted ones still count: the signal is there, so the
+  warning stays up, dimmed to the muted brightness."""
   for band in ('LASER', 'KA', 'K'):
     if band in bands:
       for alert in alerts:
-        if alert['band'] == band and not (alert.get('filtered') or alert.get('quiet')):
+        if alert['band'] == band:
           return alert
   return None
 
 
-def chase_lap(strength):
-  """Seconds per lap: a stronger signal runs faster."""
-  return 1.8 - .14 * (min(8, max(1, strength)) - 1)
-
-
-def chase_share(strength):
-  """Share of the outline the bright segment covers: a stronger signal lights more of it."""
-  return .15 + .02 * (min(8, max(1, strength)) - 1)
-
-
-def frame_radius(width, height):
-  """Outer corner radius that keeps the frame concentric with the engagement edge's rounded corners."""
-  return EDGE_ROUNDNESS * (min(width, height) - 2 * EDGE_FRAME) / 2 + EDGE_FRAME - BORDER_INSET
-
-
 class RoundedFrame:
-  """The frame's clockwise path from the top-left end of the top edge: straight sides and quarter-circle corners."""
+  """A rounded line's clockwise path from the top-left end of the top edge: straight sides and quarter-circle corners."""
   CORNERS = {'top': 270, 'right': 0, 'bottom': 90, 'left': 180}   # raylib angle where the corner after each side starts
 
   def __init__(self, rect, thickness, radius):
@@ -169,18 +154,6 @@ class RoundedFrame:
       self.pieces += [(side, at, straight[side]), (side + '_corner', at + straight[side], self.arc)]
       at += straight[side] + self.arc
     self.total = at
-
-  def side_span(self, side):
-    """A side's straight edge plus half of each corner beside it."""
-    start = next(at for name, at, _ in self.pieces if name == side)
-    length = next(size for name, _, size in self.pieces if name == side)
-    return start - self.arc / 2, length + self.arc
-
-  def corner_span(self, side, arm):
-    """The corner after `side`, with `arm` of straight edge either side of it."""
-    start = next(at for name, at, _ in self.pieces if name == side + '_corner')
-    reach = max(0., arm - self.radius)
-    return start - reach, self.arc + 2 * reach
 
   def draw(self, start, length, color):
     start %= self.total
