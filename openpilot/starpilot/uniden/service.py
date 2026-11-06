@@ -60,6 +60,7 @@ class DetectorService:
                                      distance_m(here['lat'], here['lon'], lock['lat'], lock['lon']) <= NEAR_M + lock['radius_m']]
     timed = None
     if config['timed_mute']:
+      # Warn again also unmutes the detector (never, at strength 0). unmute_on_breakthrough is kept for saved configs only.
       timed = {'bands': config['timed_mute_bands'], 'seconds': config['timed_mute_seconds'],
                'strength': config['timed_mute_strength'], 'settings': config['timed_mute_settings']}
     return {'context': context, 'locks': near, 'quiet': quiet, 'timed': timed}
