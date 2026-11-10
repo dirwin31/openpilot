@@ -21,12 +21,13 @@ def current_instruction(sm, now_ns: int):
     nav, device = navigation_state(sm[SERVICE]), sm['deviceState']
     stamp = sm.logMonoTime[SERVICE]
     device_stamp = sm.logMonoTime['deviceState']
-    if (not sm.valid[SERVICE] or not sm.alive[SERVICE] or is_phone_navigation(nav) or not nav.enabled or not nav.controlValid or
+    if (not sm.valid[SERVICE] or not sm.alive[SERVICE] or not nav.enabled or not nav.controlValid or
         nav.status != 'guiding' or not nav.sessionId or not nav.revision or
         not 0 < nav.frameMonoTime <= stamp <= now_ns <= nav.frameMonoTime + MAX_AGE_NS or
         not sm.valid['deviceState'] or not sm.alive['deviceState'] or not device.started or
         not 0 < device.startedMonoTime == nav.startedMonoTime <= device_stamp <= now_ns <= device_stamp + 2_000_000_000 or
-        not nav.startedMonoTime <= nav.locationMonoTime <= now_ns <= nav.locationMonoTime + MAX_AGE_NS):
+        not nav.startedMonoTime <= nav.locationMonoTime <= now_ns <= nav.locationMonoTime +
+            (PHONE_CONTROL_AGE_NS if is_phone_navigation(nav) else MAX_AGE_NS)):
       return None
     for service in ('carState', 'carControl'):
       source = sm.logMonoTime[service]
@@ -106,6 +107,7 @@ def matching_turn_signal(sm, now_ns: int, *, supported: bool) -> bool:
   if nav is None:
     return False
   cs, instruction = sm['carState'], nav.instruction
+  distance = instruction_distance(nav, instruction, cs.vEgo, now_ns)
   matching = ((instruction.maneuverModifier in ('left', 'sharpLeft') and cs.leftBlinker and not cs.rightBlinker) or
               (instruction.maneuverModifier in ('right', 'sharpRight') and cs.rightBlinker and not cs.leftBlinker))
   return bool(instruction.maneuverType == 'turn' and matching and within_turn_window(cs.vEgo, instruction.distanceMeters))
