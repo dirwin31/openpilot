@@ -577,15 +577,18 @@ class RuntimeSnapshotAdapter:
     conditional_envelope = (display_message(sm, 'starpilotSelfdriveState', now_ns, after_frame=after)
                             if started and replay is not None else None)
 
-    from openpilot.starpilot.navigation.wire import navigation_state
+    from openpilot.starpilot.navigation.wire import is_phone_navigation, navigation_state
     navigation = navigation_state(_message_at_age(sm, "starpilotNavigation", now_ns, after, 3_000_000_000)) if started else None
     displayed_navigation = navigation_display(navigation, now_ns=now_ns, drive_id=drive_id)
-    if displayed_navigation is None and started and self._navigation_enabled and drive_id > 0:
+    if (displayed_navigation is None or is_phone_navigation(navigation)) and started and self._navigation_enabled and drive_id > 0:
       instruction = _message_at_age(sm, "navInstruction", now_ns, after, 3_000_000_000)
-      if instruction is not None:
-        route = _message_at_age(sm, "navRoute", now_ns, after, 30_000_000_000)
-        if route is not None:
-          displayed_navigation = official_navigation_display(instruction, route, destination=params.get("NavDestination"), drive_id=drive_id)
+      route = _message_at_age(sm, "navRoute", now_ns, after, 30_000_000_000) if instruction is not None else None
+      # A destination set on the comma replaces phone guidance even before its route is ready.
+      if route is not None or displayed_navigation is not None:
+        destination = params.get("NavDestination")
+        if destination:
+          displayed_navigation = official_navigation_display(instruction, route, destination=destination, drive_id=drive_id)
+
 
     long_active = bool(control.longActive) if control is not None else False
     system_long = bool(long_active and controls is not None and str(controls.longControlState) != "off" and
