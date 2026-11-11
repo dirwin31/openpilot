@@ -16,6 +16,7 @@ import { SoundPacks } from "./sound-packs.js"
 import { CloudProviderPage } from "./cloud-provider.js"
 import { GxNotice } from "./notice.js"
 import { refreshRestartNeeds } from "./restart-needs.js"
+import { PhoneNotifications } from "./phone-notifications.js"
 import { route } from "./route-state.js"
 import { settingLevel, settingVisible, saveSettingsMode } from "./settings-levels.js"
 import { groupSettings, settingBrief, settingParent } from "./setting-groups.js"
@@ -585,6 +586,7 @@ export const SettingsPage = {
       if (this.mode !== "local" || this.initialPage !== "hub" || !this.atSectionRoot) return null
       return { selected: this.controlCategory.id, busy: this.busy, select: category => this.selectCategory(category) }
     },
+    phoneOpen() { return this.initialPage === "hub" && this.activeSection.id === "phone" },
     atSectionRoot() {
       if (!this.state.data && this.initialPage === "hub" && !this.state.parents?.length) return true
       return this.state.data?.page === "hub" ||
@@ -899,11 +901,12 @@ export const SettingsPage = {
       <GxState v-if="mode !== 'local'">Local settings are unavailable in preview.</GxState>
       <template v-else>
         <GxNotice v-if="state.data && state.data.vehicleIdentified === false && (initialPage !== 'hub' || ['driving', 'vehicle'].includes(controlCategory.id))" tone="info">Vehicle not identified yet. <template v-if="vehicleSection">You can choose a vehicle manually below while offroad.</template><template v-else>Turn on the car and wait for fingerprinting; vehicle-specific settings will then appear here.</template></GxNotice>
+        <PhoneNotifications v-if="phoneOpen" :mode="mode" :unauthorized="unauthorized" />
         <GxState v-if="state.status === 'loading' && state.showLoading" loading>Reading your device’s saved preferences…</GxState>
         <GxNotice tone="danger" v-else-if="state.status === 'unavailable' && !state.error">The device could not read these preferences. Reconnecting automatically…</GxNotice>
         <GxNotice tone="danger" v-if="state.error || state.modeError">{{ state.error || state.modeError }}
           </GxNotice>
-        <div class="gx-panel-stage" :style="{'--panel-direction': state.panelDirection}">
+        <div v-if="!phoneOpen" class="gx-panel-stage" :style="{'--panel-direction': state.panelDirection}">
           <Transition name="gx-panel" @before-enter="$event.inert = false" @before-leave="$event.inert = true">
           <div v-if="state.data || vehicleSection" :key="vehicleSection ? 'vehicle' : state.data.page + (initialPage === 'hub' ? controlCategory.id : activeSection.id)" class="gx-settings__body">
             <div v-if="initialPage === 'hub' && state.data?.page === 'hub' && controlCards.length" class="gx-controls-hub">
