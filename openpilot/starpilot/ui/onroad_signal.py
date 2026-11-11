@@ -95,6 +95,10 @@ def _icon(radio, x, y, s, color):
   (_cell_icon if radio == 'cell' else _wifi_icon)(x, y, s, color)
 
 
+def _icon(radio, x, y, s, color):
+  (_cell_icon if radio == 'cell' else _wifi_icon)(x, y, s, color)
+
+
 class SignalWidget:
   def __init__(self, fonts, feed=None):
     self.fonts = fonts
