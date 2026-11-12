@@ -14,6 +14,7 @@ MAX_AGE_NS = 2_500_000_000
 NAVIGATION_BRAKE_MAGNITUDE = 1.0
 SMOOTH_CEILING_CAR = 'HONDA_CIVIC_2022'
 TARGET_MPH = {'uturn': 5., 'sharpLeft': 10., 'sharpRight': 10., 'left': 14., 'right': 14.}
+LEFT, RIGHT = ('left', 'sharpLeft'), ('right', 'sharpRight')
 
 
 def current_instruction(sm, now_ns: int):
@@ -45,6 +46,16 @@ def within_turn_window(speed, distance):
   return math.isfinite(speed) and speed >= 0 and math.isfinite(distance) and 0 <= distance <= min(90., max(35., speed * 6.))
 
 
+def turn_side(nav, instruction, cs) -> str:
+  """The side the driver is signalling, when it is the instructed one. An arrow-only phone turn is confirmed
+  at its junction but carries no side, so there the signal alone chooses it."""
+  if instruction.maneuverType != 'turn' or cs.leftBlinker == cs.rightBlinker:
+    return ''
+  side = 'left' if cs.leftBlinker else 'right'
+  modifier = instruction.maneuverModifier
+  return side if modifier in (LEFT if cs.leftBlinker else RIGHT) or (not modifier and is_phone_navigation(nav)) else ''
+
+
 def turn_desire(sm, now_ns: int, current_desire, *, supported: bool):
   if not supported or current_desire != log.Desire.none:
     return current_desire
@@ -55,16 +66,17 @@ def turn_desire(sm, now_ns: int, current_desire, *, supported: bool):
   if (not cc.latActive or cs.standstill or cs.vEgo >= 14 or not within_turn_window(cs.vEgo, instruction.distanceMeters) or
       instruction.maneuverType != 'turn'):
     return current_desire
-  if instruction.maneuverModifier in ('left', 'sharpLeft') and cs.leftBlinker and not cs.rightBlinker and not cs.leftBlindspot:
+  side = turn_side(nav, instruction, cs)
+  if side == 'left' and not cs.leftBlindspot:
     return log.Desire.turnLeft
-  if instruction.maneuverModifier in ('right', 'sharpRight') and cs.rightBlinker and not cs.leftBlinker and not cs.rightBlindspot:
+  if side == 'right' and not cs.rightBlindspot:
     return log.Desire.turnRight
   return current_desire
 
 
 def turn_speed(maneuver, min_steer_speed: float, slowdown_percent: int = DEFAULT_SLOWDOWN_PERCENT, *, traveled: float = 0.) -> float | None:
   kind, modifier = maneuver.maneuverType, maneuver.maneuverModifier
-  target = TARGET_MPH.get(modifier) if kind == 'turn' else None
+  target = TARGET_MPH.get(modifier or 'left') if kind == 'turn' else None
   if modifier == 'uturn' or 'uturn' in kind or 'u-turn' in kind:
     target = 5.
   elif 'roundabout' in kind or 'rotary' in kind:
