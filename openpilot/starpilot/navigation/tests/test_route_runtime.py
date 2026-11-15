@@ -669,3 +669,12 @@ def test_phone_route_survives_a_new_drive(tmp_path):
   assert runtime.update(10_000_000_000, (9_999_000_000, (.001, 0.), 15., 90.), 1_000_000_000)['status'] == 'guiding'
   assert runtime.update(20_000_000_000, (19_999_000_000, (.002, 0.), 15., 90.), 19_000_000_000)['status'] == 'guiding'
   assert not executor.jobs
+
+
+def test_phone_gps_log_key_changes_with_the_reason_not_the_counts():
+  from openpilot.starpilot.navigation.runtime import phone_gps_line
+  status = {'reason': 'delayed', 'usable': False, 'receivedAgeMs': 300., 'acceptedCount': 4, 'rejectedCount': 9}
+  assert phone_gps_line(None) is None
+  assert phone_gps_line(status) == phone_gps_line({**status, 'rejectedCount': 10}) == ('delayed', False)
+  assert phone_gps_line({**status, 'reason': 'accepted', 'usable': True}) == ('accepted', True)
+  assert phone_gps_line({**status, 'receivedAgeMs': 10_001.}) == ('silent', False)
