@@ -588,6 +588,10 @@ class RuntimeSnapshotAdapter:
         destination = params.get("NavDestination")
         if destination:
           displayed_navigation = official_navigation_display(instruction, route, destination=destination, drive_id=drive_id)
+    if displayed_navigation is not None and not displayed_navigation.key[0].startswith('comma:'):
+      from openpilot.starpilot.navigation.intent import turn_cue
+      cue = turn_cue(sm, ui.CP, now_ns) if ui.CP is not None else ''
+      displayed_navigation = replace(displayed_navigation, cue=cue) if cue else displayed_navigation
 
 
     long_active = bool(control.longActive) if control is not None else False
