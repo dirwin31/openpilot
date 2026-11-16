@@ -15,6 +15,7 @@ NAVIGATION_BRAKE_MAGNITUDE = 1.0
 SMOOTH_CEILING_CAR = 'HONDA_CIVIC_2022'
 TARGET_MPH = {'uturn': 5., 'sharpLeft': 10., 'sharpRight': 10., 'left': 14., 'right': 14.}
 LEFT, RIGHT = ('left', 'sharpLeft'), ('right', 'sharpRight')
+STOP_LEFT_MPS = 3.  # faster than this after a stop, a new stop request is a new approach
 
 
 def current_instruction(sm, now_ns: int):
@@ -137,6 +138,7 @@ class TurnIntent:
     self.signal_stop_completed = False
     self.key = None
     self.stop_hold = False
+    self.stop_completed = False
 
   def select(self, sm, now_ns: int, current_desire, *, supported: bool, model_stop: bool, waiting_for_lane: bool = False):
     try:
@@ -154,7 +156,7 @@ class TurnIntent:
     nav = current_instruction(sm, now_ns)
     key = (nav.sessionId, nav.startedMonoTime) if nav is not None else None
     if key != self.key:
-      self.key, self.stop_hold = key, False
+      self.key, self.stop_hold, self.stop_completed = key, False, False
     if nav is None:
       return self.signal_desire(sm, now_ns, current_desire, supported=supported, model_stop=model_stop)
     cs = sm['carState']
@@ -165,10 +167,17 @@ class TurnIntent:
                     nav.startedMonoTime <= plan.modelMonoTime <= stamp)
     except (KeyError, AttributeError, TypeError):
       plan_valid = False
-    if cs.standstill or cs.leftBlinker == cs.rightBlinker:
+    if cs.standstill:
+      self.stop_hold, self.stop_completed = False, True
+    elif cs.leftBlinker == cs.rightBlinker:
       self.stop_hold = False
     elif model_stop or (plan_valid and plan.shouldStop):
       self.stop_hold = True
+    elif self.stop_completed:
+      # Pulling away, the stop request lags standstill and flickers; it holds only until it clears.
+      self.stop_hold = False
+    if self.stop_completed and not self.stop_hold and not cs.standstill and cs.vEgo > STOP_LEFT_MPS:
+      self.stop_completed = False
     if self.stop_hold or not plan_valid:
       return current_desire
     if waiting_for_lane and matching_turn_signal(sm, now_ns, supported=supported):
