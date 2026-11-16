@@ -27,6 +27,14 @@ def ssid_text(value: str) -> str:
   return re.sub(rb'\\(x[0-9a-fA-F]{2}|.)', unescape, value.encode('utf-8', 'replace')).decode('utf-8', 'replace').strip()
 
 
+def ssid_text(value: str) -> str:
+  """Undoes wpa_supplicant's escaping (\\xNN, \\n, \\\\ and the like) and decodes the SSID bytes as UTF-8."""
+  def unescape(match):
+    code = match[1]
+    return bytes([int(code[1:], 16)]) if code[:1] == b'x' else {b'n': b'\n', b'r': b'\r', b't': b'\t', b'e': b'\x1b'}.get(code, code)
+  return re.sub(rb'\\(x[0-9a-fA-F]{2}|.)', unescape, value.encode('utf-8', 'replace')).decode('utf-8', 'replace').strip()
+
+
 def read_signal() -> Signal:
   from openpilot.common.hardware.comma.hardware import HardwareComma, NetworkType, get_default_route_iface, wpa_supplicant_cmd
   from openpilot.starpilot.ui.bluetooth_status import read_bluetooth_details
