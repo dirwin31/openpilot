@@ -32,6 +32,9 @@ UNJOINED_REROUTE_M = 300.       # before joining, only this far from where the r
 
 def location(sm, now_ns: int, phone_fix=None):
   fix = select_location(sm, now_ns, phone_fix=phone_fix)
+  if fix is not None and now_ns > fix[0] + GPS_MAX_AGE_NS:
+    # A phone fix held past the route's control age; a fresh comma or car fix keeps progress moving.
+    fix = select_location(sm, now_ns, mode="comma") or fix
   if fix is None:
     return None
   stamp, gps = fix
