@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"math"
 	"time"
 
 	"pfeifer.dev/mapd/cereal/custom"
@@ -102,65 +103,29 @@ func plausibleLoadedWays(offlineMaps *maps.Offline, location log.GpsLocationData
 	return ways
 }
 
-const (
-	// Moving acquisition across a perpendicular crossing requires reliable GPS heading.
-	minCrossingAcquireSpeedMps      = 1.5
-	maxCrossingAcquireBearingAccDeg = 30
-)
-
-// resolveCandidate picks the unique aligned way when every other plausible way
-// is a perpendicular crossing (|sin(delta)| >= 0.7). A way matched only past its
-// open end yields to an aligned way that covers the fix, so a split hands over at
-// the shared node. Keeping the current way works at any speed; acquiring a new
-// way across crossings requires motion and a reliable GPS heading.
-func resolveCandidate(currentWay CurrentWay, candidates []maps.Way, location log.GpsLocationData) (maps.Way, error) {
-	if len(candidates) == 1 {
-		return candidates[0], nil
+// GetCurrentWay matches the fix to one road. When it cannot, a car too slow
+// for its heading to count keeps the road it was tracked on while beside it.
+func GetCurrentWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps *maps.Offline, location log.GpsLocationData, track *roadTrack, fixMonoTime uint64) (CurrentWay, error) {
+	tracking := track.usable(fixMonoTime)
+	way, err := matchWay(currentWay, nextWays, offlineMaps, location, track, tracking, fixMonoTime)
+	if err == nil || !tracking {
+		return way, err
 	}
-	pos := m.NewPosition(location.Latitude(), location.Longitude())
-	covering := make([]maps.Way, 0, len(candidates))
-	coveredAligned := false
-	for _, candidate := range candidates {
-		if d, err := candidate.DistanceFrom(pos); err == nil && !(d.AtWayEnd && d.EndOvershoot > 0) {
-			covering = append(covering, candidate)
-			if alignment, err := candidate.BearingAlignment(location); err == nil && alignment <= 0.5 {
-				coveredAligned = true
-			}
-		}
+	held, onWay, ok := track.heldWhileSlow(offlineMaps, location)
+	if !ok {
+		return way, err
 	}
-	if coveredAligned {
-		candidates = covering
+	track.held = true
+	start, end := held.GetStartEnd(onWay.IsForward)
+	selection, confidence, lastChange := custom.WaySelectionType_extended, 1, time.Now()
+	if currentWay.Way.Nodes.Len() > 1 && currentWay.Way.Id() == held.Id() {
+		selection, confidence, lastChange = custom.WaySelectionType_current, currentWay.ConfidenceCounter+1, currentWay.LastChangeTime
 	}
-	var chosen maps.Way
-	found := false
-	for _, candidate := range candidates {
-		alignment, err := candidate.BearingAlignment(location)
-		if err != nil {
-			return maps.Way{}, ErrAmbiguousWay
-		}
-		if alignment >= 0.7 {
-			continue
-		}
-		if found || !(alignment <= 0.5) {
-			return maps.Way{}, ErrAmbiguousWay
-		}
-		chosen = candidate
-		found = true
-	}
-	if !found {
-		return maps.Way{}, ErrAmbiguousWay
-	}
-	isCurrent := currentWay.Way.Nodes.Len() > 1 && currentWay.Way.Id() == chosen.Id()
-	if !isCurrent {
-		bAcc := location.BearingAccuracyDeg()
-		if !(location.Speed() >= minCrossingAcquireSpeedMps) || !(bAcc >= 0 && bAcc <= maxCrossingAcquireBearingAccDeg) {
-			return maps.Way{}, ErrAmbiguousWay
-		}
-	}
-	return chosen, nil
+	return CurrentWay{Way: held, Distance: onWay.Distance, OnWay: onWay, StartPosition: start, EndPosition: end,
+		ConfidenceCounter: confidence, LastChangeTime: lastChange, StableDistance: onWay.Distance.Distance, SelectionType: selection}, nil
 }
 
-func GetCurrentWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps *maps.Offline, location log.GpsLocationData) (CurrentWay, error) {
+func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps *maps.Offline, location log.GpsLocationData, track *roadTrack, tracking bool, fixMonoTime uint64) (CurrentWay, error) {
 	candidates := plausibleLoadedWays(offlineMaps, location)
 	if len(candidates) == 0 {
 		return CurrentWay{SelectionType: custom.WaySelectionType_fail}, errors.New("no plausible loaded-tile way")
