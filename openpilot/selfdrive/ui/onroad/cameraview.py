@@ -83,6 +83,7 @@ TEXTURE_FRAGMENT_SHADER = VERSION + """
 
 
 class CameraView(Widget):
+  VERTEX_SHADER = VERTEX_SHADER
   FRAGMENT_SHADER = FRAME_FRAGMENT_SHADER
   TEXTURE_FRAGMENT_SHADER = TEXTURE_FRAGMENT_SHADER
 
@@ -172,6 +173,8 @@ class CameraView(Widget):
     return self._stream_type
 
   def close(self) -> None:
+    if self._offroad_transition in ui_state._offroad_transition_callbacks:
+      ui_state._offroad_transition_callbacks.remove(self._offroad_transition)
     self._clear_textures()
 
     # Clean up EGL texture
