@@ -60,6 +60,10 @@ function page(loader) {
   })
 }
 
+// Colors & Layout: the comma or StarPort screen, alone or beside a phone screen.
+const LAYOUT_TARGET_PATHS = { device: "/theme_maker", projection: "/theme_maker/starport",
+  "device-phone": "/theme_maker/phone", "projection-phone": "/theme_maker/starport/phone" }
+const LAYOUT_PATHS = [...Object.values(LAYOUT_TARGET_PATHS), "/appearance"]
 const THEME_KEY = "galaxy-preview-theme"
 const PIN_KEY = "galaxy-preview-nav-pinned"
 const stored = (key) => { try { return localStorage.getItem(key) } catch { return null } }
@@ -138,6 +142,8 @@ createApp({
     toggleHaptic,
     setPageActive(element, active) { element.inert = !active; element.setAttribute("aria-hidden", String(!active)) },
     reloadPage() { location.reload() },
+    isLayoutPath(path) { return LAYOUT_PATHS.includes(path) },
+    layoutTargetPath(target) { return LAYOUT_TARGET_PATHS[target] || "/theme_maker" },
     go(path) { navigate(path, () => { state.drawerOpen = false; state.searchPage = "" }) },
     goFromMenu(path) {
       state.drawerOpen = false
