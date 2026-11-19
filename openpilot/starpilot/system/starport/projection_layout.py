@@ -17,10 +17,14 @@ from openpilot.starpilot.ui.onroad_customization import (SPEED_LAYOUT_V7, migrat
                                                         migrate_confirmation_layout)
 from openpilot.starpilot.ui.large_speed_geometry import (CRUISE_OPACITY_RANGE, CRUISE_SCALE_RANGE, SPEED_CARD_WIDGETS, SPEED_DISPLAY_RECTS,
                                                          cruise_size, migrate_legacy_cruise, sources_extent, speed_size, valid_cruise_scale)
+from openpilot.starpilot.ui.narrow_layout import arrange_narrow
 
 MAX_BYTES = 16384
 DOCUMENT_KEY = 'projection'
 DOCUMENT_PATH = DATA_DIR / 'layouts/document.json'
+# The car half beside a phone screen has its own arrangement.
+SPLIT_DOCUMENT_PATH = DATA_DIR / 'layouts/split.json'
+MIN_WIDTH = 900
 
 # Layouts saved before these widgets existed gain them with their defaults.
 NAV_CARD, NAV_MAP = 'nav_card', 'nav_map'
@@ -69,7 +73,7 @@ def layout_metadata(screen):
 
 def layout_metadata_for_viewport(viewport):
   width, height = viewport
-  if any(type(n) is not int for n in viewport) or not 1860 <= width <= 4096 or not 1080 <= height <= 2160:
+  if any(type(n) is not int for n in viewport) or not MIN_WIDTH <= width <= 4096 or not 1080 <= height <= 2160:
     raise ValueError('Invalid projection canvas')
   profile = copy.deepcopy(customization_metadata()['profiles']['large'])
   profile.update(label='Android Auto', width=width, height=height,
