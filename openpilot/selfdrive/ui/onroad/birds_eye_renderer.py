@@ -173,7 +173,6 @@ BLINKER_HZ = 1.5
 BLINKER_RADIUS = 0.11     # m, each lamp
 TIRE = (24, 26, 32)
 TIRE_LENGTH, TIRE_WIDTH = 0.68, 0.26
-REAR_AXLE = EGO_FRONT - EGO_LENGTH + 0.95
 FRONT_AXLE = EGO_FRONT - 0.95          # m: the ego's front wheels, behind its front bumper
 
 
@@ -657,15 +656,17 @@ class CarMesh(NamedTuple):
 
 
 def _car_width(u, hw: float):
-  """Half width at u (-1 tail .. 1 nose): a superellipse plan, rounded at the corners and a little narrower at the nose."""
+  """Half width at u (-1 tail .. 1 nose): a superellipse plan, rounded at the corners, a little narrower at the nose,
+  and pinched at the doors so the wheel arches stand out."""
   u = np.asarray(u, dtype=np.float64)
-  return hw * (1.0 - np.abs(0.985 * u) ** 5) ** 0.2 * (1.0 - 0.06 * np.clip(u, 0.0, None))
+  waist = 1.0 - 0.05 * np.exp(-((u + 0.05) / 0.24) ** 2)
+  return hw * (1.0 - np.abs(0.985 * u) ** 5) ** 0.2 * (1.0 - 0.06 * np.clip(u, 0.0, None)) * waist
 
 
 def _car_deck(u):
   """The body's top line at u: it dips to the nose, runs level past the cabin and drops a little to the tail."""
   u = np.asarray(u, dtype=np.float64)
-  cowl, tail = 0.41, -0.67
+  cowl, tail = 0.3, -0.74
   nose = DECK_COWL - (DECK_COWL - DECK_NOSE) * (np.clip(u - cowl, 0.0, None) / (1 - cowl)) ** 1.6
   rear = DECK_REAR - (DECK_REAR - DECK_TAIL) * (np.clip(tail - u, 0.0, None) / (1 + tail)) ** 2
   middle = DECK_REAR + (DECK_COWL - DECK_REAR) * np.clip((u - tail) / (cowl - tail), 0.0, 1.0)
@@ -723,7 +724,8 @@ def _car_mesh(length: float, width: float, fine: bool = True) -> CarMesh:
     inner, outer = sign * 0.5 * end, sign * 0.86 * end
     faces.append(((back, inner, 0.56), (back, outer, 0.56), (back, outer, 0.71), (back, inner, 0.71), LIGHT))
 
-  front, roof_front, roof_back, rear = 0.34, 0.0, -0.4, -0.6
+  front, roof_front, roof_back, rear = 0.27, -0.02, -0.5, -0.76
+  sweep = 0.4 * length / 4.6  # m the cabin's corners are pulled in: an arched windscreen and a rounded roof
   cu = np.concatenate((np.linspace(front, roof_front, 4 if fine else 3), np.linspace(roof_front, roof_back, 4 if fine else 2)[1:],
                        np.linspace(roof_back, rear, 4 if fine else 3)[1:]))
   windscreen = np.sin(np.clip((front - cu) / (front - roof_front), 0.0, 1.0) * math.pi / 2) ** 0.8
@@ -735,15 +737,21 @@ def _car_mesh(length: float, width: float, fine: bool = True) -> CarMesh:
   roof_lift = (0.0, 0.04, 0.055) if fine else (0.0, 0.04, 0.055)
 
   def cabin_ring(i):
-    base, edge = 0.84 * cw[i], (0.84 - 0.16 * rise[i]) * cw[i]
+    base, edge = 0.8 * cw[i], (0.8 - 0.22 * rise[i]) * cw[i]
     half = [(base, cdeck[i] - 0.02)] + [(c * edge, top[i] - 0.055 * rise[i] + d * rise[i])
                                         for c, d in zip(roof_crown, roof_lift, strict=True)]
-    ys = [-y for y, _ in half] + [y for y, _ in half[-2::-1]]
+    ys = np.array([-y for y, _ in half] + [y for y, _ in half[-2::-1]])
     zs = [z for _, z in half] + [z for _, z in half[-2::-1]]
-    return np.column_stack((np.full(len(ys), cu[i] * hl), ys, zs))
+    toward_middle = -1.0 if cu[i] > (roof_front + roof_back) / 2 else 1.0
+    return np.column_stack((cu[i] * hl + toward_middle * sweep * (ys / hw) ** 2, ys, zs))
   cabin = np.array([cabin_ring(i) for i in range(len(cu))])
   on_roof = (cu <= roof_front + 1e-9) & (cu >= roof_back - 1e-9)
   faces += _loft(cabin, lambda i, b: BODY if 0 < b < cabin.shape[1] - 2 and on_roof[i] and on_roof[i + 1] else GLASS)
+  if fine:
+    mx, mz = front * hl - 0.2, _car_deck(front) + 0.16
+    for sign in (-1, 1):
+      root = 0.78 * float(_car_width(front, hw))
+      faces.append(((mx + 0.06, sign * root, mz), (mx - 0.12, sign * (hw + 0.07), mz + 0.03), (mx - 0.2, sign * root, mz), BODY))
 
   vertices, index, parts, normals, centres, starts = [], [], [], [], [], [0]
   for face in faces:
@@ -1594,8 +1602,8 @@ class BirdsEyeRenderer(Widget):
   def _shadows(self, poses) -> list:
     """Ground ops: a soft dark footprint under each car at poses (x, y, heading), a little larger than its body."""
     alpha = SHADOW_ALPHA * self.opacity
-    return [_fan(car_plan(x, y, heading, LEAD_LENGTH + 0.4, LEAD_WIDTH + 0.3), (0, 0, 0, alpha))
-            for x, y, heading in poses]
+    return [_fan(car_plan(x, y, heading, LEAD_LENGTH + grow, LEAD_WIDTH + grow), (0, 0, 0, alpha * share))
+            for x, y, heading in poses for grow, share in ((0.6, 0.18), (0.38, 0.22), (0.18, 0.3), (0.0, 0.35))]
 
   def _map(self, scene, x_max: float) -> None:
     """The road network from map tiles, under everything, placed by GPS and nudged onto the model's road."""
@@ -1691,7 +1699,7 @@ class BirdsEyeRenderer(Widget):
     _run(self._front_tyres(self.scene.steering_deg))
 
   def _front_tyres(self, steering_deg: float) -> list:
-    """Ground ops: the tyres just outboard of the body, the front pair turned with the steering wheel."""
+    """Ground ops: the front tyres just outboard of the body, turned with the steering wheel so they show in a turn."""
     angle = round(bem.ego_wheel_angle(steering_deg), 2)
     alpha = 255 * self.opacity
 
@@ -1699,7 +1707,7 @@ class BirdsEyeRenderer(Widget):
       def track(x):  # the tyre's outer wall a hair outboard of the body there
         return float(_car_width((x - (EGO_FRONT - EGO_LENGTH / 2)) / (EGO_LENGTH / 2), EGO_WIDTH / 2)) - TIRE_WIDTH / 2 + 0.04
       return [_fan(bem.segment_quad(x, side * track(x), turn, TIRE_LENGTH, TIRE_WIDTH), _rgba(TIRE, alpha))
-              for x, turn in ((FRONT_AXLE, angle), (REAR_AXLE, 0.0)) for side in (-1, 1)]
+              for x, turn in ((FRONT_AXLE, angle),) for side in (-1, 1)]
     return self._cached('tyres', (angle, alpha), build)
 
   def _lane_change_ghost(self, scene) -> list:

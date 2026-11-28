@@ -292,7 +292,8 @@ def test_lead_labels_show_the_distance_only_and_pulse_on_hard_brake(monkeypatch)
   assert [pose[0] for _, pose in view._lead_poses(view.scene, pv)] == sorted((pose[0] for _, pose in view._lead_poses(view.scene, pv)), reverse=True), \
     'far to near, so a nearer car covers a farther one'
   shadows = view._shadows([pose for _, pose in view._lead_poses(view.scene, pv)])
-  assert len(shadows) == 2 and all(op[0] is ber._raw.DrawTriangleFan and op[3].a == ber.SHADOW_ALPHA for op in shadows)
+  assert len(shadows) == 8 and all(op[0] is ber._raw.DrawTriangleFan for op in shadows), 'four soft layers per car'
+  assert sum(op[3].a for op in shadows[:4]) == pytest.approx(ber.SHADOW_ALPHA * 1.05, abs=2)
 
 
 def test_curve_mark_draws_a_bar_and_its_speed_tag(monkeypatch):
@@ -354,10 +355,8 @@ def test_road_of_a_stopped_or_earlier_model_is_dropped():
 def test_front_tyres_turn_with_the_steering_wheel():
   view, _ = _renderer_with_scene()
   straight = view._front_tyres(0.0)
-  assert len(straight) == 4, 'front and rear pairs'
-  left, right = (_op_points(op) for op in straight[:2])
-  rear = _op_points(straight[2])
-  assert np.ptp(_op_points(view._front_tyres(-90.0)[2])[:, 1]) == pytest.approx(np.ptp(rear[:, 1])), 'the rear ones never steer'
+  assert len(straight) == 2
+  left, right = (_op_points(op) for op in straight)
   assert left[:, 1].mean() < 0 < right[:, 1].mean(), 'one tyre each side'
   assert np.ptp(left[:, 1]) == pytest.approx(0.26, abs=1e-3), 'straight: the tyre runs along the car'
   turned = _op_points(view._front_tyres(-90.0)[1])  # steeringAngleDeg is left-positive: -90 turns right

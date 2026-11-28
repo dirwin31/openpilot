@@ -316,7 +316,9 @@ def test_car_bodies_draw_only_the_faces_that_look_toward_the_camera():
   view = bem.view_params(stream, bem.DEFAULT_CONFIG)
   mesh = ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH)
   assert mesh.vertices[:, 0].min() == pytest.approx(-2.31) and mesh.vertices[:, 0].max() == pytest.approx(2.3), '4.6 m plus the lights'
-  assert np.ptp(mesh.vertices[:, 1]) == pytest.approx(1.9) and ber.ROOF_HEIGHT < mesh.vertices[:, 2].max() < ber.ROOF_HEIGHT + 0.1
+  assert 1.9 < np.ptp(mesh.vertices[:, 1]) < 2.1, 'the body plus its mirrors'
+  assert np.ptp(ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH, fine=False).vertices[:, 1]) == pytest.approx(1.9, abs=0.03)
+  assert ber.ROOF_HEIGHT < mesh.vertices[:, 2].max() < ber.ROOF_HEIGHT + 0.1
   assert np.allclose(np.linalg.norm(mesh.normals, axis=1), 1.0)
   parts = np.asarray(mesh.parts)
   assert parts[np.argmax(mesh.centres[:, 2])] == ber.BODY, 'the roof is body colour'
