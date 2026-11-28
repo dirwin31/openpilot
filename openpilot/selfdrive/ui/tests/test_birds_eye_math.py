@@ -333,9 +333,11 @@ def test_car_bodies_draw_only_the_faces_that_look_toward_the_camera():
   assert all(op[0] is ber._raw.DrawTriangleFan for op in ahead)
   assert len(ahead) < len(mesh.parts), 'the front of a car ahead is not drawn'
   assert _fan_colors(ahead).count((250, 0, 0, 255)) == 3, 'the whole tail-light bar, unshaded'
-  flank = (np.abs(mesh.normals[:, 1]) > 0.9) & (mesh.normals[:, 2] < 0) & (np.abs(mesh.centres[:, 0]) < 0.5)
-  left_wall = int(np.flatnonzero(flank & (mesh.normals[:, 1] < 0))[0])
-  right_wall = int(np.flatnonzero(flank & (mesh.normals[:, 1] > 0))[0])
+  lower_flank = (np.abs(mesh.normals[:, 1]) > 0.8) & (mesh.normals[:, 2] < 0)
+  def wall(side):  # the lower flank face on that side that faces most squarely sideways
+    faces = np.flatnonzero(lower_flank & (np.sign(mesh.centres[:, 1]) == side))
+    return int(faces[np.argmin(np.abs(mesh.normals[faces, 0]))])
+  left_wall, right_wall = wall(-1), wall(1)
   front_wall = int(np.argmax(mesh.normals[:, 0]))
   faces = [_drawn_faces(ops, car, mesh) for car, ops in enumerate(cars)]
   assert not faces[0] & {left_wall, right_wall, front_wall}, 'dead ahead: neither flank, and never the nose'
