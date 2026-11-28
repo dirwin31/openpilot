@@ -316,10 +316,14 @@ def test_car_bodies_draw_only_the_faces_that_look_toward_the_camera():
   view = bem.view_params(stream, bem.DEFAULT_CONFIG)
   mesh = ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH)
   assert mesh.vertices[:, 0].min() == pytest.approx(-2.31) and mesh.vertices[:, 0].max() == pytest.approx(2.3), '4.6 m plus the lights'
-  assert np.ptp(mesh.vertices[:, 1]) == pytest.approx(1.9) and mesh.vertices[:, 2].max() == ber.ROOF_HEIGHT
+  assert np.ptp(mesh.vertices[:, 1]) == pytest.approx(1.9) and ber.ROOF_HEIGHT < mesh.vertices[:, 2].max() < ber.ROOF_HEIGHT + 0.1
   assert np.allclose(np.linalg.norm(mesh.normals, axis=1), 1.0)
-  up = mesh.normals[:, 2] > 0.99
-  assert [mesh.parts[i] for i in np.flatnonzero(up)] == [ber.BODY, ber.BODY, ber.BODY, ber.BODY, ber.GLASS], 'the deck, roof and its glass panel face up'
+  parts = np.asarray(mesh.parts)
+  assert parts[np.argmax(mesh.centres[:, 2])] == ber.BODY, 'the roof is body colour'
+  assert (parts == ber.GLASS).any() and mesh.centres[parts == ber.GLASS, 2].min() > ber.DECK_NOSE, 'glass only on the cabin'
+  assert mesh.normals[parts == ber.LIGHT, 0].max() < -0.99, 'the lights face backwards'
+  coarse = ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH, fine=False)
+  assert len(coarse.parts) < len(mesh.parts) and np.ptp(coarse.vertices[:, 0]) == pytest.approx(np.ptp(mesh.vertices[:, 0]))
   body, glass, light = ((200, 100, 50), 255), ((10, 20, 30), 255), ((250, 0, 0), 255)
   cars, screens = ber.BirdsEyeRenderer._cars(view, [(40.0, 0.0, 0.0), (40.0, -9.0, 0.0), (40.0, 9.0, 0.0)], mesh, [(body, glass, light)] * 3)
   assert screens.shape == (3, mesh.vertices.shape[0], 2)
@@ -327,7 +331,10 @@ def test_car_bodies_draw_only_the_faces_that_look_toward_the_camera():
   assert all(op[0] is ber._raw.DrawTriangleFan for op in ahead)
   assert len(ahead) < len(mesh.parts), 'the front of a car ahead is not drawn'
   assert _fan_colors(ahead).count((250, 0, 0, 255)) == 3, 'the whole tail-light bar, unshaded'
-  left_wall, right_wall, front_wall = 14, 20, 23  # upper hull bands: the two flanks and the nose
+  flank = (np.abs(mesh.normals[:, 1]) > 0.9) & (mesh.normals[:, 2] < 0) & (np.abs(mesh.centres[:, 0]) < 0.5)
+  left_wall = int(np.flatnonzero(flank & (mesh.normals[:, 1] < 0))[0])
+  right_wall = int(np.flatnonzero(flank & (mesh.normals[:, 1] > 0))[0])
+  front_wall = int(np.argmax(mesh.normals[:, 0]))
   faces = [_drawn_faces(ops, car, mesh) for car, ops in enumerate(cars)]
   assert not faces[0] & {left_wall, right_wall, front_wall}, 'dead ahead: neither flank, and never the nose'
   assert right_wall in faces[1] and left_wall not in faces[1], 'a car to the left shows its right flank'
@@ -460,7 +467,7 @@ def test_cars_are_true_to_scale_and_the_drawn_gap_is_the_printed_gap():
   renderer.scene.leads = [lead]
   (_, pose), = renderer._lead_poses(renderer.scene, view)
   mesh = ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH)
-  hull = mesh.vertices[:12]
+  hull = mesh.vertices[np.concatenate([mesh.index[a:b] for a, b, part in zip(mesh.starts, mesh.starts[1:], mesh.parts, strict=False) if part != ber.LIGHT])]
   assert pose[0] + hull[:, 0].min() == pytest.approx(front + 30.0), 'the body starts exactly the printed gap ahead'
   _, screens = renderer._cars(view, [pose], mesh, [(((1, 1, 1), 1),) * 3])
   expected = bem.car_to_widget(mesh.vertices + (pose[0], pose[1], 0.0), stream, cfg, view)
@@ -765,9 +772,11 @@ def test_a_turned_car_body_is_rigid_on_the_road():
   world[:, :2] = bem.rotate_offsets(mesh.vertices[:, :2], 40.0, 1.0, heading)
   assert turned == pytest.approx(bem.car_to_widget(world, stream, view=view), abs=1e-3)
   sides = lambda quad: [float(np.linalg.norm(quad[i] - quad[(i + 1) % 4])) for i in range(4)]  # noqa: E731
-  roof = [40, 41, 42, 43]
+  top = int(np.argmax(mesh.centres[:, 2]))
+  roof = list(mesh.index[mesh.starts[top]:mesh.starts[top + 1]])
   assert sides(world[roof]) == pytest.approx(sides(mesh.vertices[roof])), 'same size as when it points straight ahead'
-  nose = world[[0, 11], :2].mean(axis=0) - (40.0, 1.0)
+  front = mesh.vertices[:, 0] == mesh.vertices[:, 0].max()
+  nose = world[front, :2].mean(axis=0) - (40.0, 1.0)
   assert nose == pytest.approx(2.3 * np.array([math.cos(heading), math.sin(heading)])), 'its nose points along the heading'
 
 
