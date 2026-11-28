@@ -113,6 +113,10 @@ NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
 MAP_RGB = {0: (150, 160, 182), 1: (128, 137, 158), 2: (112, 120, 140), 3: (112, 120, 140), 4: (92, 99, 116)}
 MAP_ALPHA = 80                # the road network underneath is faint: the model's road is what is driven
+ROUTE_ALPHA = 190             # the navigation route over the map
+ROUTE_WIDTH, ROUTE_STEP, ROUTE_MARGIN = 4.0, 2.0, 0.3  # m: its width, point spacing, and how far it may tuck under the road edge
+EXIT_SIGN = (0, 112, 74)      # the green of a highway exit sign
+EXIT_SIGN_RANGE = (12.0, 400.0)  # m ahead the exit sign is shown
 MAP_MAX_SHIFT = 8.0           # m and rad: the most the map is moved to sit on the model's road
 MAP_MAX_TURN = math.radians(12.0)
 MAP_ALIGN_RATE = 0.08
@@ -823,6 +827,7 @@ class BirdsEyeRenderer(Widget):
     self.map_underlay = None      # starpilot.ui.birds_eye_map.MapUnderlay, from the screen that owns one
     self._map_shift = (0.0, 0.0)  # (lateral m, turn rad) that lays the GPS map on the model's road
     self._map_near: dict = {}
+    self._route_dense: tuple = (None, [])
     self.parent_clip: rl.Rectangle | None = None
     self.clock = time.monotonic
     self.clock_ns = time.monotonic_ns  # the logMonoTime clock lane-centering freshness is judged against
@@ -1086,6 +1091,7 @@ class BirdsEyeRenderer(Widget):
         _end_ground(saved)
       if scene.valid:
         self._curve_label(scene, rect, view)
+        self._exit_sign(scene, rect, view)
       self._leads(scene, rect, view, leads)
       self._ego(scene, view)
       self._speed_limit_sign(scene, rect)
@@ -1550,6 +1556,36 @@ class BirdsEyeRenderer(Widget):
     ty = float(pts[:, 1].mean()) - h / 2
     self._outlined(text, size, round(tx), round(ty), rgb)
 
+  def _exit_sign(self, scene, rect, view) -> None:
+    """A green 'EXIT 42' sign on a post at the road edge where navigation's exit leaves, while it is in view."""
+    nav = self.navigation
+    if nav is None or getattr(nav, 'arrived', False) or not getattr(nav, 'exit', ''):
+      return
+    x = nav.distance_m + EGO_FRONT
+    if not (EXIT_SIGN_RANGE[0] < x < min(EXIT_SIGN_RANGE[1], scene.draw_distance, view.x_max)):
+      return
+    side = -1 if (nav_bend(nav.modifier) or 1.0) < 0 else 1
+    edge = scene.edges[0 if side < 0 else 1] if len(scene.edges) == 2 else None
+    y = bem.lateral_at(scene.grid, edge, x, math.nan) if edge is not None else math.nan
+    if not math.isfinite(y):
+      y = self._lateral_at(scene, x) + side * 6.0
+    foot = bem.car_to_widget(np.array([[x, y + side * 1.0, 0.0]]), rect, view=view)[0]
+    text = f"EXIT {nav.exit}"
+    size = self._font_size(rect) * SUBLABEL_SCALE
+    w, h = self.text.measure(text, size)
+    pad, post = 0.35 * h, 0.9 * h
+    box = rl.Rectangle(float(foot[0]) - w / 2 - pad, float(foot[1]) - post - h - 2 * pad, w + 2 * pad, h + 2 * pad)
+    if box.x < rect.x or box.x + box.width > rect.x + rect.width:
+      return
+    box.y = max(box.y, rect.y + 6)
+    a = self.opacity
+    rl.draw_rectangle(int(foot[0]) - 1, int(box.y + box.height), 3, int(post), _color((200, 204, 212), 230 * a))
+    border = max(2.0, h / 10)
+    outer = rl.Rectangle(box.x - border, box.y - border, box.width + 2 * border, box.height + 2 * border)
+    rl.draw_rectangle_rounded(outer, 0.3, 6, _color((255, 255, 255), 255 * a))
+    rl.draw_rectangle_rounded(box, 0.3, 6, _color(EXIT_SIGN, 255 * a))
+    self.text.draw(text, size, round(box.x + pad), round(box.y + pad), _color((255, 255, 255), 255 * a))
+
   # ---- cars -------------------------------------------------------------------------------------
 
   @staticmethod
@@ -1619,9 +1655,15 @@ class BirdsEyeRenderer(Widget):
       from openpilot.common.swaglog import cloudlog
       cloudlog.exception("3D drive render: map underlay unavailable")
       return
-    if not placed:
+    if placed is None:
       return
     from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
+    nav = self.navigation
+    route = None
+    if nav is not None and not getattr(nav, 'arrived', False) and getattr(nav, 'route', ()):
+      route = underlay.route(nav.route)
+    if not placed and route is None:
+      return
     lateral, turn = self._map_alignment(scene, placed)
     colours = {c: _ccolor(_rgba(rgb, MAP_ALPHA * self.opacity)) for c, rgb in MAP_RGB.items()}
     _raw.rlDrawRenderBatchActive()
@@ -1643,6 +1685,35 @@ class BirdsEyeRenderer(Widget):
           _raw.rlDrawRenderBatchActive()
     finally:
       _raw.rlSetMatrixModelview(camera)
+    if route is not None:
+      _run(self._route_ops(scene, *route, lateral, turn, x_max))
+
+  def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float) -> list:
+    """Ground ops: the navigation route in the path colour wherever it leaves the model's road, such as the exit ramp
+    it takes. Rebuilt each frame from the few dozen route points in view."""
+    from openpilot.starpilot.ui.birds_eye_map import to_car
+    if self._route_dense[0] is not anchor:
+      self._route_dense = anchor, [_densify(np.asarray(line, dtype=np.float64), ROUTE_STEP) for _, line in anchor.lines]
+    edges = None
+    if scene.valid and len(scene.edges) == 2:
+      ok = np.isfinite(scene.edges[0]) & np.isfinite(scene.edges[1])
+      if ok.sum() >= 2:
+        edges = scene.grid[ok], scene.edges[0][ok], scene.edges[1][ok]
+    rgba = _rgba(self._path_rgb_alpha(scene)[0], ROUTE_ALPHA * self.opacity)
+    ops = []
+    for line in self._route_dense[1]:
+      car = to_car(line, *pose, lateral, turn)
+      x, y = car[:, 0], car[:, 1]
+      show = (x > -MAP_BEHIND) & (x < x_max)
+      if edges is not None:
+        grid, left, right = edges
+        inside = (y > np.interp(x, grid, left, left=np.inf, right=np.inf) - ROUTE_MARGIN) & \
+                 (y < np.interp(x, grid, right, left=-np.inf, right=-np.inf) + ROUTE_MARGIN)
+        show &= ~inside
+      for lo, hi in bem.valid_runs(show):
+        if hi - lo >= 2:
+          ops.append(_strip(bem.strip_points(*_ribbon(car[lo:hi], ROUTE_WIDTH / 2)), rgba))
+    return ops
 
   def _near_segments(self, anchor, pose) -> np.ndarray:
     """A tile's segments within MAP_NEAR of the car, re-selected only after it moves MAP_NEAR_STEP."""

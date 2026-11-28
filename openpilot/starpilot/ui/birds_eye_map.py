@@ -10,8 +10,8 @@ import time
 
 import numpy as np
 
-from openpilot.starpilot.navigation.road_tiles import EXTENT, LINK, MAJOR, MINOR, MOTORWAY, STREET, lat_lon, meters_per_tile, \
-  tiles_in_radius, world_xy
+from openpilot.starpilot.navigation.road_tiles import DATA_ZOOM, EXTENT, LINK, MAJOR, MINOR, MOTORWAY, STREET, lat_lon, \
+  meters_per_tile, tiles_in_radius, world_xy
 
 RADIUS_M = 400.0          # tiles touching this radius around the car are loaded
 NEAR_M = 300.0            # tiles this close to the car are drawn
@@ -24,6 +24,8 @@ WIDTHS = {MOTORWAY: 11.0, MAJOR: 8.0, STREET: 6.5, LINK: 5.0, MINOR: 4.0}  # m
 ALIGN_X = 12.0            # m ahead: where the map's road is matched to the model's
 ALIGN_MAX_Y = 12.0
 ALIGN_MAX_ANGLE = math.radians(25.0)
+ROUTE_REACH_M = 1500.0    # the route this far around the car is drawn
+ROUTE_REBUILD_M = 600.0   # rebuilt once the car is this far from where it was last cut
 
 
 @dataclass(eq=False)
@@ -57,6 +59,26 @@ def tile_anchor(tile) -> Anchor:
   meters = meters_per_tile(latitude, tile.key.z)
   lines = local_lines([tile], tile.key.x, tile.key.y, meters)
   return Anchor(float(tile.key.x), float(tile.key.y), meters, tuple(lines), segments_of(lines))
+
+
+def route_anchor(route, ax: float, ay: float, reach: float = ROUTE_REACH_M) -> Anchor:
+  """The route's runs within `reach` of world tile point (ax, ay), in metres north and east of it."""
+  points = np.asarray(route, dtype=np.float64).reshape(-1, 2)
+  n = float(1 << DATA_ZOOM)
+  sin_lat = np.sin(np.radians(np.clip(points[:, 0], -85.05112878, 85.05112878)))
+  wx = (points[:, 1] + 180.0) / 360.0 * n
+  wy = (0.5 - np.log((1.0 + sin_lat) / (1.0 - sin_lat)) / (4.0 * math.pi)) * n
+  meters = meters_per_tile(lat_lon(ax, ay)[0])
+  local = np.column_stack(((ay - wy) * meters, (wx - ax) * meters))
+  near = np.hypot(local[:, 0], local[:, 1]) < reach
+  near[1:] |= near[:-1].copy()  # keep the segment that crosses into the circle
+  near[:-1] |= near[1:].copy()
+  lines = []
+  edges = np.flatnonzero(np.diff(np.concatenate(([0], near.astype(np.int8), [0]))))
+  for lo, hi in zip(edges[::2], edges[1::2], strict=True):
+    if hi - lo >= 2:
+      lines.append((LINK, local[lo:hi]))
+  return Anchor(ax, ay, meters, tuple(lines), segments_of(lines))
 
 
 def segments_of(lines) -> np.ndarray:
@@ -115,6 +137,27 @@ class MapUnderlay:
     self._keys: tuple = ()
     self._keys_at = -math.inf
     self._building = False
+    self._car: tuple | None = None   # (world x, world y, metres ahead north, metres ahead east, bearing) this frame
+    self._route: tuple = ((), None)  # (route, its Anchor)
+
+  def place(self, anchor):
+    """(north, east, bearing) of the car in an anchor's frame this frame, or None before a fix."""
+    if self._car is None:
+      return None
+    wx, wy, ahead_north, ahead_east, b = self._car
+    return (anchor.y - wy) * anchor.meters + ahead_north, (wx - anchor.x) * anchor.meters + ahead_east, b
+
+  def route(self, route):
+    """(anchor, pose) of the route near the car, cut once and re-cut as the car moves on, or None."""
+    if not route or self._car is None:
+      return None
+    held, anchor = self._route
+    pose = self.place(anchor) if anchor is not None and held is route else None
+    if pose is None or math.hypot(pose[0], pose[1]) > ROUTE_REBUILD_M:
+      anchor = route_anchor(route, self._car[0], self._car[1])
+      self._route = route, anchor
+      pose = self.place(anchor)
+    return (anchor, pose) if anchor.lines else None
 
   def update(self):
     """[(anchor, (north, east, bearing))] for the built tiles near the car, or None without a usable fix."""
@@ -129,11 +172,13 @@ class MapUnderlay:
       self._read_at, self._fix = now, self._feed.read().fix
     fix = self._fix
     if fix is None:
+      self._car = None
       return None
     speed = fix.speed if math.isfinite(fix.speed) else 0.0
     if fix.bearing is not None and math.isfinite(fix.bearing) and (speed >= MIN_BEARING_SPEED or self._bearing is None):
       self._bearing = math.radians(fix.bearing)
     if self._bearing is None:
+      self._car = None
       return None
     reader = self._reader
     if now - self._keys_at >= KEYS_PERIOD_S:
@@ -147,6 +192,7 @@ class MapUnderlay:
     b = self._bearing
     ahead = speed * min(max(now - fix.monotonic, 0.0), MAX_DEAD_RECKON_S)
     wx, wy = world_xy(fix.latitude, fix.longitude)
+    self._car = (wx, wy, ahead * math.cos(b), ahead * math.sin(b), b)
     placed = []
     for anchor in list(self.geometry.values()):
       north = (anchor.y - wy) * anchor.meters + ahead * math.cos(b)

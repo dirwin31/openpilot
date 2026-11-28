@@ -542,3 +542,42 @@ def test_lane_arrows_spread_across_the_road_before_the_maneuver():
   assert xs.max() < 70.0 + ber.EGO_FRONT - ber.NAV_LANES_AHEAD + ber.NAV_LANE_LENGTH, 'lanes come before the turn'
   view.navigation = _nav(70.0, 'straight', lanes=lanes[:1])
   assert view._nav_arrows(view.scene, reference) == [], 'one lane is no guidance'
+
+
+def test_the_route_shows_only_where_it_leaves_the_road(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.starpilot.ui import birds_eye_map as bm
+  view, _ = _nav_view()
+  edge = np.where(np.isfinite(view.scene.grid), 1.0, np.nan)
+  view.scene.edges = [edge * -5.4, edge * 5.4]
+  forward = np.arange(0.0, 41.0, 4.0)
+  on_road = np.column_stack((forward, np.zeros_like(forward)))
+  ramp = np.column_stack((np.arange(40.0, 81.0, 4.0), np.linspace(1.0, 25.0, 11)))
+  line = np.concatenate((on_road, ramp))
+  anchor = bm.Anchor(0.0, 0.0, 1.0, ((bm.LINK, line),), bm.segments_of([(bm.LINK, line)]))
+  ops = view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 120.0)
+  assert len(ops) == 1 and ops[0][0] is ber._raw.DrawTriangleStrip
+  centre = _op_points(ops[0]).reshape(-1, 2, 2).mean(axis=1)
+  assert centre[:, 1].min() > 5.4 - ber.ROUTE_MARGIN - 0.5, 'nothing drawn over the road itself'
+  assert (centre[:, 1] > 20.0).any(), 'the ramp beyond the edge is lit'
+  view.scene.edges = []
+  assert len(view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 120.0)) == 1, 'no road: the whole route'
+
+
+def test_an_exit_sign_stands_at_the_exit_only_when_there_is_a_number(monkeypatch):
+  from dataclasses import replace
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  view, reference = _nav_view()
+  drawn = []
+  monkeypatch.setattr(view.text, 'draw', lambda text, *args: drawn.append(text), raising=False)
+  monkeypatch.setattr(view.text, 'measure', lambda text, size: (len(text) * size * 0.5, size), raising=False)
+  monkeypatch.setattr(ber.rl, 'draw_rectangle_rounded', lambda *args: None)
+  monkeypatch.setattr(ber.rl, 'draw_rectangle', lambda *args: None)
+  view.navigation = replace(_nav(50.0, 'slight right', 'off ramp'), exit='42')
+  view._exit_sign(view.scene, RECT, reference.view)
+  assert drawn == ['EXIT 42']
+  for nav in (_nav(50.0, 'slight right', 'off ramp'), replace(_nav(5.0), exit='42'), replace(_nav(50.0, arrived=True), exit='42')):
+    drawn.clear()
+    view.navigation = nav
+    view._exit_sign(view.scene, RECT, reference.view)
+    assert drawn == [], nav

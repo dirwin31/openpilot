@@ -154,3 +154,23 @@ def test_map_lines_are_cut_into_cells_and_each_cells_pieces_join_into_one_strip(
   ((_, layer),) = cells.layers
   assert len(layer) == 1 and layer[0][1][2] == 2 * 2 + 2 + 2 * 2, 'two ribbons and a two-vertex bridge in one call'
   assert cells.radii[0] >= np.hypot(25.0, 25.0)
+
+
+def test_the_route_near_the_car_is_cut_once_and_placed_like_a_tile():
+  clock = _Clock()
+  feed = _Feed(_fix(bearing=0.0, speed=0.0))
+  underlay = bm.MapUnderlay(reader=_Reader([_north_south_tile()]), feed=feed, clock=clock)
+  assert underlay.route(((LAT, LON), (LAT + 0.01, LON))) is None, 'nothing before the first fix'
+  underlay.update()
+  route = tuple((LAT + i * 0.002, LON) for i in range(-20, 21))  # 0.002 deg ~ 222 m: the car sits on it
+  (anchor, pose) = underlay.route(route)
+  (road_class, line), = anchor.lines
+  assert road_class == bm.LINK and np.hypot(*line.T).max() < bm.ROUTE_REACH_M + 250.0, 'only the route near the car'
+  car = bm.to_car(line, *pose)
+  assert np.abs(car[:, 1]).max() < 1.0 and car[:, 0].min() < 0 < car[:, 0].max(), 'the route runs straight through the car'
+  assert underlay.route(route)[0] is anchor, 'kept while the car stays close'
+  feed.fix = _fix(lat=LAT + 800.0 / 111_000, bearing=0.0, speed=0.0)
+  clock.t += 1.0
+  underlay.update()
+  assert underlay.route(route)[0] is not anchor, 'cut again once the car has moved on'
+  assert underlay.route(()) is None
