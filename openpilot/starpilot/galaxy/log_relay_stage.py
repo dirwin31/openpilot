@@ -124,6 +124,7 @@ class LogRelayStager:
     stage_url: Callable[[], str] | str = STAGE_URL,
     official: Callable[[], bool] = official_install,
     repo: Callable[[], str] = install_repo,
+    info: Callable[..., None] = lambda *_args, **_kwargs: None,
   ):
     self._starport_bundle = starport_bundle
     self._connection_zip = connection_zip
@@ -131,6 +132,7 @@ class LogRelayStager:
     self._post = post
     self._stage_url: Callable[[], str] | str = stage_url
     self._official, self._repo_source = official, repo
+    self._info = info
     self._lock = threading.Lock()
     self._thread: threading.Thread | None = None
     self._state = {"state": "idle", "message": "", "claimUrl": "", "kind": ""}
@@ -189,6 +191,7 @@ class LogRelayStager:
     return self._controller_zip()
 
   def _run(self, kind: str, platform: str, formatted_note: str) -> None:
+    summary, delivered, data = "", False, None
     try:
       data = self._build_zip(kind)
       if len(data) > DISCORD_FILE_LIMIT:
@@ -227,8 +230,13 @@ class LogRelayStager:
       claim_url = body.get("claimUrl") if isinstance(body, dict) else None
       if not isinstance(claim_url, str) or not CLAIM_RE.fullmatch(claim_url):
         raise StageRejected("Invalid relay claim link. Use Download ZIP instead.")
+      delivered = True
       self._set(state="ready", claimUrl=claim_url, message="Logs uploaded. Your report is not posted until you finish on Discord.")
     except StageRejected as error:
       self._set(state="failed", claimUrl="", message=str(error)[:400])
     except Exception:
       self._set(state="failed", claimUrl="", message="Your comma could not reach the internet. Use Download ZIP instead.")
+    try:
+      self._info(kind, platform, formatted_note, delivered=delivered, path="relay", capture=summary, data=data)
+    except Exception:
+      pass

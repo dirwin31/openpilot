@@ -273,8 +273,9 @@ class StarPortLogSender:
 
   def __init__(self, bundle: Callable[..., tuple[str, bytes]], *, sender: Callable[..., str | None] = send,
                summary: Callable[[], dict] = device_summary, url: Callable[[], str] = webhook_url,
-               official: Callable[[], bool] = official_install):
+               official: Callable[[], bool] = official_install, info: Callable[..., None] = lambda *_args, **_kwargs: None):
     self._bundle, self._sender, self._summary, self._url, self._official = bundle, sender, summary, url, official
+    self._info = info
     self._lock = threading.Lock()
     self._thread: threading.Thread | None = None
     self._state = {"state": "idle", "message": ""}
@@ -301,6 +302,7 @@ class StarPortLogSender:
       self._state.update(values)
 
   def _run(self, note: str, discord: str = "") -> None:
+    summary, delivered, data = None, False, None
     try:
       summary = self._summary()
       name, data = self._bundle()
@@ -311,8 +313,14 @@ class StarPortLogSender:
         left_out = " The device snapshot was left out to fit Discord's 10 MB limit."
       self._set(message="Sending logs")
       warning = self._sender(data, name, note, summary, discord=discord)
+      delivered = True
       self._set(state="sent", message=f"Logs sent.{left_out} {warning or 'Thanks!'}".strip(), sentAt=int(time.time()))  # noqa: TID251 shown as a wall-clock time
     except SendRejected as error:
       self._set(state="failed", message=str(error)[:400])
     except Exception as error:
       self._set(state="failed", message=f"Could not send the logs: {type(error).__name__}. Use Download all logs instead.")
+    if summary is not None:
+      try:
+        self._info("starport", "android", note, delivered=delivered, path="webhook", summary=summary, data=data)
+      except Exception:
+        pass
