@@ -1,9 +1,11 @@
-"""Adaptive Option C layout geometry and Galaxy row presentation helpers (CPU-only)."""
+"""Layout geometry and Galaxy row presentation helpers for the StarPort settings drawer."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+
+from openpilot.starpilot.galaxy.settings_manifest import HIDDEN_PIP_ROW_LABELS, HIDDEN_PIP_ROW_PREFIXES
 
 
 @dataclass(frozen=True)
@@ -86,7 +88,6 @@ class EditorModalLayout:
   test_sound_btn: Rect | None
   default_btn: Rect | None
   done_btn: Rect
-  toggle_hit: Rect | None
 
 
 @dataclass(frozen=True)
@@ -116,9 +117,8 @@ def breakpoint_for(width: int, height: int) -> str:
   return "compact"
 
 
-def gear_rect(width: int, height: int) -> Rect:
-  """Top-right Settings pill inside the 140px margin above Standby's purple panel."""
-  del height
+def gear_rect(width: int) -> Rect:
+  """Top-right Settings pill above Standby's panel."""
   pill_w, pill_h = 268.0, 96.0
   return Rect(max(30.0, width - 30.0 - pill_w), 22.0, pill_w, pill_h)
 
@@ -221,8 +221,6 @@ def layout_chips(
   return chips, total
 
 
-# ==================== GALAXY ROW CLASSIFICATION & PRESENTATION ====================
-
 def _finite_number(value) -> float | None:
   if value in ("", None) or isinstance(value, bool):
     return None
@@ -244,6 +242,8 @@ def numeric_bounds(row: dict) -> dict | None:
   bounds = {"min": lo, "max": hi, "step": step, "auto": auto, "numeric_max": hi}
   if auto:
     numeric_max = snap_numeric(hi, bounds)
+    if numeric_max is None:
+      return None
     bounds["numeric_max"] = numeric_max
     bounds["max"] = round(numeric_max + step, 8)
   return bounds
@@ -259,7 +259,7 @@ def snap_numeric(value, bounds: dict | None) -> float | None:
   last_step = math.floor((hi - lo) / step + 1e-9)
   if round(lo + last_step * step, 8) > hi:
     last_step -= 1
-  idx = max(0, min(last_step, round((num - lo) / step)))
+  idx = max(0, min(last_step, math.floor((num - lo) / step + 0.5)))
   return round(lo + idx * step, 8)
 
 
@@ -280,7 +280,7 @@ def lane_strength_saved(value, row: dict) -> int | None:
   if display is None or lo is None or hi is None or not 1.0 <= display <= 10.0:
     return None
   raw = lo + (display - 1.0) * (100.0 - lo) / 4.0 if display <= 5.0 else 100.0 + (display - 5.0) * (hi - 100.0) / 5.0
-  return round(raw)
+  return math.floor(raw + 0.5)
 
 
 def presented_row(row: dict) -> dict:
@@ -331,12 +331,8 @@ def row_control(row: dict) -> str:
 
 def is_hidden_row(row: dict, manifest: dict | None, prev_row: dict | None, page_id: str) -> bool:
   label = str(row.get("label") or "")
-  labels = (manifest or {}).get("hiddenRowLabels") or (
-    "Visual camera crop editor",
-    "Camera crop size",
-    "Restore default camera crop",
-  )
-  prefixes = (manifest or {}).get("hiddenRowPrefixes") or ("Vehicle left crop", "Vehicle right crop")
+  labels = (manifest or {}).get("hiddenRowLabels") or HIDDEN_PIP_ROW_LABELS
+  prefixes = (manifest or {}).get("hiddenRowPrefixes") or HIDDEN_PIP_ROW_PREFIXES
   if label in labels or any(label.startswith(prefix) for prefix in prefixes):
     return True
   if page_id in ("sounds", "display") and row.get("repairValue") == "Auto" and prev_row is not None:
@@ -417,7 +413,7 @@ def slider_presets(row: dict) -> list[tuple[object, str]]:
   bounds = numeric_bounds(p)
   if bounds is None:
     return []
-  lo, num_max, step = bounds["min"], bounds["numeric_max"], bounds["step"]
+  lo, num_max = bounds["min"], bounds["numeric_max"]
   unit = str(p.get("unit") or "")
   if unit == "%" and lo <= 0 and num_max >= 100:
     candidates = [v for v in (0, 25, 50, 75, 100) if lo <= v <= num_max]
@@ -473,8 +469,6 @@ def action_button_label(row: dict) -> str:
   return "Run…"
 
 
-# ==================== OPTION C CARD & MODAL GEOMETRY ====================
-
 def layout_cards(
   entries: list[tuple[int, dict]],
   body: Rect,
@@ -483,7 +477,7 @@ def layout_cards(
   compact: bool,
   scroll_y: float = 0.0,
 ) -> tuple[list[CardLayout], float]:
-  """Position Option C cards inside `body`. `entries` is [(server_row_index, row_dict), ...]."""
+  """Position cards inside `body`; `entries` is [(server_row_index, row), ...]."""
   if not entries:
     return [], 0.0
 
@@ -516,19 +510,16 @@ def layout_cards(
       batch.append(entries[idx])
       idx += 1
 
-    # Compute tallest card height in this visual row so 2-col cards align cleanly.
-    row_heights = []
-    for _, b_row in batch:
-      b_ctrl = row_control(b_row)
-      b_choices = b_row.get("choices") or ()
-      is_stacked = compact and (b_ctrl == "slider" or (b_ctrl == "select" and len(b_choices) <= 3))
-      row_heights.append(216.0 if is_stacked else 144.0)
-    row_h = max(row_heights)
+    def stacked(row: dict) -> bool:
+      ctrl = row_control(row)
+      return compact and (ctrl == "slider" or (ctrl == "select" and len(row.get("choices") or ()) <= 3))
+
+    row_h = max(216.0 if stacked(b_row) else 144.0 for _, b_row in batch)
 
     for col_i, (b_idx, b_row) in enumerate(batch):
       b_ctrl = row_control(b_row)
       b_choices = b_row.get("choices") or ()
-      is_stacked = compact and (b_ctrl == "slider" or (b_ctrl == "select" and len(b_choices) <= 3))
+      is_stacked = stacked(b_row)
       cx = body.x + col_i * (col_w + col_gap)
       c_rect = Rect(cx, y, col_w, row_h)
 
@@ -565,10 +556,13 @@ def layout_cards(
           minus_btn = Rect(value_btn.x - 12.0 - step_w, btn_y, step_w, btn_h)
       elif b_ctrl == "select":
         if len(b_choices) <= 3:
-          pill_w = min(160.0, (c_rect.width - 48.0 - (len(b_choices) - 1) * 12.0) / max(1, len(b_choices))) if is_stacked else 128.0
-          start_x = c_rect.x + 24.0 if is_stacked else c_rect.right - pad_r - len(b_choices) * pill_w - (len(b_choices) - 1) * 12.0
+          gaps = (len(b_choices) - 1) * 12.0
           if is_stacked:
-            pill_w = (c_rect.width - 48.0 - (len(b_choices) - 1) * 12.0) / max(1, len(b_choices))
+            pill_w = (c_rect.width - 48.0 - gaps) / len(b_choices)
+            start_x = c_rect.x + 24.0
+          else:
+            pill_w = 128.0
+            start_x = c_rect.right - pad_r - len(b_choices) * pill_w - gaps
           for ci, choice in enumerate(b_choices):
             choice_btns.append((str(choice), Rect(start_x + ci * (pill_w + 12.0), btn_y, pill_w, btn_h)))
         else:
@@ -646,7 +640,6 @@ def editor_modal_layout(width: int, height: int, row: dict, bp: str) -> EditorMo
     test_sound_btn=test_sound_btn,
     default_btn=default_btn,
     done_btn=done_btn,
-    toggle_hit=None,
   )
 
 

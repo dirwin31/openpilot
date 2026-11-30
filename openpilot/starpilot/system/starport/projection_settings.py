@@ -1,4 +1,4 @@
-"""Option C (Galaxy Floating Drawer) renderer and car-safe touch owner for StarPort."""
+"""StarPort Galaxy settings drawer: rendering and touch handling."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from openpilot.starpilot.system.starport.projection_settings_layout import (
   presented_row,
   row_control,
   row_visible,
+  show_default_button,
   snap_numeric,
   step_numeric,
   to_raw_slider_value,
@@ -39,7 +40,7 @@ LOGO_SIZE = 68
 
 
 class ProjectionSettings:
-  """Floating Galaxy settings sheet + Standby gear button, backed by loopback Galaxy HTTP."""
+  """Standby Settings button and floating Galaxy settings drawer."""
 
   def __init__(
     self,
@@ -84,7 +85,6 @@ class ProjectionSettings:
     self._drag: dict | None = None
     self._retry_btn: Rect | None = None
 
-  # ==================== PUBLIC LIFECYCLE ====================
 
   def prepare(self) -> None:
     if not self.is_open:
@@ -121,15 +121,11 @@ class ProjectionSettings:
 
   def close(self) -> None:
     if self._logo_texture is not None:
-      try:
-        self.rl.unload_texture(self._logo_texture)
-      except Exception:
-        pass
+      self.rl.unload_texture(self._logo_texture)
       self._logo_texture = None
     if self._owns_client:
       self.client.close()
 
-  # ==================== MANIFEST & VISIBLE ROWS ====================
 
   def _sections(self, snap: SettingsSnapshot) -> list[dict]:
     manifest = snap.manifest or {}
@@ -151,7 +147,7 @@ class ProjectionSettings:
       self._section_id = owner["id"]
       self._page_id = page_id
       return
-    # Nested sub-page (e.g., personalities -> aggressive) stays in its parent section.
+    # Nested sub-pages stay in their parent section.
     if self._parent_stack and self._section_id and any(s["id"] == self._section_id for s in sections):
       self._page_id = page_id
       return
@@ -187,7 +183,6 @@ class ProjectionSettings:
         is_collapsed = bool(row.get("collapsed"))
         is_open = (heading_key in self._open_headings) if is_collapsed else True
         current_heading_open = is_open
-        # Keep heading only if at least one subsequent non-heading row in its block is visible.
         has_visible_child = False
         for look_idx in range(idx + 1, len(rows)):
           cand = rows[look_idx]
@@ -205,7 +200,6 @@ class ProjectionSettings:
         visible.append((idx, row))
     return visible
 
-  # ==================== TEXT & DRAWING HELPERS ====================
 
   def _role(self, name: str):
     return getattr(self.font_role, name, getattr(self.font_role, "MEDIUM", "medium"))
@@ -295,13 +289,9 @@ class ProjectionSettings:
     if not self._logo_tried:
       self._logo_tried = True
       if self._logo_loader is not None:
-        try:
-          self._logo_texture = self._logo_loader(LOGO_SIZE)
-        except Exception:
-          self._logo_texture = None
+        self._logo_texture = self._logo_loader(LOGO_SIZE)
     return self._logo_texture
 
-  # ==================== VECTOR ICONS ====================
 
   def _draw_icon(self, kind: str, cx: float, cy: float, size: float, color) -> None:
     rl = self.rl
@@ -318,10 +308,10 @@ class ProjectionSettings:
         circle_lines(int(cx), int(cy), r * 0.78, color)
       if line is not None and vec is not None:
         for i in range(8):
-          ang = i * math.pi / 4.0
+          angle = i * math.pi / 4.0
           line(
-            vec(cx + math.cos(ang) * r * 0.72, cy + math.sin(ang) * r * 0.72),
-            vec(cx + math.cos(ang) * r * 1.05, cy + math.sin(ang) * r * 1.05),
+            vec(cx + math.cos(angle) * r * 0.72, cy + math.sin(angle) * r * 0.72),
+            vec(cx + math.cos(angle) * r * 1.05, cy + math.sin(angle) * r * 1.05),
             t,
             color,
           )
@@ -366,10 +356,6 @@ class ProjectionSettings:
       if circle is not None:
         circle(int(cx - r * 0.5), int(cy + r * 0.62), max(2, int(r * 0.2)), color)
         circle(int(cx + r * 0.5), int(cy + r * 0.62), max(2, int(r * 0.2)), color)
-    elif kind == "lock":
-      self._draw_box(Rect(cx - r * 0.65, cy - r * 0.15, r * 1.3, r * 0.95), rl.Color(0, 0, 0, 0), color, radius=4, thick=t)
-      if circle_lines is not None:
-        circle_lines(int(cx), int(cy - r * 0.35), r * 0.4, color)
     elif kind == "close":
       if line is not None and vec is not None:
         line(vec(cx - r * 0.65, cy - r * 0.65), vec(cx + r * 0.65, cy + r * 0.65), t, color)
@@ -383,11 +369,10 @@ class ProjectionSettings:
         line(vec(cx - r * 0.35, cy - r * 0.65), vec(cx + r * 0.4, cy), t, color)
         line(vec(cx + r * 0.4, cy), vec(cx - r * 0.35, cy + r * 0.65), t, color)
 
-  # ==================== STANDBY GEAR BUTTON ====================
 
   def draw_gear(self) -> None:
     rl = self.rl
-    rect = gear_rect(self.width, self.height)
+    rect = gear_rect(self.width)
     fill = rl.Color(157, 114, 255, 62)
     border = rl.Color(199, 174, 247, 200)
     self._draw_box(rect, fill, border, radius=24.0, thick=3.0)
@@ -396,7 +381,7 @@ class ProjectionSettings:
     self._draw_text_centered("Settings", self._role("MEDIUM"), 36.0, text_box, rl.Color(243, 242, 248, 255))
 
   def touch_gear(self, kind: str, x: float, y: float) -> bool:
-    rect = gear_rect(self.width, self.height)
+    rect = gear_rect(self.width)
     if kind == "cancel":
       claimed = self._gear_press is not None
       self._gear_press = None
@@ -415,7 +400,6 @@ class ProjectionSettings:
       self.open_drawer()
     return True
 
-  # ==================== OPTION C DRAWER RENDERING ====================
 
   def _layout_for_snapshot(self, snap: SettingsSnapshot) -> tuple[DrawerLayout, list[dict], dict | None, list[ChipLayout], list[ChipLayout]]:
     sections = self._sections(snap)
@@ -457,10 +441,8 @@ class ProjectionSettings:
     layout, sections, active_sec, sec_chips, sub_chips = self._layout_for_snapshot(snap)
     self._retry_btn = None
 
-    # Dimmed scrim over Standby splash
     rl.draw_rectangle(0, 0, int(self.width), int(self.height), rl.Color(7, 7, 18, 210))
 
-    # Floating Galaxy Glass Drawer
     self._draw_box(
       layout.drawer,
       rl.Color(16, 13, 30, 245),
@@ -476,7 +458,6 @@ class ProjectionSettings:
 
     self._render_body(layout, snap)
 
-    # Modals on top
     if snap.pending_confirm is not None:
       self._render_confirm_modal(layout.breakpoint, snap.pending_confirm)
     elif self._editor_row_index is not None and snap.page_data is not None:
@@ -703,7 +684,6 @@ class ProjectionSettings:
     border = rl.Color(255, 255, 255, 42 if avail else 24)
     self._draw_box(card.rect, fill, border, radius=24.0)
 
-    # Determine left text width based on controls
     right_bound = card.rect.right - 24.0
     if not card.stacked:
       if card.default_btn is not None:
@@ -734,7 +714,6 @@ class ProjectionSettings:
     if desc:
       self.fonts.draw(desc, role_norm, 23.0, text_x, text_top + 48.0, rl.Color(157, 155, 184, alpha))
 
-    # Draw controls
     if ctrl == "switch":
       on = row.get("value") == "On"
       if card.default_btn is not None:
@@ -797,7 +776,6 @@ class ProjectionSettings:
       ro_rect = Rect(card.rect.right - 24.0 - 210.0, card.rect.cy - 32.0, 210.0, 64.0)
       self._draw_text_centered(display_value_text(row), role_med, 27.0, ro_rect, rl.Color(215, 194, 255, 255))
 
-  # ==================== MODALS & TOAST ====================
 
   def _render_slider_modal(self, bp: str, row: dict) -> None:
     rl = self.rl
@@ -870,7 +848,7 @@ class ProjectionSettings:
     rl.draw_rectangle(0, 0, int(self.width), int(self.height), rl.Color(5, 4, 12, 195))
     p = presented_row(row)
     choices = [str(c) for c in (p.get("choices") or ())]
-    ml = choice_modal_layout(self.width, self.height, choices, bp, self._choice_scroll_y, has_default=len(choices) > 0 and row.get("resetAvailable", False))
+    ml = choice_modal_layout(self.width, self.height, choices, bp, self._choice_scroll_y, has_default=show_default_button(row))
     self._max_choice_scroll_y = max(0.0, ml.content_height - ml.list_rect.height)
     self._draw_box(ml.modal, rl.Color(22, 18, 40, 252), rl.Color(188, 132, 255, 165), radius=28.0, thick=2.5)
 
@@ -932,7 +910,6 @@ class ProjectionSettings:
     self._draw_box(rect, rl.Color(16, 13, 30, 246), border, radius=32.0)
     self._draw_text_centered(msg, self._role("MEDIUM"), 28.0, rect, fg)
 
-  # ==================== TOUCH HANDLING ====================
 
   def touch(self, kind: str, x: float, y: float) -> bool:
     if not self.is_open:
@@ -1106,7 +1083,7 @@ class ProjectionSettings:
           return
         if ctrl == "select":
           choices = [str(c) for c in (presented_row(row).get("choices") or ())]
-          cl = choice_modal_layout(self.width, self.height, choices, bp, self._choice_scroll_y, has_default=len(choices) > 0 and row.get("resetAvailable", False))
+          cl = choice_modal_layout(self.width, self.height, choices, bp, self._choice_scroll_y, has_default=show_default_button(row))
           if cl.close_btn.contains(x, y) or cl.done_btn.contains(x, y) or not cl.modal.contains(x, y):
             self._editor_row_index = None
             return

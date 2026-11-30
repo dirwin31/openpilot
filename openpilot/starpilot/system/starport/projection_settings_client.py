@@ -1,4 +1,4 @@
-"""Background loopback Galaxy settings client for the read-only StarPort renderer."""
+"""Background loopback Galaxy settings client for StarPort."""
 
 from __future__ import annotations
 
@@ -14,18 +14,18 @@ from urllib.parse import quote
 
 LOCAL_HOST = "127.0.0.1"
 LOCAL_PORT = 8082
-LOCAL_ORIGIN = f"http://{LOCAL_HOST}:{LOCAL_PORT}"
 MAX_RESPONSE_BYTES = 512 * 1024
-REQUEST_TIMEOUT_S = 3.0
+REQUEST_TIMEOUT_S = 10.0
 POLL_INTERVAL_S = 2.5
 TOAST_DURATION_S = 2.4
+WRITE_COMMANDS = frozenset(("commit_value", "reset_default", "confirm_pending", "set_mode"))
+MODES = ("simple", "advanced")
 
 
 @dataclass(frozen=True)
 class SettingsSnapshot:
-  status: str = "idle"  # "idle" | "loading" | "ready" | "saving" | "error"
+  status: str = "idle"
   manifest: dict | None = None
-  hub_data: dict | None = None
   page_id: str = ""
   page_data: dict | None = None
   settings_mode: str = "simple"
@@ -37,7 +37,7 @@ class SettingsSnapshot:
 
 
 class LoopbackTransport:
-  """Authenticated local HTTP client against Galaxy on loopback 127.0.0.1:8082."""
+  """Authenticated HTTP client for Galaxy on loopback."""
 
   def __init__(
     self,
@@ -99,6 +99,10 @@ class LoopbackTransport:
     return status, data
 
 
+def _mode(value, fallback: str = "simple") -> str:
+  return value if isinstance(value, str) and value in MODES else fallback
+
+
 def _first_visible_page_id(manifest: dict | None, mode: str) -> str:
   if not manifest:
     return ""
@@ -115,7 +119,7 @@ def _first_visible_page_id(manifest: dict | None, mode: str) -> str:
 
 
 class ProjectionSettingsClient:
-  """Non-blocking background worker syncing Galaxy settings over loopback HTTP."""
+  """Background worker syncing Galaxy settings over loopback HTTP."""
 
   def __init__(
     self,
@@ -160,8 +164,6 @@ class ProjectionSettingsClient:
     with self._cond:
       if self._closed:
         return
-      if kind == "load_page":
-        self._desired_page_id = str(payload.get("page_id", ""))
       self._commands.append((kind, payload))
       self._cond.notify_all()
 
@@ -181,7 +183,7 @@ class ProjectionSettingsClient:
   def deactivate(self) -> None:
     with self._cond:
       self._active = False
-      self._commands.clear()
+      self._commands = deque(command for command in self._commands if command[0] in WRITE_COMMANDS)
       if self._snapshot.pending_confirm is not None or self._snapshot.toast is not None:
         self._update_snapshot(pending_confirm=None, toast=None)
       self._cond.notify_all()
@@ -249,9 +251,10 @@ class ProjectionSettingsClient:
     with self._cond:
       if self._snapshot.pending_confirm is not None:
         self._update_snapshot(pending_confirm=None)
+        self._cond.notify_all()
 
   def set_mode(self, mode: str) -> None:
-    if mode not in ("simple", "advanced"):
+    if mode not in MODES:
       return
     with self._cond:
       if self._closed:
@@ -273,18 +276,8 @@ class ProjectionSettingsClient:
         self._commands.append(("load_page", {"page_id": self._snapshot.page_id, "quiet": False}))
       self._cond.notify_all()
 
-  def wait_idle(self, timeout: float = 2.0) -> bool:
-    deadline = time.monotonic() + timeout
-    with self._cond:
-      while (self._commands or self._busy_worker) and not self._closed:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-          return False
-        self._cond.wait(remaining)
-      return True
-
   def process_one(self) -> bool:
-    """Process one queued command synchronously (for deterministic unit tests)."""
+    """Run one queued command on the caller's thread."""
     with self._cond:
       if not self._commands:
         return False
@@ -309,7 +302,7 @@ class ProjectionSettingsClient:
 
   def _run(self) -> None:
     while True:
-      cmd = None
+      cmd = ""
       payload = {}
       with self._cond:
         while not self._closed:
@@ -332,7 +325,7 @@ class ProjectionSettingsClient:
                 break
             self._cond.wait(timeout=max(0.05, wait_s))
           else:
-            self._cond.wait(timeout=0.25)
+            self._cond.wait()
         if self._closed:
           return
       try:
@@ -383,14 +376,13 @@ class ProjectionSettingsClient:
         self._update_snapshot(status="error", error=str(data.get("error") or "Galaxy settings unavailable."))
       return
     manifest = data.get("manifest")
-    mode = data.get("settingsMode") if data.get("settingsMode") in ("simple", "advanced") else "simple"
+    mode = _mode(data.get("settingsMode"))
     with self._lock:
       target_page = self._desired_page_id or self._snapshot.page_id or _first_visible_page_id(manifest, mode)
       self._desired_page_id = target_page
       self._update_snapshot(
         status="ready" if not target_page or self._snapshot.page_data is not None else "loading",
         manifest=manifest,
-        hub_data=data,
         page_id=target_page,
         settings_mode=mode,
         parked=bool(data.get("parked", False)),
@@ -410,7 +402,6 @@ class ProjectionSettingsClient:
           error=str(data.get("error") or f"Could not load {page_id}"),
         )
       return
-    mode = data.get("settingsMode") if data.get("settingsMode") in ("simple", "advanced") else self._snapshot.settings_mode
     with self._lock:
       if self._desired_page_id and self._desired_page_id != page_id:
         return
@@ -418,7 +409,7 @@ class ProjectionSettingsClient:
         status="ready",
         page_id=page_id,
         page_data=data,
-        settings_mode=mode,
+        settings_mode=_mode(data.get("settingsMode"), self._snapshot.settings_mode),
         parked=bool(data.get("parked", False)),
         error="",
       )
@@ -440,13 +431,15 @@ class ProjectionSettingsClient:
       return
     fresh_page = result.get("page")
     with self._lock:
+      if self._desired_page_id not in ("", page_id):
+        self._update_snapshot(status="ready", toast=self._toast(success_toast, "ok"))
+        return
       if isinstance(fresh_page, dict) and fresh_page.get("page") == page_id:
-        mode = fresh_page.get("settingsMode")
         self._update_snapshot(
           status="ready",
           page_id=page_id,
           page_data=fresh_page,
-          settings_mode=mode if mode in ("simple", "advanced") else self._snapshot.settings_mode,
+          settings_mode=_mode(fresh_page.get("settingsMode"), self._snapshot.settings_mode),
           parked=bool(fresh_page.get("parked", self._snapshot.parked)),
           toast=self._toast(success_toast, "ok"),
           error="",
@@ -456,62 +449,44 @@ class ProjectionSettingsClient:
     with self._lock:
       self._update_snapshot(toast=self._toast(success_toast, "ok"))
 
-  def _do_commit_value(self, payload: dict) -> None:
-    page_id = payload["page_id"]
-    status, preview = self._transport.request(
-      "POST",
-      "/api/settings/preview",
-      {"view": payload["view_id"], "row": payload["row_index"], "value": payload["value"]},
-    )
+  def _preview(self, path: str, page_id: str, body: dict, fallback_error: str) -> dict | None:
+    status, preview = self._transport.request("POST", path, body)
     if status == 409:
       with self._lock:
         self._update_snapshot(status="ready", toast=self._toast("Refreshing stale page…", "error"))
       self._do_load_page(page_id, quiet=False)
-      return
+      return None
     if status != 200 or not preview.get("intent"):
       with self._lock:
-        self._update_snapshot(status="ready", toast=self._toast(str(preview.get("error") or "Cannot update setting"), "error"))
-      return
-    label = payload.get("label") or "Setting"
-    proposed = preview.get("proposed", payload["value"])
-    self._apply_confirm(page_id, str(preview["intent"]), f"Saved {label} → {proposed}")
+        self._update_snapshot(status="ready", toast=self._toast(str(preview.get("error") or fallback_error), "error"))
+      return None
+    return preview
+
+  def _do_commit_value(self, payload: dict) -> None:
+    page_id = payload["page_id"]
+    body = {"view": payload["view_id"], "row": payload["row_index"], "value": payload["value"]}
+    preview = self._preview("/api/settings/preview", page_id, body, "Cannot update setting")
+    if preview is not None:
+      label = payload.get("label") or "Setting"
+      self._apply_confirm(page_id, str(preview["intent"]), f"Saved {label} → {preview.get('proposed', payload['value'])}")
 
   def _do_reset_default(self, payload: dict) -> None:
     page_id = payload["page_id"]
-    status, preview = self._transport.request(
-      "POST",
-      "/api/settings/reset-default",
-      {"view": payload["view_id"], "row": payload["row_index"]},
-    )
-    if status == 409:
-      with self._lock:
-        self._update_snapshot(status="ready", toast=self._toast("Refreshing stale page…", "error"))
-      self._do_load_page(page_id, quiet=False)
-      return
-    if status != 200 or not preview.get("intent"):
-      with self._lock:
-        self._update_snapshot(status="ready", toast=self._toast(str(preview.get("error") or "Default unavailable"), "error"))
-      return
-    label = payload.get("label") or "Setting"
-    self._apply_confirm(page_id, str(preview["intent"]), f"Reset {label} to default")
+    body = {"view": payload["view_id"], "row": payload["row_index"]}
+    preview = self._preview("/api/settings/reset-default", page_id, body, "Default unavailable")
+    if preview is not None:
+      self._apply_confirm(page_id, str(preview["intent"]), f"Reset {payload.get('label') or 'Setting'} to default")
 
   def _do_preview_confirm(self, payload: dict) -> None:
     page_id = payload["page_id"]
-    status, preview = self._transport.request(
-      "POST",
-      "/api/settings/preview",
-      {"view": payload["view_id"], "row": payload["row_index"], "direction": payload.get("direction", 0)},
-    )
-    if status == 409:
-      with self._lock:
-        self._update_snapshot(status="ready", toast=self._toast("Refreshing stale page…", "error"))
-      self._do_load_page(page_id, quiet=False)
-      return
-    if status != 200 or not preview.get("intent"):
-      with self._lock:
-        self._update_snapshot(status="ready", toast=self._toast(str(preview.get("error") or "Action unavailable"), "error"))
+    body = {"view": payload["view_id"], "row": payload["row_index"], "direction": payload.get("direction", 0)}
+    preview = self._preview("/api/settings/preview", page_id, body, "Action unavailable")
+    if preview is None:
       return
     with self._lock:
+      if not self._active or self._desired_page_id not in ("", page_id):
+        self._update_snapshot(status="ready")
+        return
       self._update_snapshot(
         status="ready",
         pending_confirm={
@@ -528,7 +503,7 @@ class ProjectionSettingsClient:
 
   def _do_set_mode(self, mode: str) -> None:
     status, data = self._transport.request("POST", "/api/settings/mode", {"mode": mode})
-    if status == 200 and data.get("mode") in ("simple", "advanced"):
+    if status == 200 and data.get("mode") in MODES:
       new_mode = data["mode"]
       with self._lock:
         self._update_snapshot(
