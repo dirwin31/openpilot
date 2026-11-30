@@ -63,7 +63,7 @@ def test_legacy_projection_order_adds_upstream_mode_widget():
   assert migrated['widgets'][MODE_WIDGET]['enabled'] is False
   # The birds-eye backdrop joins an older order underneath; the other projection widgets join on top.
   assert migrated['widgetOrder'] == ['birds_eye', *projection['widgetOrder'], MODE_WIDGET, 'nav_home', 'nav_work',
-                                     'bookmark', 'now_playing', 'jetlink_status', CAR_EXIT]
+                                     'bookmark', 'settings', 'now_playing', 'jetlink_status', CAR_EXIT]
 
 
 def test_old_documents_keep_their_original_shape():

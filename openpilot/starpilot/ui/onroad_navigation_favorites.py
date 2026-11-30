@@ -1,4 +1,4 @@
-"""Home, Work and Bookmark cards shared by the AA renderer and its layout preview."""
+"""Home, Work, Bookmark and Settings cards shared by the AA renderer and its layout preview."""
 from itertools import pairwise
 
 from openpilot.starpilot.ui.raylib import rl
@@ -12,12 +12,14 @@ class NavigationFavorites:
     self.fonts = fonts
     self.document: dict | None = None
     self.error = ''
+    self.settings_ready = True
 
   def render(self, key, state):
     placed = state.customization['layouts']['large'].get(key)
     if placed is None or not placed['enabled'] or state.alert.size != 'none':
       return
-    bookmark = key == 'bookmark'
+    settings = key == 'settings'
+    bookmark = key == 'bookmark' or settings
     placements = state.customization['layouts']['large']
     if not bookmark and not favorite_visible(key, self.document, placements):
       return
@@ -25,10 +27,10 @@ class NavigationFavorites:
     doc = self.document
     place = next((row for row in doc['favorites'] if row.get('label') == label.lower()), None) if doc else None
     active = not bookmark and key == active_favorite(doc, placements)
-    available = bool(bookmark or active or place and doc and doc['enabled'] and doc['token'])
+    available = bool(self.settings_ready if settings else bookmark or active or place and doc and doc['enabled'] and doc['token'])
     action = self.error or ('End route' if active else 'Navigate' if available else 'Set in Galaxy' if place is None else 'Enable navigation')
     title = label if bookmark else action
-    detail = 'Save event' if bookmark else label
+    detail = ('Open' if available else 'Stop to open') if settings else 'Save event' if bookmark else label
     if active and doc is not None and not (place and doc['destination']['id'] == place['id']):
       detail = self.fit(doc['destination'].get('name') or 'Route', FontRole.SEMI_BOLD, 34, 290)
     icons = placed.get('display') == 'icons'
@@ -88,6 +90,8 @@ class NavigationFavorites:
       ((3, 12), (10, 15), (14, 15), (21, 12)), ((10, 13), (10, 17), (14, 17), (14, 13)))
     if key == 'bookmark':
       paths = (((6, 3), (18, 3), (18, 21), (12, 16), (6, 21), (6, 3)),)
+    elif key == 'settings':
+      paths = (((4, 7), (20, 7)), ((4, 12), (20, 12)), ((4, 17), (20, 17)), ((9, 5), (9, 9)), ((15, 10), (15, 14)), ((8, 15), (8, 19)))
     scale = 64 / 24
     for path in paths:
       for (x1, y1), (x2, y2) in pairwise(path):

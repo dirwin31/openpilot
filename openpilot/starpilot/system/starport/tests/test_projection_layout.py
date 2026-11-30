@@ -215,7 +215,7 @@ class TestProjectionLayout(unittest.TestCase):
     self.assertEqual(document, original)
     for key in ACTION_WIDGETS:
       self.assertEqual(migrated['widgets'][key], {**document['widgets'][key], 'opacity': 100, 'background': True})
-    for key, opacity in zip(ACTION_WIDGETS, (0, 45, 70, 100), strict=True):
+    for key, opacity in zip(ACTION_WIDGETS, (0, 45, 70, 85, 100), strict=True):
       migrated['widgets'][key].update(opacity=opacity, background=False)
     decoded = decode_layout(json.dumps(migrated).encode(), SCREEN)
     self.assertEqual(decoded, migrated)
