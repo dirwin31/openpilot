@@ -24,6 +24,7 @@ from functools import lru_cache
 from itertools import chain, repeat, starmap
 import math
 import operator
+import os
 import time
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -310,11 +311,11 @@ LANE_HEADING_PROB = 0.3  # an ego lane line needs this probability to steer the 
 LAT_ACTIVE_LANE = (52, 216, 104)  # ego lane lines while lateral control is active
 LANE_CENTERING_LANE = (0, 176, 220)  # = lane_feedback.BLUE, while the lane-centering correction applies
 
-THROTTLE = ((13, 248, 122), (114, 255, 92))
+THROTTLE = ((65, 156, 244), (99, 179, 248))
 NO_THROTTLE = ((242, 242, 242), (242, 242, 242))
 
-BACKGROUND = (0, 0, 0)                # the full-frame view's background: solid black
-ROAD = (30, 34, 44)                   # the road surface between the edges
+BACKGROUND = (12, 16, 22)
+ROAD = (40, 46, 54)                   # the road surface between the edges
 PANEL_FILL = (27, 20, 56, 235)        # the overlay card over the camera: the StarPilot widget wash
 PANEL_RADIUS = 28                     # px, the overlay panel's corner radius
 LINE_ALPHA_STEP = 0.1                 # each line's soft end: strips within +/-5 % of a linear fade
@@ -920,6 +921,7 @@ class CarMesh(NamedTuple):
   parts: tuple           # per face: BODY, GLASS or LIGHT
   normals: np.ndarray    # (F, 3), outward
   centres: np.ndarray    # (F, 3)
+  face_offsets: np.ndarray  # normal dot centre, for backface culling
   index: np.ndarray      # the faces' vertex indices, concatenated
   starts: tuple          # (F + 1,) offsets of each face in index
 
@@ -1035,7 +1037,7 @@ def _car_mesh(length: float, width: float, fine: bool = True) -> CarMesh:
     normals.append(normal if normal @ (centre - (0.0, 0.0, 0.6)) > 0 else -normal)
     centres.append(centre)
     parts.append(part)
-  return CarMesh(np.array(vertices), tuple(parts), np.array(normals), np.array(centres), np.array(index), tuple(starts))
+  return CarMesh(np.array(vertices), tuple(parts), np.array(normals), np.array(centres), np.einsum('ij,ij->i', normals, centres), np.array(index), tuple(starts))
 
 
 class RoadDraw(NamedTuple):
@@ -1131,6 +1133,31 @@ class BirdsEyeRenderer(Widget):
     self._labels: list[tuple[float, float]] = []  # last drawn label positions, for the jitter filter
     self._limit_frame: tuple[tuple, float | None] | None = None
     self._stop_frames = 0
+    self._camera_yaw = 0.0
+    self._camera_time = None
+    self._profile_file = os.getenv('BIRDS_EYE_PROFILE')
+    self._frame_times = []
+    if self._profile_file:
+      import cProfile
+      self._profiler = cProfile.Profile()
+
+  def close(self) -> None:
+    """Release buffers owned by this view while its GL context is current."""
+    if self._map_gpu or self._car_gpu:
+      gp = _gpu_pass()
+      for _, mesh in self._map_gpu.values():
+        gp.release(mesh)
+      for mesh in self._car_gpu.values():
+        gp.release(mesh)
+      self._map_gpu.clear()
+      self._car_gpu.clear()
+    if self._building_gpu:
+      gpu = _gpu()
+      for buffers in self._building_gpu.values():
+        gpu.release(buffers)
+      self._building_gpu.clear()
+    self._cache.clear()
+    self._gpu_parts.clear()
 
   # ---- data -------------------------------------------------------------------------------------
 
@@ -1312,6 +1339,21 @@ class BirdsEyeRenderer(Widget):
   # ---- drawing ----------------------------------------------------------------------------------
 
   def _render(self, rect: rl.Rectangle):
+    if self._profile_file:
+      start = time.perf_counter()
+      self._profiler.runcall(self._render_frame, rect)
+      self._frame_times.append((time.perf_counter() - start) * 1000)
+      if len(self._frame_times) == 240:
+        from openpilot.common.swaglog import cloudlog
+        p95, p99 = np.percentile(self._frame_times, [95, 99])
+        cloudlog.info(f'birds-eye profiled frame ms p95={p95:.1f} p99={p99:.1f} GPU pass={bool(self.gpu_render and _gpu_pass_state)}')
+        self._profiler.dump_stats(self._profile_file)
+        self._profiler.clear()
+        self._frame_times.clear()
+    else:
+      self._render_frame(rect)
+
+  def _render_frame(self, rect):
     if self.source is not None:
       sm, started_frame = self.source()
       self.poll(sm, started_frame)
@@ -1338,8 +1380,14 @@ class BirdsEyeRenderer(Widget):
     The camera follows the zoom filter's unquantized value, so it glides; only the matrix changes with it."""
     value = self._zoom.value
     x_max = cfg.x_max if value is None else round(min(value, bem.far_x_max(self.config)), 2)
-    key = (float(rect.x), float(rect.y), float(rect.width), float(rect.height), x_max, self.config)
-    view = self._cached('view', key, lambda: bem.view_params(rect, bem.zoomed_config(self.config, x_max)))
+    now = self.clock()
+    dt = 0.0 if self._camera_time is None else min(0.1, max(0.0, now - self._camera_time))
+    self._camera_time = now
+    target = max(-0.08, min(0.08, 0.35 * self._heading_at(self.scene, 20.0))) if self.scene.valid else 0.0
+    self._camera_yaw += (target - self._camera_yaw) * -math.expm1(-dt / 0.45)
+    yaw = round(self._camera_yaw, 3)
+    key = (float(rect.x), float(rect.y), float(rect.width), float(rect.height), x_max, self.config, yaw)
+    view = self._cached('view', key, lambda: bem.view_params(rect, bem.zoomed_config(self.config, x_max), yaw=yaw))
     return view, self._reference(rect.height, x_max)
 
   def _reference(self, height: float, x_max: float) -> Reference:
@@ -1651,12 +1699,13 @@ class BirdsEyeRenderer(Widget):
   def _gpu_car_mesh(self, gp: beg.GpuPass, name: str, length: float, width: float):
     mesh = self._car_gpu.get(name)
     if mesh is None:
-      mesh = self._car_gpu[name] = gp.upload(beg.car_vertices(_car_mesh(length, width)), beg.GL_TRIANGLES)
+      mesh = self._car_gpu[name] = gp.upload(beg.car_vertices(_car_mesh(length, width, fine=name == 'ego')), beg.GL_TRIANGLES)
     return mesh
 
   def _gpu_cars(self, gp: beg.GpuPass, scene, leads) -> None:
     """The lead bodies and the ego as lit meshes, depth tested against each other and the buildings."""
-    lead_mesh = self._gpu_car_mesh(gp, 'lead', LEAD_LENGTH, LEAD_WIDTH)
+    if leads:
+      lead_mesh = self._gpu_car_mesh(gp, 'lead', LEAD_LENGTH, LEAD_WIDTH)
     for lead, pose in leads:
       rgb = bem.lead_color(lead.d_rel, lead.v_rel if math.isfinite(lead.v_rel) else 0.0)
       lit = lead.braking or (scene.hard_brake and lead is leads[-1][0])
@@ -2332,20 +2381,26 @@ class BirdsEyeRenderer(Widget):
     """Every car's vertices in pixels (C, V, 2), which faces look toward the camera (C, F) and their flat shade (C, F)."""
     poses = np.asarray(poses, dtype=np.float64).reshape(-1, 3)
     count = poses.shape[0]
-    cos_h, sin_h = np.cos(poses[:, 2])[:, None], np.sin(poses[:, 2])[:, None]
-
-    def turn(local):  # (P, 3) car-local -> (C, P, 3) turned by each heading
-      out = np.empty((count, local.shape[0], 3))
-      out[..., 0] = local[None, :, 0] * cos_h - local[None, :, 1] * sin_h
-      out[..., 1] = local[None, :, 0] * sin_h + local[None, :, 1] * cos_h
-      out[..., 2] = local[None, :, 2]
-      return out
-    offset = np.concatenate((poses[:, :2], np.zeros((count, 1))), axis=1)[:, None, :]
-    world = turn(mesh.vertices) + offset
-    screen = bem.car_to_widget(world.reshape(-1, 3), None, view=view).reshape(count, -1, 2)
-    normals = turn(mesh.normals)
-    visible = (normals * (np.asarray(view.position) - (turn(mesh.centres) + offset))).sum(axis=-1) > 0
-    shade = AMBIENT + DIFFUSE * np.clip(normals @ LIGHT_DIRECTION, 0.0, None)
+    c, s = np.cos(poses[:, 2]), np.sin(poses[:, 2])
+    # Compose each pose with the camera before projecting the shared mesh.
+    projection = view.matrix[[0, 1, 3]]
+    axes = np.empty((count, 3, 3))
+    axes[:, 0] = c[:, None] * projection[:, 0] + s[:, None] * projection[:, 1]
+    axes[:, 1] = c[:, None] * projection[:, 1] - s[:, None] * projection[:, 0]
+    axes[:, 2] = projection[:, 2]
+    pixels = mesh.vertices @ axes
+    pixels += (poses[:, :2] @ projection[:, :2].T + projection[:, 3])[:, None, :]
+    np.maximum(pixels[:, :, 2], bem.NEAR_DEPTH, out=pixels[:, :, 2])
+    pixels[:, :, :2] /= pixels[:, :, 2:]
+    screen = np.ascontiguousarray(pixels[:, :, :2], dtype=np.float32)
+    # Transform the camera and light once per car. Face normals and centres stay in mesh space.
+    dx = view.position[0] - poses[:, 0]
+    dy = view.position[1] - poses[:, 1]
+    camera = np.column_stack((c * dx + s * dy, c * dy - s * dx, np.full(count, view.position[2])))
+    lx, ly, lz = LIGHT_DIRECTION
+    light = np.column_stack((c * lx + s * ly, c * ly - s * lx, np.full(count, lz)))
+    visible = camera @ mesh.normals.T > mesh.face_offsets
+    shade = AMBIENT + DIFFUSE * np.clip(light @ mesh.normals.T, 0.0, None)
     return screen, visible, shade
 
   @staticmethod
@@ -2357,7 +2412,7 @@ class BirdsEyeRenderer(Widget):
     flat-shaded by its normal. The mesh's face order is a painter's order for a camera above, so no depth buffer is
     needed."""
     screen, visible, shade = BirdsEyeRenderer._car_frames(view, poses, mesh)
-    points = np.ascontiguousarray(screen[:, mesh.index], dtype=np.float32)
+    points = np.ascontiguousarray(screen, dtype=np.float32)  # mesh vertices are stored in face order
     base, vector2, per_car = points.ctypes.data, 2 * points.itemsize, mesh.index.size
     fan, starts, parts = _raw.DrawTriangleFan, mesh.starts, np.asarray(mesh.parts)
     counts = np.diff(starts).tolist()
@@ -2814,7 +2869,10 @@ class BirdsEyeRenderer(Widget):
     """Follow the car with a light filter, then snap to whole pixels, so a label neither jitters nor slides
     by sub-pixel amounts (each would redraw every glyph edge on the stream)."""
     near = min(previous, key=lambda p: math.hypot(p[0] - x, p[1] - y), default=None)
-    if near is not None and math.hypot(near[0] - x, near[1] - y) < LABEL_SNAP_PX:
+    distance = math.inf if near is None else math.hypot(near[0] - x, near[1] - y)
+    if distance <= 2.0:
+      x, y = near
+    elif distance < LABEL_SNAP_PX:
       x, y = near[0] + (x - near[0]) * LABEL_SMOOTHING, near[1] + (y - near[1]) * LABEL_SMOOTHING
     self._labels.append((x, y))
     return float(round(x)), float(round(y))

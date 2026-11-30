@@ -341,6 +341,7 @@ class ProjectionOnroad:
       self.birds_eye.map_underlay = underlay
       self._resources.callback(underlay.close)
     model_renderer = getattr(self.camera, 'model_renderer', None)
+    self._resources.callback(self.birds_eye.close)
     self.birds_eye.long_control = bool(getattr(model_renderer, '_longitudinal_control', True))
     self.onroad.birds_eye_layer = self._birds_eye_layer
 

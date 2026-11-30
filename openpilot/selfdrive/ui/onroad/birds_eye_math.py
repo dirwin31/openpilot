@@ -3,7 +3,7 @@
 Car frame follows modelV2 (device frame): x forward, y right, meters; heights are z up from the road. radarState
 yRel is left-positive and must be negated before it is mapped here.
 
-The view is a pinhole camera above and behind the car, looking forward and down by `pitch`, with no roll or yaw.
+The view is a pinhole camera above and behind the car, looking forward and down by `pitch`, with optional yaw around the ego origin.
 Its place follows from what the view must show: the ground at x_min lands on the bottom edge of the rect and the
 ground at x_max on the top edge, so with the two edge rays `pitch + fov / 2` and `pitch - fov / 2` below the horizon
 
@@ -126,7 +126,7 @@ class ZoomFilter:
 class ViewParams:
   """The camera for one rect and config. `matrix` is 4x4: (x, y, z, 1) -> (X, Y, Z, W), pixel = (X / W, Y / W)."""
   matrix: np.ndarray
-  position: tuple[float, float, float]  # the camera in the car frame: (x, 0, height)
+  position: tuple[float, float, float]  # the camera in the car frame: (x, y, height)
   focal: float                          # pixels
   cos_pitch: float
   sin_pitch: float
@@ -134,7 +134,7 @@ class ViewParams:
   x_max: float
 
 
-def view_params(rect, cfg: BirdsEyeConfig = DEFAULT_CONFIG) -> ViewParams:
+def view_params(rect, cfg: BirdsEyeConfig = DEFAULT_CONFIG, *, yaw: float = 0.0) -> ViewParams:
   """The camera that puts the ground at cfg.x_min on the rect's bottom edge and at cfg.x_max on its top edge."""
   width, height = float(rect.width), float(rect.height)
   half = math.radians(min(max(cfg.fov, 5.0), 120.0)) / 2.0
@@ -149,7 +149,14 @@ def view_params(rect, cfg: BirdsEyeConfig = DEFAULT_CONFIG) -> ViewParams:
   up = np.array([s, 0.0, c, -cam_x * s - cam_h * c])       # offset along the camera's up axis
   px, py = float(rect.x) + width / 2.0, float(rect.y) + height / 2.0
   matrix = np.stack((px * depth + focal * np.array([0.0, 1.0, 0.0, 0.0]), py * depth - focal * up, -0.5 * depth, depth))
-  return ViewParams(matrix, (cam_x, 0.0, cam_h), focal, c, s, cfg.x_min, cfg.x_max)
+  if yaw:
+    # Orbit about the ego origin, keeping the ego anchored while looking into the bend.
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    matrix[:, :2] = matrix[:, :2] @ np.array([[cy, sy], [-sy, cy]])
+    position = (cam_x * cy, cam_x * sy, cam_h)
+  else:
+    position = (cam_x, 0.0, cam_h)
+  return ViewParams(matrix, position, focal, c, s, cfg.x_min, cfg.x_max)
 
 
 def ground_matrix(view: ViewParams, ground_z: float = -1.0) -> np.ndarray:

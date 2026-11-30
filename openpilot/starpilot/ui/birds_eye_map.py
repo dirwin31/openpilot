@@ -33,8 +33,8 @@ RASTER_ZOOM = 16          # ~1 m per pixel for a 512 px tile
 RASTER_REACH = 1          # tiles each side of the car's tile (a z16 tile is ~490 m across here)
 RASTER_TEXTURES = 16
 BUILDING_DRAW_M = 400.0   # building tiles touching this radius around the car are drawn
-BUILDING_WALL = (62, 68, 84)     # muted, so the road, path and cars stay the brightest things on screen
-BUILDING_ROOF = (96, 104, 122)
+BUILDING_WALL = (52, 58, 67)     # muted, so the road, path and cars stay the brightest things on screen
+BUILDING_ROOF = (77, 85, 96)
 BUILDING_LIGHT = (-0.5, -0.6, 0.62)  # (north, east, up) toward the light: walls facing it are brighter
 
 
