@@ -149,22 +149,23 @@ def _standstill_view():
   view, radar = _renderer_with_scene()
   radar.leadOne.present = False
   short = _model()
-  short.position = _xyz(np.linspace(0, 3, 33), np.zeros(33))  # standstill: the camera draws 10 m
+  short.position = _xyz(np.linspace(0, 4, 33), np.zeros(33))  # standstill: the camera draws 10 m
   view.ingest(short, radar, SimpleNamespace(steeringAngleDeg=0.0, leftBlinker=False, rightBlinker=False, vEgo=0.0))
   view.scene.leads = []
   stream = SimpleNamespace(x=0.0, y=0.0, width=1280.0, height=720.0)
   return view, stream, view._reference(stream.height, bem.ZOOM_NEAR_X_MAX)
 
 
-def test_every_line_and_the_path_end_with_a_hard_cut_at_the_draw_distance():
+def test_stopped_lane_lines_reach_on_and_fade_while_the_path_stays_short():
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
-  assert ber.SOFT_ENDS is False, 'no fades in the design'
+  assert ber.SOFT_ENDS is False and ber.ROAD_SOFT_ENDS is True
   view, stream, reference = _standstill_view()
   road = view._road_draw(view.scene, reference)
   for ops in (road.road, road.lines):
-    assert max(_op_points(op)[:, 0].max() for op in _draw_ops(ops)) == pytest.approx(10.0, abs=0.1), 'cut at the 10 m draw distance'
-  lines = _draw_ops(road.lines)
-  assert len(lines) == 6 and len(_draw_ops(road.road)) == 1, 'one strip per line and for the road: no stepped fade'
+    far = max(_op_points(op)[:, 0].max() for op in _draw_ops(ops))
+    assert far == pytest.approx(ber.ROAD_MIN_REACH, abs=0.6), 'the road reaches on past the 10 m the camera view draws'
+  alphas = {op[3].a for op in _draw_ops(road.lines)}
+  assert len(alphas) > 2, 'each line fades out over its last metres in a few steps instead of cutting off'
   path = view._path_draw(view.scene, reference)
   strips = _draw_ops(path.strips)
   assert len(strips) == 1, 'the path is one strip of one alpha'
@@ -311,7 +312,7 @@ def test_curve_mark_draws_a_bar_and_its_speed_tag(monkeypatch):
   assert len(bars) == 2, 'the shouldStop bar and the curve bar'
   stop = _op_points(bars[0])
   assert stop[:, 0].mean() == pytest.approx(20.0) and np.ptp(stop[:, 1]) == pytest.approx(ber.PATH_WIDTH * 1.5), 'across the path end, in meters'
-  assert set(drawn) == {'65 km/h'}, 'the tag reads the curve speed (18 m/s)'
+  assert set(drawn) == {'Curve 65 km/h'}, 'the tag reads the curve speed (18 m/s)'
 
 
 def test_the_lane_change_ghost_shows_one_lane_over():
@@ -581,3 +582,27 @@ def test_an_exit_sign_stands_at_the_exit_only_when_there_is_a_number(monkeypatch
     view.navigation = nav
     view._exit_sign(view.scene, RECT, reference.view)
     assert drawn == [], nav
+
+
+def test_curve_mark_hides_a_curve_that_would_not_slow_the_car():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  view, _ = _renderer_with_scene()
+  view.scene.v_ego = 25.0
+  view.ingest(curve=ber.CurveMark(55.0, 40.0, False, True))
+  assert not view._curve_shown(view.scene), 'a 123 mph curve while doing 56 mph is not shown'
+  view.ingest(curve=ber.CurveMark(18.0, 40.0, False, False))
+  assert view._curve_shown(view.scene), 'a curve below the current speed is shown'
+  view.scene.v_ego = 10.0
+  view.ingest(curve=ber.CurveMark(18.0, 40.0, True, True))
+  assert view._curve_shown(view.scene), 'a controlling curve is always shown'
+
+
+def test_ego_brake_lights_follow_openpilot_braking():
+  view, _ = _renderer_with_scene()
+  car = SimpleNamespace(steeringAngleDeg=0.0, leftBlinker=False, rightBlinker=False, vEgo=20.0, aEgo=-0.2, brakePressed=False)
+  view.ingest(None, None, car)
+  assert not view.scene.braking
+  view.ingest(None, None, car, op_accel=-1.0)
+  assert view.scene.braking, 'openpilot commanding a stop lights them'
+  view.ingest(None, None, SimpleNamespace(**{**vars(car), 'aEgo': -0.9}))
+  assert view.scene.braking, 'a measured deceleration lights them'

@@ -36,9 +36,9 @@ class BirdsEyeConfig:
     that the ego car keeps its size and place on screen (within 0.1 % of the view height) at every speed while the
     top edge reaches 27 % further.
   """
-  x_min: float = -6.9          # meters of ground behind the device shown at the bottom edge
-  x_max: float = 102.0         # meters ahead at the top edge
-  pitch: float = 32.0          # degrees the camera looks below the horizon
+  x_min: float = -5.0          # meters of ground behind the device shown at the bottom edge
+  x_max: float = 150.0         # meters ahead at the top edge
+  pitch: float = 27.0          # degrees the camera looks below the horizon
   fov: float = 42.0            # vertical field of view, degrees
   sample_step: float = 1.5     # meters between resampled line points near the car
 
@@ -158,6 +158,16 @@ def ground_matrix(view: ViewParams, ground_z: float = -1.0) -> np.ndarray:
   shift = np.eye(4)
   shift[2, 3] = -ground_z
   return view.matrix @ shift
+
+
+def depth_matrix(view: ViewParams, near: float = 1.0) -> np.ndarray:
+  """view.matrix for true 3D points (x, y, z) with a real depth: Z / W = -(1 - near / depth), so after raylib's 2D
+  orthographic projection (near 0, far 1) the depth buffer increases with distance and points nearer than `near`
+  are clipped. view.matrix itself puts every point at one depth, which is all the ground layers need."""
+  m = view.matrix.copy()
+  m[2] = -m[3]
+  m[2, 3] += near
+  return m
 
 
 def depth_at(x, view: ViewParams):

@@ -11,6 +11,10 @@ from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 RECT = SimpleNamespace(x=100.0, y=50.0, width=520.0, height=650.0)
 
 
+# The speed/lead zoom is off by default (fixed camera); these tests turn it on, on the config it was tuned for.
+SPEED_ZOOM_CONFIG = bem.BirdsEyeConfig(x_min=-6.9, x_max=102.0, pitch=32.0)
+
+
 def test_the_ground_at_x_min_is_the_bottom_edge_and_at_x_max_the_top_edge():
   cfg = bem.BirdsEyeConfig()
   pts = bem.car_to_widget(np.array([[cfg.x_min, 0.0], [cfg.x_max, 0.0]]), RECT, cfg)
@@ -33,7 +37,7 @@ def test_the_camera_is_above_and_behind_the_car_looking_down_the_road():
   # Sideways scale falls with the distance from the camera: the far end is drawn about a quarter as wide.
   near_ppm, far_ppm = bem.scale_at(np.array([cfg.x_min, cfg.x_max]), view)
   assert far_ppm / near_ppm == pytest.approx(math.sin(far) / math.sin(near), rel=1e-6)
-  assert 0.2 < far_ppm / near_ppm < 0.3
+  assert 0.1 < far_ppm / near_ppm < 0.4
   assert float(bem.meters_per_pixel(30.0, view)) == pytest.approx(1 / float(bem.scale_at(30.0, view)))
   # scale_at and depth_scale_at are the pixel derivatives of the projection.
   step = 1e-3
@@ -255,7 +259,15 @@ def _draw_ops(ops):
   return [op for op in ops if op[0] is not ber._keep]
 
 
-def test_scene_geometry_is_cached_until_an_input_changes():
+
+def _hard_road_ends(monkeypatch):
+  """The road's strips as one hard-cut ribbon per line (no soft end, no minimum reach), for counting strips."""
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  monkeypatch.setattr(ber, 'ROAD_SOFT_ENDS', False)
+  monkeypatch.setattr(ber, 'ROAD_MIN_REACH', 0.0)
+
+def test_scene_geometry_is_cached_until_an_input_changes(monkeypatch):
+  _hard_road_ends(monkeypatch)
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   view, radar = _renderer_with_scene()
   (road, path) = first = _layers(view)
@@ -284,7 +296,8 @@ def test_scene_geometry_is_cached_until_an_input_changes():
   assert _layers(view)[0] is not again, 'so does a lane color setting'
 
 
-def test_one_strip_per_ribbon_run_and_per_vertex_only_for_row_colour_modes():
+def test_one_strip_per_ribbon_run_and_per_vertex_only_for_row_colour_modes(monkeypatch):
+  _hard_road_ends(monkeypatch)
   view, _ = _renderer_with_scene()
   lane = view.scene.lanes[0].copy()
   lane[(view.scene.grid > 20) & (view.scene.grid < 30)] = np.nan  # a gap splits the line
@@ -313,7 +326,7 @@ def _drawn_faces(ops, car, mesh) -> set:
 def test_car_bodies_draw_only_the_faces_that_look_toward_the_camera():
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   stream = SimpleNamespace(x=0.0, y=0.0, width=1280.0, height=720.0)
-  view = bem.view_params(stream, bem.DEFAULT_CONFIG)
+  view = bem.view_params(stream, SPEED_ZOOM_CONFIG)  # low camera: from high above a side car's lower flank faces away
   mesh = ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH)
   assert mesh.vertices[:, 0].min() == pytest.approx(-2.31) and mesh.vertices[:, 0].max() == pytest.approx(2.3), '4.6 m plus the lights'
   assert 1.9 < np.ptp(mesh.vertices[:, 1]) < 2.1, 'the body plus its mirrors'
@@ -532,26 +545,26 @@ def test_zoom_follows_speed_and_keeps_the_view_anchored():
 
 
 def test_zoom_filter_is_smooth_and_quantized():
-  zoom = bem.ZoomFilter()
-  assert zoom.update(None, 0.0) == bem.DEFAULT_CONFIG.x_max, 'no speed yet: the default view'
+  zoom = bem.ZoomFilter(SPEED_ZOOM_CONFIG)
+  assert zoom.update(None, 0.0) == SPEED_ZOOM_CONFIG.x_max, 'no speed yet: the default view'
   assert zoom.update(5.0, 0.0) == bem.ZOOM_NEAR_X_MAX, 'the first speed is taken directly'
   values = [zoom.update(30.0, 1 / 30) for _ in range(30)]
   assert values[0] < bem.ZOOM_NEAR_X_MAX + 2.0, 'a speed step does not jump the view'
   assert 40.0 < values[-1] <= bem.ZOOM_NEAR_X_MAX + bem.ZOOM_MAX_RATE, 'a 57 m step glides at the rate limit: ~12 m after 1 s'
   assert all(v % bem.ZOOM_STEP == 0 for v in values) and values == sorted(values)
   # A real acceleration (1.5 m/s^2 from 10 to 30 m/s) changes the view on a minority of frames.
-  zoom = bem.ZoomFilter()
+  zoom = bem.ZoomFilter(SPEED_ZOOM_CONFIG)
   ramp = [zoom.update(min(30.0, 10.0 + 1.5 * i / 30), 1 / 30) for i in range(600)]
   changes = sum(a != b for a, b in zip(ramp, ramp[1:], strict=False))
-  assert ramp[-1] == bem.DEFAULT_CONFIG.x_max and changes < 0.3 * len(ramp)
+  assert ramp[-1] == SPEED_ZOOM_CONFIG.x_max and changes < 0.3 * len(ramp)
   for i in range(300):
     zoom.update(29.8 if i % 2 else 30.2, 1 / 30)
-  assert zoom.x_max == bem.DEFAULT_CONFIG.x_max, 'speed noise under a step does not move the view'
+  assert zoom.x_max == SPEED_ZOOM_CONFIG.x_max, 'speed noise under a step does not move the view'
 
 
 def test_zoom_rate_is_limited():
-  cfg = bem.DEFAULT_CONFIG
-  zoom = bem.ZoomFilter()
+  cfg = SPEED_ZOOM_CONFIG
+  zoom = bem.ZoomFilter(SPEED_ZOOM_CONFIG)
   assert zoom.update(30.0, 0.0) == cfg.x_max
   dt = 1 / 30
   previous, values = cfg.x_max, []
@@ -570,19 +583,34 @@ def test_zoom_rate_is_limited():
   assert start - zoom.value <= bem.ZOOM_MAX_RATE * 2 + 0.01, 'tightening is limited the same way'
 
 
+def _speed_zoom(view):
+  view.speed_zoom = True
+  return view
+
+
+def test_renderer_camera_is_fixed_by_default():
+  from openpilot.selfdrive.ui.onroad.birds_eye_renderer import BirdsEyeRenderer
+  view = BirdsEyeRenderer(text=object())
+  view.clock = lambda: 0.0
+  for v_ego, lead in ((3.0, None), (30.0, None), (30.0, 100.0)):
+    view.ingest(None, None, SimpleNamespace(steeringAngleDeg=0.0, leftBlinker=False, rightBlinker=False, vEgo=v_ego))
+    view.scene.lead_one_d = lead
+    assert view.view_config() is view.config, 'speed and leads never move the camera'
+
+
 def test_zoom_widens_to_keep_a_radar_lead_on_screen():
-  cfg = bem.DEFAULT_CONFIG
+  cfg = SPEED_ZOOM_CONFIG
   from openpilot.selfdrive.ui.onroad.birds_eye_renderer import EGO_FRONT, LEAD_LENGTH
   def front(d_rel):
     return d_rel + EGO_FRONT + LEAD_LENGTH
-  assert bem.lead_zoom_x_max(30.0, None) == cfg.x_max == 102.0, 'no lead: the speed preset'
-  assert bem.lead_zoom_x_max(30.0, front(20.0)) == cfg.x_max, 'a near lead never tightens the preset'
-  assert bem.lead_zoom_x_max(30.0, front(65.0)) == cfg.x_max, 'a lead that fits keeps the preset'
-  assert bem.lead_zoom_x_max(30.0, front(100.0)) == pytest.approx(100.0 + EGO_FRONT + LEAD_LENGTH + bem.ZOOM_LEAD_BUFFER)
-  assert bem.lead_zoom_x_max(30.0, front(200.0)) == bem.ZOOM_FAR_X_MAX == bem.far_x_max(cfg), 'capped at the widest zoom'
-  assert bem.lead_zoom_x_max(5.0, front(10.0)) == bem.ZOOM_NEAR_X_MAX, 'never tighter than the city view'
-  assert bem.lead_zoom_x_max(5.0, front(40.0)) == pytest.approx(front(40.0) + bem.ZOOM_LEAD_BUFFER), 'widens the city view too'
-  zoom = bem.ZoomFilter()
+  assert bem.lead_zoom_x_max(30.0, None, cfg) == cfg.x_max == 102.0, 'no lead: the speed preset'
+  assert bem.lead_zoom_x_max(30.0, front(20.0), cfg) == cfg.x_max, 'a near lead never tightens the preset'
+  assert bem.lead_zoom_x_max(30.0, front(65.0), cfg) == cfg.x_max, 'a lead that fits keeps the preset'
+  assert bem.lead_zoom_x_max(30.0, front(100.0), cfg) == pytest.approx(100.0 + EGO_FRONT + LEAD_LENGTH + bem.ZOOM_LEAD_BUFFER)
+  assert bem.lead_zoom_x_max(30.0, front(200.0), cfg) == bem.ZOOM_FAR_X_MAX == bem.far_x_max(cfg), 'capped at the widest zoom'
+  assert bem.lead_zoom_x_max(5.0, front(10.0), cfg) == bem.ZOOM_NEAR_X_MAX, 'never tighter than the city view'
+  assert bem.lead_zoom_x_max(5.0, front(40.0), cfg) == pytest.approx(front(40.0) + bem.ZOOM_LEAD_BUFFER), 'widens the city view too'
+  zoom = bem.ZoomFilter(cfg)
   assert zoom.update(30.0, 0.0, front(100.0)) == 112.0, 'quantized to ZOOM_STEP (112.1 m)'
   assert zoom.value == pytest.approx(112.1), 'the camera follows the unquantized value'
   assert zoom.update(30.0, 0.0, None) == 112.0, 'the change is filtered, not a jump'
@@ -597,18 +625,18 @@ def test_zoom_widens_to_keep_a_radar_lead_on_screen():
 
 def test_renderer_zoom_follows_the_radar_lead_one():
   from openpilot.selfdrive.ui.onroad.birds_eye_renderer import BirdsEyeRenderer
-  view = BirdsEyeRenderer(text=object())
+  view = _speed_zoom(BirdsEyeRenderer(config=SPEED_ZOOM_CONFIG, text=object()))
   view.clock = lambda: 0.0
   view.ingest(None, None, SimpleNamespace(steeringAngleDeg=0.0, leftBlinker=False, rightBlinker=False, vEgo=30.0))
   view.scene.lead_one_d = 20.0
   assert view.view_config().x_max == view.config.x_max, 'a near lead keeps the preset'
-  view = BirdsEyeRenderer(text=object())
+  view = _speed_zoom(BirdsEyeRenderer(config=SPEED_ZOOM_CONFIG, text=object()))
   view.clock = lambda: 0.0
   view.ingest(None, None, SimpleNamespace(steeringAngleDeg=0.0, leftBlinker=False, rightBlinker=False, vEgo=30.0))
   view.scene.lead_one_d = 100.0
   wide = view.view_config()
   assert wide.x_max == 112.0 and (wide.x_min, wide.pitch, wide.fov) == (view.config.x_min, view.config.pitch, view.config.fov)
-  view = BirdsEyeRenderer(text=object())
+  view = _speed_zoom(BirdsEyeRenderer(config=SPEED_ZOOM_CONFIG, text=object()))
   view.clock = lambda: 0.0
   view.ingest(None, None, SimpleNamespace(steeringAngleDeg=0.0, leftBlinker=False, rightBlinker=False, vEgo=30.0))
   assert view.view_config().x_max == view.config.x_max, 'no lead: the preset'
@@ -616,7 +644,7 @@ def test_renderer_zoom_follows_the_radar_lead_one():
 
 def test_the_camera_glides_with_the_zoom_and_is_reused_while_it_rests():
   from openpilot.selfdrive.ui.onroad.birds_eye_renderer import BirdsEyeRenderer
-  view = BirdsEyeRenderer(text=object())
+  view = _speed_zoom(BirdsEyeRenderer(config=SPEED_ZOOM_CONFIG, text=object()))
   now = [0.0]
   view.clock = lambda: now[0]
   assert view.view_config() == view.config, 'no carState yet'
@@ -642,7 +670,7 @@ def test_the_camera_glides_with_the_zoom_and_is_reused_while_it_rests():
 
 def test_far_highway_lead_is_drawn_once_the_zoom_settles(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
-  view = ber.BirdsEyeRenderer(text=SimpleNamespace(measure=lambda text, size: (10.0, 10.0), draw=lambda *args: None))
+  view = _speed_zoom(ber.BirdsEyeRenderer(config=SPEED_ZOOM_CONFIG, text=SimpleNamespace(measure=lambda text, size: (10.0, 10.0), draw=lambda *args: None)))
   now = [0.0]
   view.clock = lambda: now[0]
   radar = SimpleNamespace(leadOne=SimpleNamespace(present=True, dRel=105.0, yRel=0.0, vRel=0.0),
@@ -698,10 +726,12 @@ def test_lines_stop_at_the_camera_draw_distance_and_the_path_at_the_camera_lead_
     return original(scene, reference, reach)
   view._build_road = spy
   road, path = _layers(view)
-  assert captured['reach'] <= 40.0 and captured['reach'] > 38.0
+  assert captured['reach'] == ber.ROAD_MIN_REACH, 'lane lines reach past a short plan; the path does not'
   assert path.end is not None and path.end[0] <= 40.0, 'the lead cut (50 m) is clipped to the draw distance'
   for op in _draw_ops(road.road + road.lines):
-    assert _op_points(op)[:, 0].max() <= 40.0 + 0.2, 'nothing beyond the draw distance (ops are in meters)'
+    assert _op_points(op)[:, 0].max() <= ber.ROAD_MIN_REACH + 0.2, 'the road stops by its minimum reach (ops are in meters)'
+  for op in _draw_ops(path.strips):
+    assert _op_points(op)[:, 0].max() <= 40.0 + 0.2, 'the path stays within the draw distance'
 
 
 def test_ego_lane_lines_are_at_least_three_pixels_zoomed_out():
