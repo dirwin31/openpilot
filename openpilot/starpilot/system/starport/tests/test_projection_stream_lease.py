@@ -55,7 +55,7 @@ def drawing_view(tmp_path, *, started, streaming=True):
   view._stream_lease = StreamLeaseWriter(str(tmp_path / 'lease'))
   view.adapter = NS(build=lambda *args, **kwargs: (_ for _ in ()).throw(Drawn()))
   view._standby = lambda: None
-  view.favorites = view.pip = view.notification_feed = None
+  view.favorites = view.pip = view.notification_feed = view.settings = None
   view.onroad = NS()
   view.customization = None
   view.exit = NS(draw=lambda placed: None, document_placement=lambda customization: None)

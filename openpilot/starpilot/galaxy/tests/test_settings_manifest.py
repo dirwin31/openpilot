@@ -36,7 +36,7 @@ def _parse_js_sections() -> list[dict]:
     block = entry.group(1)
     sec_id = re.search(r'id:\s*"([^"]+)"', block)
     label = re.search(r'label:\s*"([^"]+)"', block)
-    pages_m = re.search(r"pages:\s*\[([^\]]+)\]", block)
+    pages_m = re.search(r"pages:\s*\[([^\]]*)\]", block)
     assert sec_id and label and pages_m
     pages = json.loads("[" + pages_m.group(1) + "]")
     items.append({"id": sec_id.group(1), "label": label.group(1), "pages": tuple(pages)})
