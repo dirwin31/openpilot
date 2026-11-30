@@ -785,12 +785,15 @@ class SettingsGateway:
         visible[name] = found
         return found
       if page == "hub":
+        from openpilot.starpilot.galaxy.settings_manifest import hub_manifest, manifest_page_ids
         sections = []
         for section_id, title, names in CAR_CONTROL_SECTIONS:
           pages = [{"id": name, "title": page_state(name).title} for name in names if has_car_control(name)]
           if pages:
             sections.append({"id": section_id, "title": title, "pages": pages})
         result["sections"] = sections
+        for name in manifest_page_ids(PAGES):
+          presentation_page(name)
       else:
         for source, projected in zip(state.rows, result["rows"], strict=False):
           if source.page:
@@ -798,6 +801,14 @@ class SettingsGateway:
       result["levels"] = sorted(setting_levels(state, presentation_page))
       result["pageLevels"] = {name: sorted(setting_levels(snapshot, presentation_page))
                              for name, snapshot in list(rows_by_page.items()) if name != "hub"}
+      if page == "hub":
+        page_titles = {name: snapshot.title for name, snapshot in rows_by_page.items() if name != "hub"}
+        result["manifest"] = hub_manifest(
+          page_titles,
+          result["pageLevels"],
+          PAGES,
+          hub_row_pages=(row.page for row in state.rows if row.page),
+        )
     if page == "vasm":
       result["editor"] = editor
       result["editorRow"] = next((index for index, row in enumerate(state.rows) if row.key == VASM_ANNOTATION), -1)
