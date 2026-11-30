@@ -30,6 +30,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from openpilot.selfdrive.ui.onroad import birds_eye_gpu as beg
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.starpilot.ui.raylib import native_library_path, rl
 from openpilot.system.ui.lib.shader_polygon import Gradient
@@ -194,6 +195,27 @@ def _gpu() -> _Gpu3d | None:
       _gpu3d = False
   return _gpu3d or None
 
+
+GPU_RENDER = False  # prototype: True draws through birds_eye_gpu (one shader, a few draw calls a frame) where the GL context allows
+
+_gpu_pass_state: beg.GpuPass | None | bool = None  # None: not tried yet; False: unavailable
+
+
+def _gpu_pass() -> beg.GpuPass | None:
+  """The shader pass, once a GL context is current (rlgl has made its default shader); None where it cannot run."""
+  global _gpu_pass_state
+  if _gpu_pass_state is None:
+    default_shader = getattr(rl, 'rl_get_shader_id_default', None)
+    if default_shader is None or not default_shader():
+      return None  # no GL context (tests, or before the window opens): asked again next frame
+    try:
+      _gpu_pass_state = beg.GpuPass(native_library_path)
+    except (OSError, AttributeError, RuntimeError):
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.exception("3D drive render: GPU pass unavailable, drawing through raylib's batch")
+      _gpu_pass_state = False
+  return _gpu_pass_state or None
+
 EGO_FRONT = 1.5      # meters from the camera to the ego front bumper
 EGO_LENGTH = 4.6     # car bodies are 4.6 x 1.9 m, true to the road's scale
 EGO_WIDTH = 1.9
@@ -243,8 +265,10 @@ MAP_LANE_AT = 20.0            # m ahead where the room between the model's outer
 CONTROL_RANGE = (4.0, 100.0)  # m ahead a stop sign, traffic light or yield sign from the map is shown
 CONTROL_ON_ROAD = 3.0         # m: only those this near a map line heading the car's way (MAP_MATCH_ANGLE): a side
                               # street's stop sign sits on the side street, before the crossing
+CONTROL_PATH_Y = 10.0         # m: and only this near the driving path at that distance (not a cross street or parallel road)
 CONTROL_MERGE = 25.0          # m: points of one kind this close are one intersection (signals on each approach)
 CONTROL_MAX = 2               # at most this many, nearest first
+CONTROL_RECHECK_S = 0.5       # s: which controls are on the car's road is worked out again this often (it barely changes)
 CONTROL_STOP_SNAP = 20.0      # m: a stop sign or light this near the planned stop is drawn at the stop line
 LIGHT_STATE_RANGE = 60.0      # m: within this the light shows what the driving model reads it as (red: it would stop)
 CONTROL_SIGN_M = 2.2          # m: a marker's width on the ground scale, kept between the pixel limits below
@@ -256,6 +280,7 @@ MAP_MATCH_Y = 25.0            # m: the car is snapped onto a map road at most th
 MAP_MATCH_ANGLE = math.radians(30.0)  # and only onto one heading within this of the car's
 MAP_LANE_OFFSET = 1.8         # m: with no model road, the car is put this far right of the map road's centre line
 MAP_ALIGN_RATE = 0.08
+GPU_MAP_ALIGN_RATE = 0.3      # per frame: the GPU map's road catches up with the car within a few frames
 MAP_CELL = 100.0              # m: map lines are drawn in cells this size, only those in front of the car
 MAP_NEAR, MAP_NEAR_STEP = 80.0, 20.0  # m: segments considered when lining the map up, and how often they're re-picked
 MAP_BEHIND = 25.0             # m of map kept behind the camera
@@ -303,6 +328,7 @@ GHOST_BLOCKED = (240, 84, 72)         # the blind spot on that side is set
 CURVE_CANDIDATE = (138, 156, 184)     # curve tag: a candidate only
 CURVE_CEILING = (222, 228, 240)       # a ceiling the planner is not using
 CURVE_CONTROLLING = (246, 184, 64)    # = bem.CAUTION_LEAD: the curve ceiling is controlling
+CURVE_PIN = 25.0                      # m ahead of the front bumper: the curve bar stays here; its tag gives the distance
 CURVE_SHOW_MARGIN = 1.0               # m/s: an uncontrolling curve shows only this far below the current speed
 STOP_RED = (240, 64, 56)
 HARD_BRAKE_HZ = 2.0
@@ -316,6 +342,31 @@ BLINKER = (255, 168, 28)
 BLINKER_HZ = 1.5
 BLINKER_RADIUS = 0.11     # m, each lamp
 TIRE = (24, 26, 32)
+GPU_FOG_START, GPU_FOG_END = 0.62, 1.12  # the GPU pass fades the ground into the dark between these shares of the view's reach
+GPU_FLOW_BASE, GPU_FLOW_RATE = 3.0, 0.35  # m/s: the engaged path's pulse flows ahead at base + rate * speed
+PATH_GLOW_SPREAD, PATH_GLOW_ALPHA = 2.4, 0.22  # the path's halo: this many times its width, at this share of its alpha
+SHADOW_GROW, SHADOW_SOFT, SHADOW_RADIUS = 0.12, 0.35, 0.55  # m: a car's soft shadow beyond its body, its blur, its corners
+GPU_SHADOW_ALPHA = 150
+PREVIEW_ALPHA = 160
+UNDERGLOW = (0.55, 0.45, 0.9, 85)  # m beyond the ego's body, its blur, its corner rounding, alpha: the path colour, engaged
+BRAKE_GLOW = (0.9, 0.8, 1.1, 70)   # m half length and half width of the red light a braking car throws behind it, blur, alpha
+# The GPU pass's map, styled like a navigation map on black: (fill, edge or None, width scale) by road class. The road
+# hierarchy reads at a glance; the model's own road is drawn opaque over it.
+GPU_MAP_STYLE = {
+  0: ((104, 110, 122), (150, 156, 168), 1.15),  # motorway: lightest and widest
+  1: ((92, 98, 110), (132, 138, 150), 1.2),     # major
+  2: ((78, 83, 94), (110, 116, 128), 1.25),     # street
+  3: ((88, 94, 106), (124, 130, 142), 1.2),     # link
+  4: ((62, 66, 76), None, 1.3),                 # minor: darkest and narrowest
+}
+GPU_ROUTE_WIDTH, GPU_ROUTE_ALPHA = 1.3, 150  # m: a thin line like a navigation app's, see-through
+GPU_ROUTE_RGB, GPU_ROUTE_CASING = (130, 185, 255), (80, 130, 215)
+GPU_ROUTE_CASING_WIDTH = 0.35                 # m of darker casing either side
+ROUTE_SNAP_M = 20.0                           # m: the route is moved onto the map road it follows, within this
+ROUTE_SNAP_COS = math.cos(math.radians(35.0))  # and only onto a road heading within this of the route's
+GPU_PATH_ALPHA = 0.8                          # the path, toned down: the map is the context, the path a guide on it
+GPU_MODEL_ROAD = False                        # the model's own road and lane lines: off, the map's road is the road
+ROAD_NAME_ALPHA = 200
 TIRE_LENGTH, TIRE_WIDTH = 0.68, 0.26
 FRONT_AXLE = EGO_FRONT - 0.95          # m: the ego's front wheels, behind its front bumper
 
@@ -595,6 +646,30 @@ def _map_cells(anchor) -> MapCells:
   return MapCells(centres, radii, layers, keep)
 
 
+class MapMesh(NamedTuple):
+  vertices: np.ndarray  # birds_eye_gpu strip of a whole tile, in its north/east frame: curbs, then asphalt
+
+
+def _map_mesh(anchor) -> MapMesh:
+  """Every map line of a tile as two ribbons, its curb and its asphalt, joined into one strip for the GPU pass.
+  Built on the tile reader's thread; drawn in one call wherever the tile is."""
+  from openpilot.starpilot.ui.birds_eye_map import WIDTHS
+  curbs: dict[int, list] = {}
+  fills: dict[int, list] = {}
+  for road_class, line in anchor.lines:
+    dense = _densify(np.asarray(line, dtype=np.float64), MAP_CELL / 2)
+    if dense.shape[0] < 2:
+      continue
+    fill, edge, scale = GPU_MAP_STYLE.get(road_class, GPU_MAP_STYLE[4])
+    half = WIDTHS.get(road_class, 4.0) * scale / 2
+    if edge is not None:
+      curbs.setdefault(road_class, []).append(beg.ribbon(bem.strip_points(*_ribbon(dense, half + MAP_EDGE_WIDTH)), _rgba(edge, 255)))
+    fills.setdefault(road_class, []).append(beg.ribbon(bem.strip_points(*_ribbon(dense, half)), _rgba(fill, 255)))
+  # Every curb first (minor first), then every asphalt fill, so crossings join cleanly.
+  ordered = [p for c in sorted(curbs, reverse=True) for p in curbs[c]] + [p for c in sorted(fills, reverse=True) for p in fills[c]]
+  return MapMesh(beg.join(ordered))
+
+
 def _densify(line: np.ndarray, step: float) -> np.ndarray:
   """The polyline with segments longer than `step` split evenly."""
   steps = np.linalg.norm(np.diff(line, axis=0), axis=1)
@@ -750,6 +825,51 @@ def _ribbon_quads(left: np.ndarray, right: np.ndarray, rows: np.ndarray, valid: 
   keep = valid[:-1] & valid[1:] & ((rgba[:-1, 3] > 0) | (rgba[1:, 3] > 0))
   cols = np.concatenate((rgba[:-1], rgba[1:]), axis=-1)
   return _layer(cols[keep], verts[keep])
+
+
+# ---- op lists as GPU vertices ------------------------------------------------------------------
+# The GPU pass draws the same op lists: each strip or fan becomes a birds_eye_gpu vertex array once, the first time the
+# list is seen, and the frame's arrays are joined into one strip.
+
+def _op_array(op) -> np.ndarray:
+  """(n, 2) float32 view of a strip or fan op's points (a ctypes array, or an address into a shared buffer)."""
+  pointer, n = op[1], op[2]
+  buffer = (ctypes.c_float * (2 * n)).from_address(pointer) if isinstance(pointer, int) else pointer
+  return np.frombuffer(buffer, dtype=np.float32, count=2 * n).reshape(n, 2)
+
+
+def _op_vertices(ops, kind: float = beg.FLAT, parameter: float = 0.0) -> list:
+  """The strip and fan ops of an op list as vertex arrays; a strip keeps its sides for the anti-aliased edges."""
+  parts = []
+  for op in ops or ():
+    function = op[0]
+    if function is _raw.DrawTriangleStrip or function is _raw.DrawTriangleFan:
+      colour = op[3]
+      rgba = (colour.r, colour.g, colour.b, colour.a)
+      points = _op_array(op)
+      parts.append(beg.ribbon(points, rgba, kind, parameter) if function is _raw.DrawTriangleStrip else beg.fan(points, rgba))
+  return parts
+
+
+def _gpu_ribbon(left: np.ndarray, right: np.ndarray, valid: np.ndarray, rgb, alpha, kind: float = beg.FLAT,
+                spread: float = 1.0) -> list:
+  """A ribbon's unbroken runs as vertex arrays, its alpha (scalar or per row) and colour (rgb (3,) or per row (N, 3))
+  interpolated smoothly along it on the GPU, so a soft end is one strip instead of stepped constant-alpha pieces.
+  spread > 1 widens it about its middle (the path's halo)."""
+  n = left.shape[0]
+  rows = np.empty((n, 4))
+  rows[:, :3] = rgb
+  rows[:, 3] = alpha
+  ok = valid & np.isfinite(left).all(axis=1) & np.isfinite(right).all(axis=1) & (rows[:, 3] > 0.0)
+  if spread != 1.0:
+    centre, half = (left + right) / 2, (right - left) / 2 * spread
+    left, right = centre - half, centre + half
+  parts = []
+  for lo, hi in bem.valid_runs(ok):
+    if hi - lo >= 2:
+      colours = np.repeat(rows[lo:hi], 2, axis=0)
+      parts.append(beg.ribbon(bem.strip_points(left[lo:hi], right[lo:hi]), colours, kind))
+  return parts
 
 
 # ---- the ground pass ----------------------------------------------------------------------------
@@ -988,6 +1108,12 @@ class BirdsEyeRenderer(Widget):
     self._map_vis = 0.0
     self._map_clock: float | None = None
     self._building_gpu: dict = {}  # id(BuildingMesh) -> its uploaded buffers
+    self.gpu_render = GPU_RENDER  # draw through the GPU pass where it runs (see _gpu_pass)
+    self._gpu_parts: dict = {}    # name -> (the op list it was made from, its vertices)
+    self._map_gpu: dict = {}      # id(Anchor) -> (anchor, its uploaded MapMesh)
+    self._car_gpu: dict = {}      # 'ego' / 'lead' -> uploaded car mesh
+    self._gpu_route: list = []    # this frame's route ops, for the GPU pass's ground strip
+    self._control_masks: dict = {}  # id(BuildingMesh) -> (mesh, when, which of its controls are on the car's road)
     self._route_dense: tuple = (None, [])
     self.parent_clip: rl.Rectangle | None = None
     self.clock = time.monotonic
@@ -1234,15 +1360,15 @@ class BirdsEyeRenderer(Widget):
     try:
       scene = self.scene
       leads = self._lead_poses(scene, view)
+      gp = _gpu_pass() if self.gpu_render else None
+      if gp is not None:
+        self._draw_gpu(gp, scene, rect, view, reference, leads)
+        return
       saved = _begin_ground(view)
       try:
         self._map(scene, view.x_max)
         if scene.valid:
-          if scene.path is not None:
-            target = 1.0 if scene.allow_throttle else 0.0
-            self._throttle_blend += (target - self._throttle_blend) * 0.2
-            if abs(target - self._throttle_blend) < 0.01:  # settle, so the cached path stops being rebuilt
-              self._throttle_blend = target
+          self._update_throttle(scene)
           road = self._road_draw(scene, reference)
           _run(road.road)
           _run(road.lines)
@@ -1272,6 +1398,287 @@ class BirdsEyeRenderer(Widget):
         clip.begin_scissor_mode(self.parent_clip.x, self.parent_clip.y, self.parent_clip.width, self.parent_clip.height)
       else:
         clip.end_scissor_mode()
+
+  def _update_throttle(self, scene) -> None:
+    if scene.path is not None:
+      target = 1.0 if scene.allow_throttle else 0.0
+      self._throttle_blend += (target - self._throttle_blend) * 0.2
+      if abs(target - self._throttle_blend) < 0.01:  # settle, so the cached path stops being rebuilt
+        self._throttle_blend = target
+
+  # ---- the GPU pass ------------------------------------------------------------------------------
+
+  def _draw_gpu(self, gp: beg.GpuPass, scene, rect, view, reference, leads) -> None:
+    """The frame through the GPU pass: map imagery (raylib), map tiles, one ground strip, buildings and cars with
+    depth testing, then the 2D labels and signs. The caller restores raylib's state."""
+    saved = _begin_ground(view)
+    try:
+      tiles = self._map(scene, view.x_max, gp=gp)  # draws the imagery, if any, through raylib's ground pass
+    finally:
+      _end_ground(saved)
+    modelview, outer = _matrix_array(_raw.rlGetMatrixModelview()), _matrix_array(_raw.rlGetMatrixTransform())
+    if np.allclose(outer, modelview):
+      outer = np.eye(4)
+    camera = _matrix_array(gp.projection()) @ modelview @ outer @ bem.depth_matrix(view)
+    speed = scene.v_ego if math.isfinite(scene.v_ego) else 0.0
+    gp.begin(camera, view.position, self.clock(), (GPU_FOG_START * view.x_max, GPU_FOG_END * view.x_max),
+             (EGO_FRONT - EGO_LENGTH / 2, 0.0), GPU_FLOW_BASE + GPU_FLOW_RATE * speed, 1.0 if scene.engaged else 0.0,
+             EGO_FRONT - 0.5)
+    cars = False
+    try:
+      self._gpu_map_tiles(gp, tiles)
+      gp.mode(beg.MODE_GROUND)
+      gp.shape(0.0, 0.0, 0.0, GHOST_OUTLINE)
+      gp.draw(self._gpu_ground(gp, scene, reference, leads))
+      if gp.depth_bits() != 0:
+        gp.depth(True, clear=True)
+        self._gpu_buildings(gp)
+        self._gpu_cars(gp, scene, leads)
+        cars = True
+    finally:
+      gp.end()
+    if scene.valid:
+      self._traffic_controls(scene, rect, view)
+      self._curve_label(scene, rect, view)
+      self._exit_sign(scene, rect, view)
+    self._road_name(rect)
+    if cars:
+      self._gpu_lead_label(scene, rect, view, leads)
+      self._blinkers(scene, view)
+    else:  # no depth buffer on this target: the classic painter's-order bodies
+      self._leads(scene, rect, view, leads)
+      self._ego(scene, view)
+    self._speed_limit_sign(scene, rect)
+
+  def _gpu_road(self, scene, reference: Reference) -> np.ndarray:
+    """The road fill, edges and lane lines as one strip piece, on the same cache key as _road_draw."""
+    reach = round(max(scene.draw_distance, ROAD_MIN_REACH) * 2) / 2
+    self._map_lane_count = self._map_lanes()
+    style = self.road_style
+    arrays = (scene.grid, *scene.lanes, *scene.edges, scene.lane_probs, scene.lane_stds, scene.edge_stds,
+              *scene.lane_ystds, *scene.edge_ystds)
+    key = (reference.key, self.opacity, style.get('laneLines'), tuple(map(id, arrays)), reach,
+           scene.lat_active, scene.lane_centering_direction, self._map_lane_count)
+    return self._cached('gpu_road', key, lambda: self._build_gpu_road(scene, reference, reach), keep=arrays)
+
+  def _build_gpu_road(self, scene, reference: Reference, reach: float) -> np.ndarray:
+    """_build_road's ribbons, each line one strip whose soft end fades per vertex."""
+    grid = scene.grid
+    start, top = self.config.x_min, reference.view.x_max if SOFT_ENDS or ROAD_SOFT_ENDS else -math.inf
+    parts: list = []
+    pair = self._road_pair(scene)
+    if pair:
+      (a, a_std), (b, b_std) = pair
+      end = min(reach, bem.std_end(grid, a_std), bem.std_end(grid, b_std))
+      rows = bem.line_rows(grid, np.where(np.isfinite(b), a, np.nan), end, start, TAIL_STEP, top)
+      if rows is not None:
+        xs, ya, ok, end, fade = rows
+        ok_b = np.isfinite(b)
+        yb = np.interp(xs, grid[ok_b], b[ok_b]) if np.count_nonzero(ok_b) >= 2 else np.full(xs.shape, np.nan)
+        parts += _gpu_ribbon(np.stack((xs, ya), axis=1), np.stack((xs, yb), axis=1), ok & np.isfinite(yb), ROAD,
+                             bem.taper(xs, end, fade) * 255 * self.opacity)  # opaque: no map road shows through it
+    styles = self._line_styles(scene)
+    rows = [bem.line_rows(grid, line[0], min(reach, bem.std_end(grid, line[5])), start, TAIL_STEP, top) for line in styles]
+    batches: dict = {}
+    for i, r in enumerate(rows):
+      if r is not None:
+        batches.setdefault((r[0].size, float(r[0][0]), r[3], r[4]), []).append(i)
+    lines: dict = {}
+    for members in batches.values():
+      xs, _, _, end, fade = rows[members[0]]
+      lateral = np.stack([rows[i][1] for i in members])
+      ok = np.stack([rows[i][2] for i in members])
+      centre = np.stack((np.broadcast_to(xs, lateral.shape), lateral), axis=-1)
+      width_m, min_px = np.array([(styles[i][1], styles[i][2]) for i in members]).T
+      half = np.maximum(width_m[:, None], min_px[:, None] * bem.meters_per_pixel(xs, reference.view)[None, :]) / 2
+      left, right = bem.ribbon_sides(centre, half, ok)
+      taper = bem.taper(xs, end, fade)
+      for k, i in enumerate(members):
+        lines[i] = _gpu_ribbon(left[k], right[k], ok[k], styles[i][3], taper * styles[i][4])
+    for i in range(len(styles)):  # edges, then lane lines, as _build_road draws them
+      parts += lines.get(i, [])
+    return beg.join(parts)
+
+  def _gpu_path(self, scene, reference: Reference):
+    """(halo, path, curve-edge vertices, end pose) on the same cache key as _path_draw."""
+    from openpilot.starpilot.ui.road_colors import path_mode
+    if scene.path is None:
+      return None
+    end = round(self._path_end(scene, scene.draw_distance) * 4) / 4
+    style = self.road_style
+    mode = path_mode(style)
+    build = lambda: self._build_gpu_path(scene, reference, end)  # noqa: E731
+    if scene.engaged and mode == 'rainbow':
+      return build()
+    arrays = (scene.grid, scene.path, self._accel(scene), scene.path_curvature)
+    key = (reference.key, self.opacity, tuple(map(id, arrays)), end, self._throttle_blend, scene.engaged, scene.experimental,
+           mode, style.get('path'))
+    return self._cached('gpu_path', key, build, keep=arrays)
+
+  def _build_gpu_path(self, scene, reference: Reference, end: float):
+    """_build_path's ribbon with its colour per row and its soft end per vertex, plus its halo."""
+    grid, ys_all = scene.grid, scene.path
+    x0 = EGO_FRONT - 0.5
+    runs = bem.valid_runs(np.isfinite(ys_all) & (grid >= x0) & (grid <= end))
+    if not runs or runs[0][1] - runs[0][0] < 1:
+      return None
+    lo, hi = runs[0]
+    gx, gy = grid[lo:hi], ys_all[lo:hi]
+    if hi < grid.size and math.isfinite(ys_all[hi]) and end > gx[-1] + 0.05:
+      gx = np.append(gx, end)
+      gy = np.append(gy, np.interp(end, grid[hi - 1:hi + 1], ys_all[hi - 1:hi + 1]))
+    if gx.size < 2:
+      return None
+    fade = bem.end_fade_length(gx[0], gx[-1]) if SOFT_ENDS else 0.0
+    body = gx[gx < gx[-1] - fade - 1e-6]
+    xs = np.concatenate((body, np.arange(gx[-1] - fade, gx[-1] - 1e-6, TAIL_STEP), [gx[-1]]))
+    ys = np.interp(xs, gx, gy)
+    ok = np.ones(xs.size, dtype=bool)
+    left, right = bem.ribbon_sides(np.stack((xs, ys), axis=1), self._half_width(PATH_WIDTH, PATH_MIN_PX, xs, reference), ok)
+    taper = bem.taper(xs, xs[-1], fade)
+    if self._per_vertex_path(scene):
+      accel = self._accel(scene)
+      accel_rows = np.interp(xs, grid, np.nan_to_num(accel)) if accel is not None else np.empty(0)
+      rows = self._path_rows(scene, (xs - xs[0]) / max(1e-3, xs[-1] - xs[0]), accel_rows)
+      rgb, alpha = rows[:, :3], rows[:, 3] * taper
+    else:
+      rgb, alpha = self._path_rgb_alpha(scene)
+      alpha = taper * alpha
+    alpha = alpha * GPU_PATH_ALPHA
+    halo = beg.join(_gpu_ribbon(left, right, ok, rgb, alpha * PATH_GLOW_ALPHA, beg.GLOW, PATH_GLOW_SPREAD))
+    path = beg.join(_gpu_ribbon(left, right, ok, rgb, alpha, beg.PATH))
+    edge = beg.join(_op_vertices(self._curve_edge(scene, xs, left, right, np.broadcast_to(alpha / 255, xs.shape))))
+    heading = math.atan2(ys[-1] - ys[-2], xs[-1] - xs[-2])
+    return halo, path, edge, (float(xs[-1]), float(ys[-1]), heading)
+
+  def _road_name(self, rect) -> None:
+    """The name of the road the car is on (mapd), in a dark pill at the bottom centre, while the map is shown."""
+    underlay = self.map_underlay
+    reader = getattr(underlay, 'road_name', None) if underlay is not None else None
+    try:
+      name = str(reader()) if reader is not None else ''
+    except Exception:
+      name = ''
+    if not name:
+      return
+    size = self._font_size(rect) * 0.7
+    w, h = self.text.measure(name, size)
+    pad_x, pad_y = size * 0.7, size * 0.3
+    box = rl.Rectangle(rect.x + (rect.width - w) / 2 - pad_x, rect.y + rect.height - h - 2 * pad_y - 10, w + 2 * pad_x, h + 2 * pad_y)
+    a = self.opacity
+    rl.draw_rectangle_rounded(box, 1.0, 12, rl.Color(12, 14, 20, int(ROAD_NAME_ALPHA * a)))
+    rl.draw_rectangle_rounded_lines_ex(box, 1.0, 12, 1.5, rl.Color(90, 100, 124, int(ROAD_NAME_ALPHA * a)))
+    self.text.draw(name, size, round(box.x + pad_x), round(box.y + pad_y), rl.Color(236, 240, 248, int(255 * a)))
+
+  def _gpu_part(self, name: str, ops, convert) -> np.ndarray | None:
+    """convert(ops) joined into one strip piece, kept for as long as the renderer's cache hands back the same list."""
+    if not ops:
+      return None
+    held = self._gpu_parts.get(name)
+    if held is not None and held[0] is ops:
+      return held[1]
+    vertices = beg.join(convert(ops))
+    self._gpu_parts[name] = (ops, vertices)
+    return vertices
+
+  def _gpu_ground(self, gp: beg.GpuPass, scene, reference, leads):
+    """Everything on the road as one strip in the stream buffer, in painter's order: the route, the road, its
+    lines, the path's halo and the path, the marks on it, the lane-change ghost, lead previews, shadows, tyres."""
+    parts = [self._gpu_part('route', self._gpu_route, _op_vertices)]
+    if scene.valid:
+      self._update_throttle(scene)
+      if GPU_MODEL_ROAD:
+        parts.append(self._gpu_road(scene, reference))
+      path = self._gpu_path(scene, reference)
+      if path is not None:
+        parts += path[:3]
+      parts.append(beg.join(_op_vertices(self._marks(scene, reference, SimpleNamespace(end=path[3] if path else None)))))
+    parts.append(self._gpu_part('ghost', self._lane_change_ghost(scene), _op_vertices))
+    a = self.opacity
+    body = (LEAD_LENGTH / 2, LEAD_WIDTH / 2, SHADOW_RADIUS)
+    for x, y, px, py, heading, rgb in self._preview_places(scene, leads):
+      parts += [beg.fan(self._preview_link(x, y, px, py), _rgba(rgb, 90 * a)),
+                beg.shape_quad(px, py, heading, body, _rgba(rgb, PREVIEW_ALPHA * a), beg.OUTLINE, reach=0.2)]
+    ego = (EGO_FRONT - EGO_LENGTH / 2, 0.0, 0.0)
+    if scene.engaged:  # the car floats on a glow of the path's colour
+      grow, blur, radius, alpha = UNDERGLOW
+      rgb = self._path_rgb_alpha(scene)[0]
+      parts.append(beg.shape_quad(*ego, (EGO_LENGTH / 2 + grow, EGO_WIDTH / 2 + grow, radius + grow), _rgba(rgb, alpha * a),
+                                  beg.SOFT, blur, reach=2 * blur))
+    braking = [pose for lead, pose in leads if lead.braking] + ([ego] if scene.braking else [])
+    for x, y, heading in braking:  # tail lights on the road behind a braking car
+      length, width, blur, alpha = BRAKE_GLOW
+      back = LEAD_LENGTH / 2 + length * 0.7
+      parts.append(beg.shape_quad(x - back * math.cos(heading), y - back * math.sin(heading), heading, (length, width, width),
+                                  _rgba(EGO_BRAKE, alpha * a), beg.SOFT, blur, reach=2 * blur))
+    shadow = (LEAD_LENGTH / 2 + SHADOW_GROW, LEAD_WIDTH / 2 + SHADOW_GROW, SHADOW_RADIUS)
+    for x, y, heading in [pose for _, pose in leads] + [ego]:
+      parts.append(beg.shape_quad(x, y, heading, shadow, (0, 0, 0, int(GPU_SHADOW_ALPHA * a)), beg.SOFT, SHADOW_SOFT,
+                                  reach=2 * SHADOW_SOFT))
+    parts.append(self._gpu_part('tyres', self._front_tyres(scene.steering_deg), _op_vertices))
+    return gp.stream_upload(beg.join(parts))
+
+  def _gpu_map_tiles(self, gp: beg.GpuPass, tiles) -> None:
+    """Each placed map tile's mesh in one call; at most one new tile is uploaded a frame, and tiles the underlay
+    dropped are released."""
+    underlay = self.map_underlay
+    alive = {id(anchor) for anchor in getattr(underlay, 'geometry', {}).values()} if underlay is not None else set()
+    for key in [k for k in self._map_gpu if k not in alive]:
+      gp.release(self._map_gpu.pop(key)[1])
+    uploads = 1
+    for anchor, model, alpha in tiles:
+      held = self._map_gpu.get(id(anchor))
+      if held is None or held[0] is not anchor:
+        drawn = anchor.drawn
+        if uploads <= 0 or not isinstance(drawn, MapMesh) or not len(drawn.vertices):
+          continue
+        held = self._map_gpu[id(anchor)] = (anchor, gp.upload(drawn.vertices))
+        uploads -= 1
+      gp.mode(beg.MODE_GROUND, (1.0, 1.0, 1.0, alpha))
+      gp.draw(held[1], model)
+
+  def _gpu_buildings(self, gp: beg.GpuPass) -> None:
+    got = self._building_tiles()
+    if got is None:
+      return
+    from openpilot.starpilot.ui.birds_eye_map import pose_matrix
+    gpu, drawn = got
+    lateral, turn = self._map_shift
+    gp.mode(beg.MODE_BUILDING, (1.0, 1.0, 1.0, self.opacity * self._map_vis))
+    for buffers, pose in drawn:
+      gp.draw_with(lambda b=buffers: gpu.bind(b), buffers[3], pose_matrix(*pose, lateral=lateral, turn=turn))
+
+  def _gpu_car_mesh(self, gp: beg.GpuPass, name: str, length: float, width: float):
+    mesh = self._car_gpu.get(name)
+    if mesh is None:
+      mesh = self._car_gpu[name] = gp.upload(beg.car_vertices(_car_mesh(length, width)), beg.GL_TRIANGLES)
+    return mesh
+
+  def _gpu_cars(self, gp: beg.GpuPass, scene, leads) -> None:
+    """The lead bodies and the ego as lit meshes, depth tested against each other and the buildings."""
+    lead_mesh = self._gpu_car_mesh(gp, 'lead', LEAD_LENGTH, LEAD_WIDTH)
+    for lead, pose in leads:
+      rgb = bem.lead_color(lead.d_rel, lead.v_rel if math.isfinite(lead.v_rel) else 0.0)
+      lit = lead.braking or (scene.hard_brake and lead is leads[-1][0])
+      gp.car_colours(rgb, LEAD_GLASS, EGO_BRAKE if lit else LEAD_LIGHT, 1.0 if lit else 0.0)
+      gp.mode(beg.MODE_CAR, (1.0, 1.0, 1.0, (1.0 if lead.radar else 0.7) * self.opacity))
+      gp.draw(lead_mesh, beg.placement(*pose))
+    gp.car_colours(EGO_BODY, EGO_GLASS, EGO_BRAKE if scene.braking else EGO_LIGHT, 1.0 if scene.braking else 0.0)
+    gp.mode(beg.MODE_CAR, (1.0, 1.0, 1.0, self.opacity))
+    gp.draw(self._gpu_car_mesh(gp, 'ego', EGO_LENGTH, EGO_WIDTH), beg.placement(EGO_FRONT - EGO_LENGTH / 2, 0.0, 0.0))
+
+  def _gpu_lead_label(self, scene, rect, view, leads) -> None:
+    """The closest lead's distance, beside its body's outline on screen."""
+    if not leads:
+      self._labels = []
+      return
+    lead, (x, y, heading) = leads[-1]
+    rgb = bem.lead_color(lead.d_rel, lead.v_rel if math.isfinite(lead.v_rel) else 0.0)
+    plan = car_plan(x, y, heading, LEAD_LENGTH, LEAD_WIDTH)
+    corners = np.concatenate((np.column_stack((plan, np.zeros(len(plan)))), np.column_stack((plan, np.full(len(plan), ROOF_HEIGHT)))))
+    screen = bem.car_to_widget(corners, None, view=view)
+    previous, self._labels = self._labels, []
+    self._lead_label(lead, rgb, screen, rect, self._font_size(rect), previous, scene.hard_brake)
 
   def _roundness(self, rect) -> float:
     return min(1.0, 2 * PANEL_RADIUS / max(1.0, min(rect.width, rect.height)))
@@ -1706,7 +2113,8 @@ class BirdsEyeRenderer(Widget):
     return scene.v_ego is not None and curve.speed_mps < scene.v_ego - CURVE_SHOW_MARGIN
 
   def _curve_place(self, scene, x_max: float) -> tuple[float, float, float]:
-    x = float(np.clip(scene.curve.distance, EGO_FRONT + 3.0, x_max - 3.0))
+    """Pinned a fixed distance ahead on the path, not slid along it to where the curve binds."""
+    x = float(np.clip(EGO_FRONT + CURVE_PIN, EGO_FRONT + 3.0, x_max - 3.0))
     return x, self._lateral_at(scene, x), self._heading_at(scene, x)
 
   def _marks(self, scene, reference: Reference, path: PathDraw) -> list:
@@ -1776,7 +2184,8 @@ class BirdsEyeRenderer(Widget):
     x, y, heading = self._curve_place(scene, view.x_max)
     rgb = CURVE_CONTROLLING if curve.controlling else CURVE_CEILING if curve.ceiling else CURVE_CANDIDATE
     pts = bem.car_to_widget(bem.segment_quad(x, y, heading, 0.5, PATH_WIDTH * 1.9), rect, view=view)
-    text = f"Curve {bem.speed_text(curve.speed_mps, self.metric)} {'km/h' if self.metric else 'mph'}"
+    unit = 'km/h' if self.metric else 'mph'
+    text = f"Curve {bem.speed_text(curve.speed_mps, self.metric)} {unit} in {bem.distance_label(curve.distance, self.metric)}"
     size = self._font_size(rect) * SUBLABEL_SCALE
     w, h = self.text.measure(text, size)
     # Left of the bar: lead labels sit right of their cars, so the two rarely meet.
@@ -1841,11 +2250,15 @@ class BirdsEyeRenderer(Widget):
       controls = getattr(mesh, 'controls', None)
       if pose is None or controls is None or not len(controls):
         continue
-      raw = to_car(controls[:, 1:3], *pose)  # the frame the map segments are in
-      on_road = point_segment_distance(raw, roads) <= CONTROL_ON_ROAD
+      held = self._control_masks.get(id(mesh))
+      now = self.clock()
+      if held is None or held[0] is not mesh or now - held[1] > CONTROL_RECHECK_S:
+        raw = to_car(controls[:, 1:3], *pose)  # the frame the map segments are in
+        held = self._control_masks[id(mesh)] = (mesh, now, point_segment_distance(raw, roads) <= CONTROL_ON_ROAD)
+      on_road = held[2]
       xy = to_car(controls[:, 1:3], *pose, lateral, turn)
-      for cls, (x, _), ok in zip(controls[:, 0].astype(int), xy, on_road, strict=True):
-        if ok and CONTROL_RANGE[0] + EGO_FRONT < x < far:
+      for cls, (x, y), ok in zip(controls[:, 0].astype(int), xy, on_road, strict=True):
+        if ok and CONTROL_RANGE[0] + EGO_FRONT < x < far and abs(y - self._lateral_at(scene, x)) <= CONTROL_PATH_Y:
           found.append((float(x), int(cls)))
     out: list = []
     for x, cls in sorted(found):
@@ -1967,29 +2380,33 @@ class BirdsEyeRenderer(Widget):
     return [_fan(car_plan(x, y, heading, LEAD_LENGTH + grow, LEAD_WIDTH + grow), (0, 0, 0, alpha * share))
             for x, y, heading in poses for grow, share in ((0.6, 0.18), (0.38, 0.22), (0.18, 0.3), (0.0, 0.35))]
 
-  def _map(self, scene, x_max: float) -> None:
-    """The road network from map tiles, under everything, placed by GPS and nudged onto the model's road."""
+  def _map(self, scene, x_max: float, gp=None) -> list:
+    """The road network from map tiles, under everything, placed by GPS and nudged onto the model's road.
+
+    With the GPU pass (gp), the imagery is still drawn here but the tiles are returned as [(anchor, placement,
+    alpha)] for it to draw, and the route's ops are left in self._gpu_route."""
+    self._gpu_route = []
     underlay = self.map_underlay
     if underlay is None:
-      return
+      return []
     try:
       if getattr(underlay, 'decorate', None) is None:
-        underlay.decorate = _map_cells
+        underlay.decorate = _map_mesh if gp is not None else _map_cells
       placed = underlay.update()
     except Exception:
       self.map_underlay = None
       from openpilot.common.swaglog import cloudlog
       cloudlog.exception("3D drive render: map underlay unavailable")
-      return
+      return []
     if placed is None:
-      return
+      return []
     from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
     nav = self.navigation
     route = None
     if nav is not None and not getattr(nav, 'arrived', False) and getattr(nav, 'route', ()):
       route = underlay.route(nav.route)
     if not placed and route is None:
-      return
+      return []
     lateral, turn = self._map_alignment(scene, placed)
     now = self.clock()
     dt = 0.0 if self._map_clock is None else min(max(now - self._map_clock, 0.0), 0.5)
@@ -1997,21 +2414,25 @@ class BirdsEyeRenderer(Widget):
     step = dt / MAP_FADE_S
     self._map_vis = min(1.0, self._map_vis + step) if self._map_locked else max(0.0, self._map_vis - step)
     if self._map_vis <= 0.0:
-      return
+      return []
     alpha = MAP_ALPHA * self.opacity * self._map_vis
-    if self._ground_imagery(underlay, lateral, turn, alpha):
+    if gp is None and self._ground_imagery(underlay, lateral, turn, alpha):
       alpha *= MAP_VECTOR_OVER_IMAGERY
     colours = {c: _ccolor(_rgba(MAP_FILL, alpha)) for c in MAP_EDGE}
     colours.update({MAP_EDGE_KEY + c: _ccolor(_rgba(rgb, alpha)) for c, rgb in MAP_EDGE.items()})
     if alpha < 1.0:
       placed = []
+    if gp is not None:
+      if route is not None:
+        self._gpu_route = self._route_ops(scene, *route, lateral, turn, x_max, whole=True)
+      return [(anchor, pose_matrix(*pose, lateral=lateral, turn=turn), alpha / 255) for anchor, pose in placed]
     _raw.rlDrawRenderBatchActive()
     camera = _raw.rlGetMatrixModelview()
     outer = _matrix_array(camera)
     try:
       for anchor, pose in placed:
         cells = anchor.drawn
-        if cells is None or not len(cells.centres):
+        if not isinstance(cells, MapCells) or not len(cells.centres):
           continue
         x, y = to_car(cells.centres, *pose, lateral, turn).T
         r = cells.radii
@@ -2026,31 +2447,15 @@ class BirdsEyeRenderer(Widget):
       _raw.rlSetMatrixModelview(camera)
     if route is not None:
       _run(self._route_ops(scene, *route, lateral, turn, x_max))
+    return []
 
   def _buildings(self, view) -> None:
     """3D buildings from the map, extruded from their footprints and placed like the road lines. Drawn after the
     ground (a building always covers the ground behind it) with depth testing among themselves, before the cars."""
-    underlay = self.map_underlay
-    if underlay is None or self._map_vis <= 0.0 or getattr(underlay, 'buildings', None) is None:
+    got = self._building_tiles()
+    if got is None:
       return
-    try:
-      tiles = underlay.buildings()
-    except Exception:
-      return
-    gpu = _gpu() if tiles or self._building_gpu else None
-    if gpu is None:
-      return
-    live = {id(mesh) for mesh, _ in tiles}
-    for key in [k for k in self._building_gpu if k not in live]:
-      gpu.release(self._building_gpu.pop(key))
-    uploads = BUILDING_UPLOADS_PER_FRAME
-    for mesh, _ in tiles:
-      if id(mesh) not in self._building_gpu and len(mesh.positions) and uploads > 0:
-        self._building_gpu[id(mesh)] = gpu.upload(mesh.positions, mesh.colors)
-        uploads -= 1
-    drawn = [(self._building_gpu[id(mesh)], pose) for mesh, pose in tiles if id(mesh) in self._building_gpu and pose is not None]
-    if not drawn:
-      return
+    gpu, drawn = got
     from openpilot.starpilot.ui.birds_eye_map import pose_matrix
     lateral, turn = self._map_shift
     _raw.rlDrawRenderBatchActive()
@@ -2083,6 +2488,30 @@ class BirdsEyeRenderer(Widget):
       gpu.disable_shader()
       gpu.depth_off()
 
+  def _building_tiles(self):
+    """(_Gpu3d, [(uploaded buffers, pose)]) of the building tiles to draw this frame, uploading at most
+    BUILDING_UPLOADS_PER_FRAME new ones and releasing those gone; None when there is nothing to draw."""
+    underlay = self.map_underlay
+    if underlay is None or self._map_vis <= 0.0 or getattr(underlay, 'buildings', None) is None:
+      return None
+    try:
+      tiles = underlay.buildings()
+    except Exception:
+      return None
+    gpu = _gpu() if tiles or self._building_gpu else None
+    if gpu is None:
+      return None
+    live = {id(mesh) for mesh, _ in tiles}
+    for key in [k for k in self._building_gpu if k not in live]:
+      gpu.release(self._building_gpu.pop(key))
+    uploads = BUILDING_UPLOADS_PER_FRAME
+    for mesh, _ in tiles:
+      if id(mesh) not in self._building_gpu and len(mesh.positions) and uploads > 0:
+        self._building_gpu[id(mesh)] = gpu.upload(mesh.positions, mesh.colors)
+        uploads -= 1
+    drawn = [(self._building_gpu[id(mesh)], pose) for mesh, pose in tiles if id(mesh) in self._building_gpu and pose is not None]
+    return (gpu, drawn) if drawn else None
+
   def _ground_imagery(self, underlay, lateral: float, turn: float, alpha: float) -> bool:
     """Offline map imagery laid on the ground, placed like the road lines. True when any tile was drawn."""
     ground = getattr(underlay, 'ground', None)
@@ -2097,7 +2526,8 @@ class BirdsEyeRenderer(Widget):
       _raw.rlSetTexture(texture.id)
       _raw.rlBegin(rl.RL_QUADS)
       _raw.rlColor4ub(255, 255, 255, a)
-      for (u, v), (x, y) in zip(((0, 0), (1, 0), (1, 1), (0, 1)), corners, strict=True):
+      # v = 1 is the tile's north edge: the other way round, the imagery came out mirrored against the map's road lines.
+      for (u, v), (x, y) in zip(((0, 1), (1, 1), (1, 0), (0, 0)), corners, strict=True):
         _raw.rlTexCoord2f(u, v)
         _raw.rlVertex2f(float(x), float(y))
       _raw.rlEnd()
@@ -2105,20 +2535,26 @@ class BirdsEyeRenderer(Widget):
     _raw.rlDrawRenderBatchActive()
     return True
 
-  def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float) -> list:
+  def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float, whole: bool = False) -> list:
     """Ground ops: the navigation route in the path colour wherever it leaves the model's road, such as the exit ramp
     it takes. Rebuilt each frame from the few dozen route points in view."""
     from openpilot.starpilot.ui.birds_eye_map import to_car
     if self._route_dense[0] is not anchor:
       self._route_dense = anchor, [_densify(np.asarray(line, dtype=np.float64), ROUTE_STEP) for _, line in anchor.lines]
+      self._route_snapped = None
+    lines = self._route_dense[1]
+    if whole:
+      lines = self._snapped_route(anchor, lines, pose, lateral)
     edges = None
-    if scene.valid and len(scene.edges) == 2:
+    if not whole and scene.valid and len(scene.edges) == 2:
       ok = np.isfinite(scene.edges[0]) & np.isfinite(scene.edges[1])
       if ok.sum() >= 2:
         edges = scene.grid[ok], scene.edges[0][ok], scene.edges[1][ok]
-    rgba = _rgba(self._path_rgb_alpha(scene)[0], ROUTE_ALPHA * self.opacity)
+    rgba = _rgba(self._path_rgb_alpha(scene)[0] if not whole else GPU_ROUTE_RGB, (GPU_ROUTE_ALPHA if whole else ROUTE_ALPHA) * self.opacity)
+    width = GPU_ROUTE_WIDTH if whole else ROUTE_WIDTH
+    casing = _rgba(GPU_ROUTE_CASING, GPU_ROUTE_ALPHA * self.opacity) if whole else None
     ops = []
-    for line in self._route_dense[1]:
+    for line in lines:
       car = to_car(line, *pose, lateral, turn)
       x, y = car[:, 0], car[:, 1]
       show = (x > -MAP_BEHIND) & (x < x_max)
@@ -2129,8 +2565,81 @@ class BirdsEyeRenderer(Widget):
         show &= ~inside
       for lo, hi in bem.valid_runs(show):
         if hi - lo >= 2:
-          ops.append(_strip(bem.strip_points(*_ribbon(car[lo:hi], ROUTE_WIDTH / 2)), rgba))
+          if casing is not None:
+            ops.append(_strip(bem.strip_points(*_ribbon(car[lo:hi], width / 2 + GPU_ROUTE_CASING_WIDTH)), casing))
+          ops.append(_strip(bem.strip_points(*_ribbon(car[lo:hi], width / 2)), rgba))
     return ops
+
+  def _snapped_route(self, anchor, lines, pose=None, lateral: float = 0.0) -> list:
+    """The route's points moved onto the map's roads (nearest map point heading the same way, within ROUTE_SNAP_M),
+    so the nav line sits on the road it follows even when the route and the tiles disagree by GPS-sized amounts.
+    Points with no road nearby keep their neighbours' offset. Redone when the route or the loaded tiles change."""
+    underlay = self.map_underlay
+    tiles = [a for a in getattr(underlay, 'geometry', {}).values() if a is not anchor and a.lines] if underlay is not None else []
+    bias = np.zeros(2)
+    if pose is not None:  # the road the map put under the car is the one the route is on there: carry that offset
+      north, east, bearing = pose[0], pose[1], pose[2]
+      car = np.array((north, east))
+      road = car + lateral * np.array((math.sin(bearing), -math.cos(bearing)))
+      allpts = np.concatenate(lines) if lines else np.empty((0, 2))
+      if len(allpts):
+        q = allpts[np.argmin(np.hypot(*(allpts - car).T))]
+        if np.hypot(*(q - car)) < ROUTE_SNAP_M:
+          bias = road - car
+    key = (id(anchor), tuple(sorted(id(a) for a in tiles)), tuple(np.round(bias / 2.0).astype(int)))
+    held = getattr(self, '_route_snapped', None)
+    if held is not None and held[0] == key:
+      return held[1]
+    parts = []
+    for tile in tiles:  # every tile's segments, in the route's frame (no densifying: segments are projected onto)
+      seg = tile.segments
+      if not len(seg):
+        continue
+      north = (anchor.y - (tile.y - seg[..., 0] / tile.meters)) * anchor.meters
+      east = ((tile.x + seg[..., 1] / tile.meters) - anchor.x) * anchor.meters
+      parts.append(np.stack((north, east), axis=-1))
+    if not parts:
+      self._route_snapped = key, lines
+      return lines
+    segs = np.concatenate(parts)
+    out = []
+    for line in lines:
+      line_in = line
+      line = line + bias
+      seg_lo, seg_hi = segs.min(axis=1), segs.max(axis=1)
+      d = np.gradient(line, axis=0)
+      d /= np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-6)[:, None]
+      offset = np.full(line.shape, np.nan)
+      ok = np.zeros(len(line), dtype=bool)
+      for lo in range(0, len(line), 16):  # short runs, each against only the segments boxed around it
+        p, pd = line[lo:lo + 16], d[lo:lo + 16]
+        inside = np.all((seg_hi > p.min(axis=0) - ROUTE_SNAP_M) & (seg_lo < p.max(axis=0) + ROUTE_SNAP_M), axis=1)
+        if not inside.any():
+          continue
+        a, b = segs[inside, 0], segs[inside, 1]
+        ab = b - a
+        length2 = np.maximum((ab ** 2).sum(axis=1), 1e-9)
+        unit = ab / np.sqrt(length2)[:, None]
+        t = np.clip(((p[:, None, :] - a[None]) * ab[None]).sum(axis=2) / length2[None], 0.0, 1.0)
+        foot = a[None] + t[..., None] * ab[None]
+        dist = np.hypot(*(foot - p[:, None, :]).transpose(2, 0, 1))
+        dist[np.abs(pd @ unit.T) < ROUTE_SNAP_COS] = np.inf  # a road the other way (a cross street) is never picked
+        best = dist.argmin(axis=1)
+        rows = np.arange(len(p))
+        hit = dist[rows, best] < ROUTE_SNAP_M
+        ok[lo:lo + 16] = hit
+        offset[lo:lo + 16][hit] = foot[rows[hit], best[hit]] - p[hit]
+      if ok.any():
+        i = np.arange(len(line))
+        kernel = np.ones(9) / 9  # eased, so the line doesn't jog where the nearest road changes
+        for c in (0, 1):
+          filled = np.interp(i, i[ok], offset[ok, c])
+          offset[:, c] = np.convolve(np.pad(filled, 4, mode='edge'), kernel, mode='valid')
+        out.append(line + offset)
+      else:
+        out.append(line_in)
+    self._route_snapped = key, out
+    return out
 
   def _near_segments(self, anchor, pose) -> np.ndarray:
     """A tile's segments within MAP_NEAR of the car, re-selected only after it moves MAP_NEAR_STEP."""
@@ -2138,7 +2647,9 @@ class BirdsEyeRenderer(Widget):
     if held is None or held[0] is not anchor or abs(held[1] - pose[0]) + abs(held[2] - pose[1]) > MAP_NEAR_STEP:
       segments = anchor.segments
       reach = MAP_NEAR + MAP_NEAR_STEP
-      near = segments[np.abs(segments[:, 0, 0] - pose[0]) + np.abs(segments[:, 0, 1] - pose[1]) < reach]
+      lo, hi = segments.min(axis=1), segments.max(axis=1)  # a long straight segment counts when its box is near
+      car = np.array(pose[:2])
+      near = segments[np.all((lo - reach < car) & (car < hi + reach), axis=1)]
       held = self._map_near[id(anchor)] = (anchor, pose[0], pose[1], near)
     return held[3]
 
@@ -2159,33 +2670,36 @@ class BirdsEyeRenderer(Widget):
     left = right = math.nan
     if scene.valid and len(scene.edges) == 2 and model_x >= 3.0:
       left, right = (bem.lateral_at(scene.grid, edge, model_x, math.nan) for edge in scene.edges)
-    if math.isfinite(left) and math.isfinite(right) and 4.0 < right - left < 40.0:
-      centre = (left + right) / 2
+    if not self.gpu_render and math.isfinite(left) and math.isfinite(right) and 4.0 < right - left < 40.0:
+      centre = 0.0 if self.gpu_render else (left + right) / 2  # the GPU map: the road's centre line under the car
       road = road_at(segments, x=model_x, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE)
       if road is not None:
         y, angle = road
         turn = self._road_heading(scene, model_x) - angle
         target = (centre - (y + model_x * math.tan(turn)), turn)
-    else:
+    else:  # the GPU map, or no model road: the road at the car itself, nearest to its GPS position (curves can't
+      # swap it for a neighbour the way a match 12 m ahead can)
       road = road_at(segments, x=0.0, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE)
       if road is not None:
         y, angle = road
-        target = (-MAP_LANE_OFFSET - y, -angle)  # the road's centre half a lane to the car's left
+        offset = 0.0 if self.gpu_render else MAP_LANE_OFFSET
+        target = (-offset - y, 0.0 if self.gpu_render else -angle)  # the road's centre half a lane to the car's left (under it, on the GPU map)
     now = self.clock()
     if target is not None:
       if not self._map_locked:
         self._map_shift = target
       else:
-        self._map_shift = tuple(old + (new - old) * MAP_ALIGN_RATE for old, new in zip(self._map_shift, target, strict=True))
+        rate = GPU_MAP_ALIGN_RATE if self.gpu_render else MAP_ALIGN_RATE  # the GPU map centres the road under the car: keep up
+        self._map_shift = tuple(old + (new - old) * rate for old, new in zip(self._map_shift, target, strict=True))
       self._map_locked, self._map_lock_at = True, now
     moving = scene.v_ego is not None and scene.v_ego > 2.0
     if self._map_locked and moving and now - self._map_lock_at > MAP_LOCK_LOST_S:
       self._map_locked = False
     return self._map_shift
 
-  def _lead_previews(self, scene, leads) -> list:
-    """Ground ops: a faint outline where the model puts each lead in PREVIEW_S, joined to it by a thin line."""
-    ops = []
+  def _preview_places(self, scene, leads) -> list[tuple]:
+    """(lead x, y, preview x, y, heading, rgb) of each lead whose PREVIEW_S position is worth showing."""
+    out = []
     for lead, (x, y, _) in leads:
       if lead.ahead is None:
         continue
@@ -2196,10 +2710,20 @@ class BirdsEyeRenderer(Widget):
       if px - LEAD_LENGTH / 2 <= EGO_FRONT:
         continue  # behind the ego's bumper: nothing useful to show
       rgb = bem.lead_color(lead.d_rel, lead.v_rel if math.isfinite(lead.v_rel) else 0.0)
-      a = self.opacity
-      outline = car_plan(px, py, self._road_heading(scene, px), LEAD_LENGTH, LEAD_WIDTH)
-      link = bem.segment_quad((x + px) / 2, (y + py) / 2, math.atan2(py - y, px - x), math.hypot(px - x, py - y), 0.12)
-      ops += [_fan(link, _rgba(rgb, 90 * a)), _fan(outline, _rgba(rgb, 30 * a)),
+      out.append((x, y, px, py, self._road_heading(scene, px), rgb))
+    return out
+
+  @staticmethod
+  def _preview_link(x, y, px, py) -> np.ndarray:
+    return bem.segment_quad((x + px) / 2, (y + py) / 2, math.atan2(py - y, px - x), math.hypot(px - x, py - y), 0.12)
+
+  def _lead_previews(self, scene, leads) -> list:
+    """Ground ops: a faint outline where the model puts each lead in PREVIEW_S, joined to it by a thin line."""
+    ops = []
+    a = self.opacity
+    for x, y, px, py, heading, rgb in self._preview_places(scene, leads):
+      outline = car_plan(px, py, heading, LEAD_LENGTH, LEAD_WIDTH)
+      ops += [_fan(self._preview_link(x, y, px, py), _rgba(rgb, 90 * a)), _fan(outline, _rgba(rgb, 30 * a)),
               _strip(bem.ring_strip(outline, GHOST_OUTLINE), _rgba(rgb, 150 * a))]
     return ops
 

@@ -462,6 +462,11 @@ class MapUnderlay:
     finally:
       self._building = False
 
+  def road_name(self) -> str:
+    """The name of the road mapd has the car on (MapFeed.road_name), '' when unknown."""
+    name = getattr(self._feed, 'road_name', None)
+    return str(name()) if name is not None else ''
+
   def lanes(self) -> int:
     """mapd's lane count in the car's direction (MapFeed.lanes), 0 when unknown."""
     lanes = getattr(self._feed, 'lanes', None)

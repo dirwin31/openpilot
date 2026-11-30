@@ -1201,6 +1201,11 @@ class MapFeed:
       self._road_at = now
     return self._road if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else ''
 
+  def road_name(self, now: float | None = None) -> str:
+    """The road mapd has the car on as of the last read(), '' when unknown or stale."""
+    now = time.monotonic() if now is None else now
+    return self._road if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else ''
+
   def lanes(self, now: float | None = None) -> int:
     """Lanes in the car's direction on the road mapd has the car on (OpenStreetMap's lanes tag), 0 when unknown."""
     now = time.monotonic() if now is None else now
