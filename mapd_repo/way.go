@@ -172,12 +172,6 @@ func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps 
 			onWay = narrow
 		}
 	}
-	if len(candidates) > 1 {
-		alignment, err := way.BearingAlignment(location)
-		if selection != custom.WaySelectionType_current || err != nil || !(alignment <= 0.5) {
-			return CurrentWay{SelectionType: custom.WaySelectionType_fail}, ErrAmbiguousWay
-		}
-	}
 	if selection == custom.WaySelectionType_fail && narrowErr == nil && narrow.OnWay {
 		for _, next := range nextWays {
 			if next.Way.Nodes.Len() > 1 && next.Way.Id() == way.Id() {
