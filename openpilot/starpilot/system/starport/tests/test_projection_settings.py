@@ -1,9 +1,12 @@
-"""Unit and boundary tests for StarPort Option C Galaxy Settings."""
+"""Tests for the StarPort Galaxy settings drawer."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
+import threading
+import time
 import unittest
 
 from openpilot.starpilot.system.starport.projection_settings import ProjectionSettings
@@ -12,12 +15,15 @@ from openpilot.starpilot.system.starport.projection_settings_client import (
   ProjectionSettingsClient,
 )
 from openpilot.starpilot.system.starport.projection_settings_layout import (
+  Rect,
   breakpoint_for,
   drawer_layout,
   gear_rect,
+  lane_strength_saved,
   layout_cards,
   presented_row,
   slider_presets,
+  snap_numeric,
   step_numeric,
 )
 
@@ -111,8 +117,8 @@ class FakeGalaxyTransport:
     self.parked = parked
     self.fail = fail
     self.mode = "simple"
-    self.calls = []
-    self.pages = {
+    self.calls: list = []
+    self.pages: dict[str, Any] = {
       "aol": {
         "page": "aol",
         "title": "Always On Lateral",
@@ -286,7 +292,7 @@ class FakeGalaxyTransport:
       },
     }
 
-  def request(self, method: str, path: str, payload: dict | None = None):
+  def request(self, method: str, path: str, payload: Any = None):
     self.calls.append((method, path, payload))
     if self.fail:
       raise OSError("connection refused")
@@ -367,12 +373,17 @@ def _tap(settings: ProjectionSettings, x: float, y: float, *, gear: bool = False
   fn("up", x, y)
 
 
+def _tap_rect(settings: ProjectionSettings, rect: Rect | None) -> None:
+  assert rect is not None
+  _tap(settings, rect.cx, rect.cy)
+
+
 class TestProjectionSettingsLayout(unittest.TestCase):
   def test_all_starport_aspect_ratios_fit_gear_and_drawer(self):
     for w, h in ALL_VIEWPORTS:
       with self.subTest(viewport=(w, h)):
         bp = breakpoint_for(w, h)
-        g = gear_rect(w, h)
+        g = gear_rect(w)
         self.assertGreaterEqual(g.x, 30)
         self.assertLessEqual(g.right, w - 30)
         self.assertLessEqual(g.bottom, 140)  # stays above Standby purple panel (y=140)
@@ -389,7 +400,8 @@ class TestProjectionSettingsLayout(unittest.TestCase):
         self.assertLess(dl.title_rect.right, dl.mode_btn.x)
 
   def test_lane_strength_scaling_and_auto_step(self):
-    row = {"id": "LaneCenteringStrength", "value": "100", "minimum": 60, "maximum": 150, "step": 10, "unit": "%", "displayScale": "lane-strength", "available": True}
+    row = {"id": "LaneCenteringStrength", "value": "100", "minimum": 60, "maximum": 150, "step": 10, "unit": "%",
+           "displayScale": "lane-strength", "available": True}
     self.assertEqual(presented_row(row)["value"], 5.0)
     self.assertEqual(step_numeric(row, 1), 110)
     self.assertEqual(step_numeric(row, -1), 90)
@@ -399,6 +411,14 @@ class TestProjectionSettingsLayout(unittest.TestCase):
     vol_auto = {**vol, "value": "Auto"}
     self.assertEqual(step_numeric(vol_auto, -1), 100)
     self.assertTrue(any(val == "Auto" for val, _ in slider_presets(vol)))
+
+  def test_rounding_matches_galaxy_web_half_up(self):
+    for minimum, display, saved in ((50, 2, 63), (50, 4, 88), (60, 2, 70), (60, 7, 120), (30, 2, 48)):
+      row = {"value": "100", "minimum": minimum, "maximum": 150, "step": 1, "displayScale": "lane-strength"}
+      with self.subTest(minimum=minimum, display=display):
+        self.assertEqual(lane_strength_saved(display, row), saved)
+    bounds = {"min": 0.0, "max": 10.0, "step": 1.0}
+    self.assertEqual([snap_numeric(v, bounds) for v in (0.5, 2.5, 4.5)], [1.0, 3.0, 5.0])
 
 
 class TestProjectionSettingsRuntime(unittest.TestCase):
@@ -425,7 +445,7 @@ class TestProjectionSettingsRuntime(unittest.TestCase):
     settings, client, transport, rl, loaded, _ = self._make_settings((2880, 1080), parked=True)
     self.addCleanup(settings.close)
 
-    g = gear_rect(2880, 1080)
+    g = gear_rect(2880)
     _tap(settings, g.cx, g.cy, gear=True)
     self.assertTrue(settings.is_open)
     _drain(client)
@@ -448,7 +468,7 @@ class TestProjectionSettingsRuntime(unittest.TestCase):
     # Step LaneCenteringStrength (+) inline
     cards, _ = layout_cards(settings._visible_entries(settings._snapshot), dl.body, columns=dl.columns, compact=False)
     slider_card = cards[1]
-    _tap(settings, slider_card.plus_btn.cx, slider_card.plus_btn.cy)
+    _tap_rect(settings, slider_card.plus_btn)
     _drain(client)
     settings.prepare()
     self.assertEqual(transport.pages["aol"]["rows"][1]["value"], "110")
@@ -461,7 +481,7 @@ class TestProjectionSettingsRuntime(unittest.TestCase):
 
     cards, _ = layout_cards(settings._visible_entries(settings._snapshot), dl.body, columns=dl.columns, compact=False)
     reset_card = cards[3]
-    _tap(settings, reset_card.action_btn.cx, reset_card.action_btn.cy)
+    _tap_rect(settings, reset_card.action_btn)
     _drain(client)
     settings.prepare()
     self.assertIsNotNone(settings._snapshot.pending_confirm)
@@ -482,7 +502,7 @@ class TestProjectionSettingsRuntime(unittest.TestCase):
   def test_nested_group_back_navigation_and_onroad_dismissal(self):
     settings, client, _, _, _, _ = self._make_settings((1860, 2144), parked=False)
     self.addCleanup(settings.close)
-    g = gear_rect(1860, 2144)
+    g = gear_rect(1860)
     _tap(settings, g.cx, g.cy, gear=True)
     _drain(client)
     settings.prepare()
@@ -494,7 +514,7 @@ class TestProjectionSettingsRuntime(unittest.TestCase):
     settings.prepare()
     cards, _ = layout_cards(settings._visible_entries(settings._snapshot), dl.body, columns=dl.columns, compact=True)
     locked_card = cards[3]
-    _tap(settings, locked_card.action_btn.cx, locked_card.action_btn.cy)
+    _tap_rect(settings, locked_card.action_btn)
     _drain(client)
     settings.prepare()
     self.assertIsNone(settings._snapshot.pending_confirm)
@@ -509,14 +529,14 @@ class TestProjectionSettingsRuntime(unittest.TestCase):
 
     dl = drawer_layout(1860, 2144, has_subpages=False, has_back=False)
     cards, _ = layout_cards(settings._visible_entries(settings._snapshot), dl.body, columns=1, compact=True)
-    _tap(settings, cards[0].action_btn.cx, cards[0].action_btn.cy)
+    _tap_rect(settings, cards[0].action_btn)
     _drain(client)
     settings.prepare()
     self.assertEqual(settings._page_id, "personalities")
     self.assertEqual(settings._parent_stack, ["profiles"])
 
     dl_back = drawer_layout(1860, 2144, has_subpages=False, has_back=True)
-    _tap(settings, dl_back.back_btn.cx, dl_back.back_btn.cy)
+    _tap_rect(settings, dl_back.back_btn)
     _drain(client)
     settings.prepare()
     self.assertEqual(settings._page_id, "profiles")
@@ -536,10 +556,64 @@ class TestProjectionSettingsRuntime(unittest.TestCase):
     self.assertIsNotNone(settings._retry_btn)
 
     transport.fail = False
-    _tap(settings, settings._retry_btn.cx, settings._retry_btn.cy)
+    _tap_rect(settings, settings._retry_btn)
     _drain(client)
     settings.prepare()
     self.assertEqual(settings._snapshot.status, "ready")
+
+  def test_closing_drawer_keeps_queued_save(self):
+    settings, client, transport, _, _, _ = self._make_settings()
+    self.addCleanup(settings.close)
+    settings.open_drawer()
+    _drain(client)
+    settings.prepare()
+    client.commit_value("aol", "v_aol", 0, "On", "Always On Lateral")
+    client.load_page("lane", quiet=True)
+    settings.close_drawer()
+    _drain(client)
+    self.assertEqual(transport.pages["aol"]["rows"][0]["value"], "On")
+    self.assertNotIn(("GET", "/api/settings/pages/lane", None), transport.calls)
+
+  def test_save_result_does_not_revert_newer_page(self):
+    settings, client, _, _, _, _ = self._make_settings()
+    self.addCleanup(settings.close)
+    settings.open_drawer()
+    _drain(client)
+    client.commit_value("aol", "v_aol", 0, "On", "Always On Lateral")
+    client.load_page("lane")
+    client.process_one()
+    self.assertEqual(client.snapshot().page_id, "lane")
+    _drain(client)
+    snap = client.snapshot()
+    self.assertEqual((snap.page_id, snap.page_data and snap.page_data["page"]), ("lane", "lane"))
+
+  def test_confirm_preview_after_close_is_dropped(self):
+    settings, client, transport, _, _, _ = self._make_settings()
+    self.addCleanup(settings.close)
+    settings.open_drawer()
+    _drain(client)
+    request = transport.request
+
+    def close_mid_request(method, path, payload=None):
+      settings.close_drawer()
+      return request(method, path, payload)
+
+    transport.request = close_mid_request
+    client.preview_confirm("aol", "v_aol", 3, 0, "Reset AOL")
+    _drain(client)
+    self.assertIsNone(client.snapshot().pending_confirm)
+
+  def test_close_wakes_idle_worker(self):
+    client = ProjectionSettingsClient(transport=FakeGalaxyTransport())
+    thread = client._thread
+    assert thread is not None
+    client.activate()
+    client.deactivate()
+    start = time.monotonic()
+    client.close()
+    self.assertFalse(thread.is_alive())
+    self.assertLess(time.monotonic() - start, 1.0)
+    self.assertNotIn(thread, threading.enumerate())
 
   def test_loopback_transport_refreshes_session_on_401(self):
     transport = LoopbackTransport()
