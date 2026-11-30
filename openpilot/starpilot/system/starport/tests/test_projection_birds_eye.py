@@ -11,6 +11,9 @@ VIEWPORT = (2880, 1080)
 
 
 class FakeBirdsEye:
+  def close(self):
+    pass
+
   instances: list = []
 
   def __init__(self, *, text, source):

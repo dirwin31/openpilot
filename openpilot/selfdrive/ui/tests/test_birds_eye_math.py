@@ -819,3 +819,25 @@ def test_gradient_matches_numpy_on_uneven_spacing():
   y = np.sin(x / 7) * 3
   assert bem.gradient(y, x) == pytest.approx(np.gradient(y, x))
   assert bem.gradient(y[:2], x[:2]) == pytest.approx(np.gradient(y[:2], x[:2]))
+
+
+def test_camera_yaw_keeps_ego_anchored_and_centres_the_bend():
+  yaw = 0.08
+  view = bem.view_params(RECT, yaw=yaw)
+  points = [[0, 0], [30 * math.cos(yaw), 30 * math.sin(yaw)]]
+  assert bem.car_to_widget(points, RECT, view=view) == pytest.approx(bem.car_to_widget([[0, 0], [30, 0]], RECT))
+
+
+def test_view_releases_each_owned_buffer_once(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  released = []
+  gpu = SimpleNamespace(release=released.append)
+  monkeypatch.setattr(ber, '_gpu_pass', lambda: gpu)
+  monkeypatch.setattr(ber, '_gpu', lambda: gpu)
+  view = ber.BirdsEyeRenderer(text=object())
+  view._map_gpu[1] = (object(), 'tile')
+  view._car_gpu['ego'] = 'ego'
+  view._building_gpu[2] = 'building'
+  view.close()
+  view.close()
+  assert sorted(released) == ['building', 'ego', 'tile']

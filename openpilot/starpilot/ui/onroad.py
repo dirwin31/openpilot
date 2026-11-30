@@ -250,8 +250,11 @@ class OnroadView:
     reverse driver camera; a render that cannot be built leaves the camera in place.
     """
     layer = getattr(self, "drive_render", None)
+    if layer is not None and not drive_render.enabled(state.customization):
+      layer.close()
+      return False
     if not (layer is not None and self.fonts.profile == Profile.LARGE and self.projection_viewport is None and
-            state.visual_preview is None and not state.reverse_driver_camera and drive_render.enabled(state.customization)):
+            state.visual_preview is None and not state.reverse_driver_camera):
       return False
     streaming = getattr(self, "streaming_blackout", None)
     return not (streaming is not None and streaming()) and layer.ready()

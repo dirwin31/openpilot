@@ -58,6 +58,9 @@ class DriveRenderLayer:
       cloudlog.exception("3D drive render failed on the comma display; showing the camera")
 
   def close(self) -> None:
+    if self.view is None:
+      return
+    self.view.close()
     underlay = getattr(self.view, 'map_underlay', None)
     if underlay is not None:
       underlay.close()
