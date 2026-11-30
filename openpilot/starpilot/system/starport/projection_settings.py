@@ -513,7 +513,7 @@ class ProjectionSettings:
       bd = rl.Color(77, 232, 232, 125) if parked else rl.Color(255, 184, 101, 130)
       fg = rl.Color(77, 232, 232, 255) if parked else rl.Color(255, 184, 101, 255)
       self._draw_box(layout.status_pill, bg, bd, radius=32.0)
-      self._draw_text_centered("Offroad" if parked else "Locked", self._role("MEDIUM"), 26.0, layout.status_pill, fg)
+      self._draw_text_centered("Offroad" if parked else "Onroad", self._role("MEDIUM"), 26.0, layout.status_pill, fg)
 
     advanced = snap.settings_mode == "advanced"
     self._draw_box(

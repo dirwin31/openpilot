@@ -27,7 +27,8 @@ SCALED_WIDGETS = (NAV_CARD, 'pip_left', 'pip_right')
 NAV_HOME, NAV_WORK = 'nav_home', 'nav_work'
 FAVORITE_WIDGETS = (NAV_HOME, NAV_WORK)
 BOOKMARK_WIDGET = 'bookmark'
-DISPLAY_WIDGETS = (*FAVORITE_WIDGETS, BOOKMARK_WIDGET)
+SETTINGS_WIDGET = 'settings'
+DISPLAY_WIDGETS = (*FAVORITE_WIDGETS, BOOKMARK_WIDGET, SETTINGS_WIDGET)
 CAR_EXIT = 'car_exit'
 ACTION_WIDGETS = (*DISPLAY_WIDGETS, CAR_EXIT)
 FAVORITE_SIZE = (320, 110)
@@ -124,6 +125,11 @@ def layout_metadata_for_viewport(viewport):
                               'iconSize': FAVORITE_ICON_SIZE,
                               'note': 'Save a bookmark in the current drive recording.',
                               'default': {'x': width - 30 - FAVORITE_SIZE[0], 'y': 155, 'enabled': False, 'display': 'words'}}
+  widgets[SETTINGS_WIDGET] = {'label': 'Settings', 'kind': SETTINGS_WIDGET,
+                              'width': FAVORITE_SIZE[0], 'height': FAVORITE_SIZE[1], 'colors': {},
+                              'iconSize': FAVORITE_ICON_SIZE,
+                              'note': 'Open Galaxy settings. Onroad it opens only while the car is stopped.',
+                              'default': {'x': width - 45 - 2 * FAVORITE_SIZE[0], 'y': 155, 'enabled': False, 'display': 'words'}}
   widgets[NOW_PLAYING_WIDGET] = {'label': 'Now playing', 'kind': NOW_PLAYING_WIDGET,
                                  'width': NOW_PLAYING_SIZE[0], 'height': NOW_PLAYING_SIZE[1], 'colors': {},
                                  'note': 'Music from Spotify or your phone. Big adds the seek bar, skip, shuffle and repeat. Opacity sets the card background.',

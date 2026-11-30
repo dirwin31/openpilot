@@ -184,6 +184,7 @@ export const LayoutWidgetPreview = {
       return [mode]
     },
     pending(scene) { return scene === "general" || scene === "slc_pending" },
+    localAction(widget) { return ["bookmark", "settings"].includes(widget.kind) },
   },
   template: `
     <g aria-hidden="true" class="gx-layout-widget-art" :fill="palette.text || '#ffffff'">
@@ -381,16 +382,17 @@ export const LayoutWidgetPreview = {
         <circle v-else :cx="widget.width / 2" :cy="widget.height / 2" :r="widget.width / 2 - 3" fill="#152c39" fill-opacity=".35" stroke="#5ee5ee" stroke-width="3" />
         <text :x="widget.width / 2" :y="widget.height / 2" text-anchor="middle" :font-size="widget.height / 10">{{ widget.label }}</text>
       </g>
-      <g v-else-if="['nav_home', 'nav_work', 'bookmark'].includes(widget.kind)" :opacity="(widget.opacity ?? 100) / 100">
+      <g v-else-if="['nav_home', 'nav_work', 'bookmark', 'settings'].includes(widget.kind)" :opacity="(widget.opacity ?? 100) / 100">
         <rect v-if="widget.background !== false" x="1" y="1" :width="widget.width - 2" :height="widget.height - 2" rx="17" fill="#0f0d17f5" stroke="#c7aef7" stroke-width="3" />
         <g v-if="widget.display === 'icons'" transform="translate(23 23) scale(2.6667)" fill="none" stroke="#c7aef7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           <path v-if="widget.kind === 'nav_home'" d="M3 11 L12 3 L21 11 M5 9 V21 H10 V14 H14 V21 H19 V9" />
           <path v-else-if="widget.kind === 'bookmark'" d="M6 3 H18 V21 L12 16 L6 21 Z" />
+          <path v-else-if="widget.kind === 'settings'" d="M4 7 H20 M4 12 H20 M4 17 H20 M9 5 V9 M15 10 V14 M8 15 V19" />
           <path v-else d="M8 7 V4 H16 V7 M3 7 H21 V21 H3 Z M3 12 L10 15 H14 L21 12 M10 13 V17 H14 V13" />
         </g>
         <template v-else>
-        <text :x="widget.width / 2" :y="widget.kind === 'bookmark' ? 48 : 43" text-anchor="middle" :font-size="widget.kind === 'bookmark' ? 34 : 25" :font-weight="widget.kind === 'bookmark' ? 600 : 400" fill="#c7aef7">{{ widget.kind === 'bookmark' ? widget.label : 'Navigate' }}</text>
-        <text :x="widget.width / 2" :y="widget.kind === 'bookmark' ? 89 : 88" text-anchor="middle" :font-size="widget.kind === 'bookmark' ? 25 : 34" :font-weight="widget.kind === 'bookmark' ? 400 : 600" fill="#c7aef7">{{ widget.kind === 'bookmark' ? 'Save event' : widget.label }}</text>
+        <text :x="widget.width / 2" :y="localAction(widget) ? 48 : 43" text-anchor="middle" :font-size="localAction(widget) ? 34 : 25" :font-weight="localAction(widget) ? 600 : 400" fill="#c7aef7">{{ localAction(widget) ? widget.label : 'Navigate' }}</text>
+        <text :x="widget.width / 2" :y="localAction(widget) ? 89 : 88" text-anchor="middle" :font-size="localAction(widget) ? 25 : 34" :font-weight="localAction(widget) ? 400 : 600" fill="#c7aef7">{{ widget.kind === 'bookmark' ? 'Save event' : widget.kind === 'settings' ? 'Open' : widget.label }}</text>
         </template>
       </g>
       <g v-else-if="widget.kind === 'car_exit'" :opacity="(widget.opacity ?? 100) / 100">

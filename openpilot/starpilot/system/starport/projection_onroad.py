@@ -260,10 +260,12 @@ class ProjectionOnroad:
       if getattr(native, 'favorites', None) is not None:
         self.favorites = native.favorites(lambda: native.ui_state.started)
         self.favorites.bookmark = lambda: self.bookmark()
+        self.favorites.open_settings = lambda: self._open_settings()
         self.favorites.card_bounds = getattr(getattr(self.onroad, 'navigation', None), 'bounds', None)
         self.favorites.map_rect = lambda: self._map_placement() if self.map is not None else None
         self._resources.callback(self.favorites.close)
       self.settings = None
+      self._car_stopped = False
       if getattr(native, 'settings', None) is not None:
         self.settings = native.settings(native.rl, self.fonts, native.font_role, viewport,
                                         logo_loader=getattr(native, 'galaxy_logo', None))
@@ -377,10 +379,13 @@ class ProjectionOnroad:
     """Before the frame's render target is bound: offscreen map work happens here."""
     self._check_layout()
     if self.settings is not None:
-      if self.native.ui_state.started:
-        self.settings.dismiss_onroad()
-      else:
+      self._car_stopped = self.native.ui_state.started and self._read_car_stopped()
+      if self._settings_allowed():
         self.settings.prepare()
+      else:
+        self.settings.dismiss_onroad()
+      if getattr(self.onroad, 'navigation_favorites', None) is not None:
+        self.onroad.navigation_favorites.settings_ready = self._car_stopped
     if self.now_playing_feed is not None:
       placed = (self.customization or {}).get('widgets', {}).get('now_playing', {})
       self.now_playing_feed.set_enabled(bool(placed.get('enabled')))
@@ -571,8 +576,6 @@ class ProjectionOnroad:
     ui = self.native.ui_state
     self.camera_stream = None
     if ui.started:
-      if self.settings is not None and self.settings.is_open:
-        self.settings.dismiss_onroad()
       now_ns = time.monotonic_ns()
       timer_enabled = bool((self.customization or {}).get('widgets', {}).get('stopped_timer', {}).get('enabled', False))
       state = self.adapter.build(self.native.shell_mode.ONROAD, now_ns=now_ns, stopped_timer_enabled=timer_enabled).onroad
@@ -597,6 +600,11 @@ class ProjectionOnroad:
         self._state = self._slc_input.present(self._state)
       self.onroad.render(self._state)
       self.fonts.draw('StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
+      if self.settings is not None and self.settings.is_open:
+        if self._state.alert.size == 'none':
+          self.settings.render()
+        else:
+          self.settings.dismiss_onroad()
     else:
       self._state = None
       if self.favorites is not None:
@@ -618,11 +626,26 @@ class ProjectionOnroad:
         if self.settings is not None:
           self.settings.draw_gear()
 
+  def _read_car_stopped(self):
+    ui = self.native.ui_state
+    car = self.native.display_message(ui.sm, 'carState', time.monotonic_ns(), after_frame=ui.started_frame)
+    return car is not None and car.standstill is True
+
+  def _settings_allowed(self):
+    """Settings open offroad, or onroad only while the car is stopped."""
+    return not self.native.ui_state.started or self._car_stopped
+
+  def _open_settings(self):
+    if self.settings is not None and self._settings_allowed():
+      self.settings.open_drawer()
+      return True
+    return False
+
   def handle_touches(self, events):
     placed = self.exit.document_placement(self.customization)
     for event in events:
       x, y = event.x * self.width, event.y * self.height
-      if not self.native.ui_state.started and self.settings is not None and self.settings.is_open:
+      if self.settings is not None and self.settings.is_open:
         self.settings.touch(event.kind, x, y)
         if self.favorites is not None:
           self.favorites.cancel()
