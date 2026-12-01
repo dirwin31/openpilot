@@ -469,3 +469,18 @@ def test_the_display_carries_the_route_once_and_the_exit():
   nav.status = 'arrived'
   arrived = navigation_display(nav, now_ns=NOW, drive_id=DRIVE)
   assert arrived.route == () and arrived.exit == ''
+
+
+@pytest.mark.parametrize('profile', [Profile.LARGE, Profile.COMPACT])
+def test_waiting_state_replaces_the_maneuver_with_a_short_noninteractive_card(profile):
+  nav = message()
+  nav.source, nav.phoneCardState, nav.status = 'phone:iphoneGoogleMaps', 'waiting', 'waitingForPhone'
+  nav.observationMonoTime = NOW
+  display = navigation_display(nav, now_ns=NOW, drive_id=DRIVE)
+  assert display.waiting and display.text == 'Waiting for next direction' and not display.maneuver_type
+  view = replace(state(), navigation=display)
+  card = NavigationCard(Mock(profile=profile))
+  bounds = card.bounds(view)
+  assert bounds.height <= 54 and not card.press(bounds.x + 1, bounds.y + 1, view)
+  nav.phoneCardState = 'completed'
+  assert navigation_display(nav, now_ns=NOW, drive_id=DRIVE) is None
