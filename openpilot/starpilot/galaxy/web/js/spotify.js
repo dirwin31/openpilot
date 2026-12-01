@@ -500,6 +500,19 @@ export const SpotifyPage = {
         </template>
       </section>
 
+      <section v-if="setup?.preferences.output === 'starport'" class="gx-card gx-settings__section" aria-label="Car speaker alerts">
+        <GalaxySettingRow :row="switchRow('Comma alerts on car speakers', setup.preferences.carAlerts, 'Also play driving alerts through the connected StarPort music output.')"
+          :index="0" :busy="busy" :save-value="(index, value) => feed.post('./api/spotify/preferences', { carAlerts: value === 'On' })" />
+        <template v-if="setup.preferences.carAlerts">
+          <label class="gx-slider-row"><span class="gx-row__label">Car alert volume · {{ setup.preferences.alertVolume }}%</span>
+            <input type="range" class="gx-slider" min="0" max="100" :value="setup.preferences.alertVolume" :disabled="busy"
+              @change="feed.post('./api/spotify/preferences', { alertVolume: Number($event.target.value) })" /></label>
+          <GalaxySettingRow :row="switchRow('Duck music during alerts', setup.preferences.duckAlerts, 'Lower music to 25% while a comma alert plays.')"
+            :index="1" :busy="busy" :save-value="(index, value) => feed.post('./api/spotify/preferences', { duckAlerts: value === 'On' })" />
+          <button class="gx-btn" :disabled="busy || !setup.enabled || !setup.preferences.alertVolume" @click="feed.post('./api/spotify/test-alert', {})">Play test alert</button>
+        </template>
+      </section>
+
       <section v-if="setup && setupDone && !phoneSource" class="gx-card gx-settings__section" aria-labelledby="gx-spotify-now-title">
         <div class="gx-row gx-row--borderless">
           <div class="gx-row__info">
@@ -671,7 +684,7 @@ export const SpotifyPage = {
           <p>Yes, when your comma streams over cellular. Music usually uses about 40–150 MB an hour depending on quality. Songs you’ve played recently come from the cache instead.</p>
         </details>
         <details class="gx-starport-wiki"><summary>Will music cover up StarPilot’s alerts?</summary>
-          <p>Music plays through your car or speaker; alerts keep playing from the comma’s own speaker. Keep the music at a level where you can still hear the comma.</p>
+          <p>Alerts play from the comma’s speaker. With StarPort selected, turn on Comma alerts on car speakers to hear them over the music too. You can set their volume, lower the music during alerts, and play a test tone.</p>
         </details>
         <details class="gx-starport-wiki"><summary>Can I use it with Android Auto?</summary>
           <p>Yes. Under <strong>Send audio to</strong>, choose <strong>Car speakers via StarPort (Android Auto)</strong>, and music plays through the car as Android Auto audio alongside the StarPilot screen. It needs Android Auto to be connected, so if it isn’t, music has nowhere to play.</p>

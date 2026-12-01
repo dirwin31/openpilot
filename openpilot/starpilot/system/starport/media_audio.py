@@ -212,6 +212,44 @@ def pause_music() -> None:
   music_control('pause')
 
 
+class AlertPipeSource(PipeSource):
+  def __init__(self, path, routed):
+    super().__init__(path, routed)
+    self.mixer = None
+    self.prefs = None
+
+  def active(self, now):
+    refresh = now - self.checked >= 1.0
+    active = super().active(now)
+    if active and refresh:
+      from openpilot.starpilot.soloist import preferences
+      self.prefs = preferences.load()
+      if self.prefs.car_alerts and self.mixer is None:
+        from openpilot.starpilot.audio.starport_alerts import AlertMixer
+        try:
+          self.mixer = AlertMixer.open()
+        except (OSError, ValueError):
+          pass
+      elif not self.prefs.car_alerts:
+        self.close_mixer()
+    return active
+
+  def read(self, limit):
+    data = super().read(limit)
+    if self.mixer is not None:
+      return self.mixer.mix(data, self.prefs.alert_volume, self.prefs.duck_alerts)
+    return data
+
+  def close_mixer(self):
+    if self.mixer is not None:
+      self.mixer.sock.close()
+      self.mixer = None
+
+  def close(self):
+    self.close_mixer()
+    super().close()
+
+
 class MediaAudio:
   def __init__(self, session, channel: int, config_index: int, source, log: Callable[..., None],
                pause: Callable[[], None] = pause_music, clock: Callable[[], float] = time.monotonic,
@@ -248,7 +286,7 @@ class MediaAudio:
       return None
     if source is None:
       from openpilot.starpilot.soloist.backend import starport_pipe
-      source = PipeSource(starport_pipe(), routed)
+      source = AlertPipeSource(starport_pipe(), routed)
     channel, index, codec = found
     return cls(session, channel, index, source, log, codec=codec, **kwargs)
 

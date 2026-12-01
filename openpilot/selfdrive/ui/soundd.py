@@ -289,6 +289,8 @@ class Soundd:
 
     sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'aolAxisState', INTENT_SERVICE])
 
+    from openpilot.starpilot.audio.starport_alerts import AlertTap
+    alert_tap = AlertTap()
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)
 
@@ -299,6 +301,7 @@ class Soundd:
         if self.native_audio is not None:
           self.native_audio.sync_owner()
           self.native_audio.report_underflow_timing()
+        alert_tap.capture(self)
         self.log_pending_stream_status(stream)
         self.refresh_saved_volumes(time.monotonic())
         self.load_sounds()
@@ -312,6 +315,8 @@ class Soundd:
         self.get_audible_alert(sm)
 
         self.update_critical_sound(time.monotonic())
+        if self.current_sound_frame == 0:
+          alert_tap.cursor = 0
         if self.native_audio is not None:
           self.native_audio.publish()
 
