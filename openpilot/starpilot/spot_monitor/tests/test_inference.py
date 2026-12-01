@@ -238,3 +238,20 @@ def test_dsp_failure_retries_current_input_and_latches_to_cpu(tiny_model, failur
   assert infer() == pytest.approx(0.95)
   assert model.load() and infer() == pytest.approx(0.95)
   assert len(launches) == 1
+
+
+def test_dsp_confirmation_uses_same_blob_and_keeps_worker_available(tiny_model):
+  cpu = FakeNet()
+  dsp = FakeNet()
+  model = inference.VASMInference(tiny_model, cv2_module=FakeCV2(cpu), dsp_factory=lambda: dsp,
+                                  confirmation_range=(0.05, 0.99))
+  assert model.load()
+  annotation = decode_annotation(b'{"version":1,"width":32,"height":32,"poly_left":[[4,4],[20,4],[4,20]],"poly_right":[]}')
+  frame = np.full((48, 32), 128, np.uint8)
+  for score, expected, confirm in [(0.01, 0.01, False), (0.8, 0.95, True), (0.999, 0.999, False)]:
+    cpu.blob = None
+    dsp.output = np.array([[1.0 - score, score, 0.0]])
+    actual = model.infer_nv12(frame, width=32, height=32, annotation=annotation, side="left")
+    assert actual == pytest.approx(expected)
+    assert (cpu.blob is dsp.blob) == confirm
+    assert model.dsp is dsp and not model.dsp_error

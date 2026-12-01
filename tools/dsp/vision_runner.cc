@@ -2,6 +2,14 @@
 // inputs. stdout starts with one line of element counts (input, then outputs
 // in argument order), followed by the corresponding float32 output frames.
 #include <algorithm>
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <string>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -41,10 +49,45 @@ struct Buffer {
   }
 };
 
+struct Listener {
+  pid_t pid = -1;
+
+  void start() {
+    const pid_t parent = getpid();
+    pid = fork();
+    if (pid < 0) throw std::runtime_error("could not fork DSP listener");
+    if (pid == 0) {
+      if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(1);
+      close(STDIN_FILENO);
+      dup2(STDERR_FILENO, STDOUT_FILENO);
+      void *library = dlopen("libcdsp_default_listener.so", RTLD_NOW);
+      if (!library) _exit(1);
+      auto listen = reinterpret_cast<int (*)(int, char **)>(dlsym(library, "adsp_default_listener_start"));
+      if (listen) listen(0, nullptr);
+      _exit(1);
+    }
+    sleep(1);
+  }
+
+  ~Listener() {
+    if (pid > 0) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+  }
+};
+
 int main(int argc, char **argv) try {
   if (argc < 3) throw std::runtime_error("usage: vision_runner model.dlc output_tensor [output_tensor ...]");
   auto offroad = [] { return std::ifstream("/data/params/d/IsOffroad").get() == '1'; };
-  if (!offroad()) throw std::runtime_error("offroad replay only");
+  const bool shadow = argc == 4 && std::string(argv[1]) == "--vasm-shadow" && std::string(argv[3]) == "output0";
+  Listener listener;
+  if (shadow) {
+    listener.start();
+    --argc;
+    ++argv;
+  }
+  if (!shadow && !offroad()) throw std::runtime_error("offroad replay only");
   std::ios::sync_with_stdio(false);
   auto runtime = ds::Runtime_t::DSP;
   if (!zdl::SNPE::SNPEFactory::isRuntimeAvailable(runtime)) throw std::runtime_error("DSP unavailable");
@@ -66,7 +109,7 @@ int main(int argc, char **argv) try {
   for (const auto &r : result) std::cout << ' ' << r.data.size();
   std::cout << std::endl;
   while (std::cin.read(reinterpret_cast<char *>(input.data.data()), input.data.size() * sizeof(float))) {
-    if (!offroad()) throw std::runtime_error("device went onroad");
+    if (!shadow && !offroad()) throw std::runtime_error("device went onroad");
     if (!net->execute(inputs, outputs)) throw std::runtime_error(ds::getLastErrorString());
     for (const auto &r : result) {
       if (r.handle->getOutputSize() != r.data.size() * sizeof(float) ||

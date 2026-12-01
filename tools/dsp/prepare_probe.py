@@ -47,8 +47,10 @@ def main() -> None:
   shutil.copyfile(args.rpc, args.directory / "libcdsprpc.so")
   shutil.copyfile(args.rpc.with_name("libcdsp_default_listener.so"), args.directory / "libcdsp_default_listener.so")
   for name in ("run_probe.sh", "with_listener.sh", "probe.cc", "vision_runner.cc", "replay_net.py", "replay_vasm.py",
-               "record_vasm_reference.py", "vasm_calibration.py", "replay_signs.py", "check_vasm_fallback.py"):
-    shutil.copy2(Path("tools/dsp") / name, args.directory / name)
+               "record_vasm_reference.py", "vasm_calibration.py", "replay_signs.py", "check_vasm_fallback.py", "replay_vasm_hybrid.py"):
+    source = Path("openpilot/starpilot/vision_dsp.py") if name == "replay_net.py" else Path("tools/dsp") / name
+    shutil.copy2(source, args.directory / name)
+  shutil.copyfile("starpilot/assets/vision_models/v_asm_axis.dlc", args.directory / "v_asm_axis.dlc")
   for path in git("ls-tree", "-r", "--name-only", SNPE_REV, f"{SNPE}/include").decode().splitlines():
     target = args.directory / path
     target.parent.mkdir(parents=True, exist_ok=True)

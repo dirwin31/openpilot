@@ -70,7 +70,7 @@ The joint nine-head outputs and STOP-only two-head outputs decoded to finite arr
 Build the persistent worker in the device staging directory.
 
 ```sh
-clang++ -O2 -std=c++14 -Ithird_party/snpe/include vision_runner.cc -L. -lSNPE -o vision_runner
+clang++ -O2 -std=c++14 -Ithird_party/snpe/include vision_runner.cc -L. -lSNPE -ldl -o vision_runner
 export PYTHONPATH=/data/openpilot
 /usr/local/venv/bin/python record_vasm_reference.py reference /path/to/segment/dcamera.hevc
 ./with_listener.sh /usr/local/venv/bin/python replay_vasm.py ./vision_runner MODEL.dlc EXPECTED_SHA256 reference/reference.json results.json
@@ -119,3 +119,21 @@ On AGNOS the worker exit and the one-second inference timeout both triggered sam
 Run `python tools/dsp/equalize_vasm_stem.py PREPARED.onnx calibration/input_list.txt STEM.onnx` in the ONNX preparation environment. The script groups channels in each of the first two convolutions using every seventh calibration crop, compensates the downstream convolution weights, and checks floating-point outputs before saving. Convert the result and quantize it on the full calibration list with `--axis_quant --bias_bitwidth 32`.
 
 On the same 336-frame trace, the rebuilt stem model reduced the 95th percentile absolute car-score error from 0.510 to 0.294. It reproduced the earlier 88 warning-state disagreements, with a median round-trip time of 46.7 ms versus 28.1 ms for the baseline. Applying similar grouping to the final convolution as well gave 92 disagreements.
+
+### V-ASM driving shadow and conditional CPU confirmation
+
+The driving process supports an opt-in asynchronous V-ASM shadow. Set `STARPILOT_VASM_DSP_SHADOW_DIR` in the driving process environment to an absolute directory containing the worker, SNPE and FastRPC libraries, and the tested `v_asm_axis.dlc` (SHA-256 `65e96af30bd6564da3b9d313310ffc908d195e63610d22b7311b955104d73fb3`). The staging helper copies this converted V-ASM model from the repository. Use the Python code and worker from the same branch. In the staged AGNOS directory build the worker with:
+
+```sh
+clang++ -O2 -std=c++14 -Ithird_party/snpe/include vision_runner.cc -L. -lSNPE -ldl -o vision_runner
+```
+
+The process starts the worker on its first eligible V-ASM crop. The shadow worker owns a separate FastRPC listener process. Each completed comparison logs a `vasm.dsp_shadow` event with the frame ID, source timestamp, side, both scores, DSP latency and whether the hybrid policy would request CPU confirmation. If the worker is busy, the driving process skips that shadow sample. OpenCV supplies every driving warning during shadow operation. A worker failure disables the comparison for the rest of that process. Verify warning transitions against emitted observations, modeld timing and thermal behavior on shadow drives before enabling an authoritative hybrid path.
+
+The offroad hybrid benchmark runs the DSP on every crop and requests OpenCV confirmation for DSP car scores in [0.05, 0.99]. The thresholds were selected on the original three segments, avoiding 115 of 336 OpenCV forwards with zero displayed-state disagreements. On two additional segments held out from that selection, it avoided 137 of 184 forwards with zero disagreements (84 samples with an active warning). The always-DSP baseline had two disagreements there. OpenCV consumed 63.98 CPU seconds. Conditional inference used 16.77 host CPU seconds and 0.61 worker CPU seconds. These process measurements cover network inference on prepared crops, exclude image preparation and the separate listener, and do not measure total driving CPU load.
+
+```sh
+PYTHONPATH=/data/openpilot ./with_listener.sh /usr/local/venv/bin/python replay_vasm_hybrid.py ./vision_runner v_asm_axis.dlc EXPECTED_SHA256 reference/reference.json hybrid-results.json
+```
+
+The nine-frame diagnostic sign replay used 5.25 CPU seconds with OpenCV and 1.04 CPU seconds with the DSP host and workers combined. Its DSP output still missed one of seven CPU STOP detections. This comparison includes the reader's CPU decoding and verification logic; it excludes camera capture and decoding.

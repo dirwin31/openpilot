@@ -351,7 +351,7 @@ class VASMRuntime:
       previous_side_ns = self.last_side_mono_ns[side]
       dt = (source_mono_ns - previous_side_ns) / 1e9 if previous_side_ns else interval_ns / 1e9
       score = self.model.infer_nv12(image, width=image.shape[1], height=image.shape[0] * 2 // 3,
-                                    annotation=self.saved.preferences.annotation, side=side)
+                                    annotation=self.saved.preferences.annotation, side=side, frame_id=frame_id, source_mono_ns=source_mono_ns)
       if score is None:
         self._diagnostic(self.mono_clock(), "stale", "inference", detail=self.model.last_error, side=side)
         self.model = None
@@ -418,9 +418,15 @@ def main() -> None:
   model_path = Path(path) if path and Path(path).is_absolute() else None
   messages = messaging.SubMaster(["deviceState", "carState"])
   pm = messaging.PubMaster(["spotMonitorState"])
+  shadow = None
+  shadow_dir = os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR")
+  if shadow_dir and Path(shadow_dir).is_absolute():
+    from openpilot.starpilot.spot_monitor.dsp_shadow import VASMShadow
+    shadow = VASMShadow(Path(shadow_dir))
   runtime = VASMRuntime(Params(), messages,
                         lambda: cabin_client_factory(VisionIpcClient, VisionStreamType),
-                        lambda observation: publish_observation(pm, observation), model_path=model_path)
+                        lambda observation: publish_observation(pm, observation), model_path=model_path,
+                        model_factory=lambda path: VASMInference(path, shadow=shadow))
   try:
     while not stop.is_set():
       started = time.monotonic()
@@ -428,6 +434,8 @@ def main() -> None:
       stop.wait(max(0.0, TICK_SECONDS - (time.monotonic() - started)))
   finally:
     runtime.close()
+    if shadow is not None:
+      shadow.close()
     for number, handler in previous.items():
       signal.signal(number, handler)
 

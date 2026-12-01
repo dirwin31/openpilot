@@ -3,9 +3,10 @@
 import argparse
 import hashlib
 import json
+import resource
 from contextlib import ExitStack
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, process_time
 
 import cv2
 
@@ -31,6 +32,7 @@ def main():
   decoder = root / models["decoder"]["file"]
   if hashlib.sha256(decoder.read_bytes()).hexdigest() != models["decoder"]["digest"]:
     raise ValueError("Unexpected detector decoder digest")
+  children_before = resource.getrusage(resource.RUSAGE_CHILDREN)
   with ExitStack() as stack:
     def worker(key, decoder_net=None):
       model = models[key]
@@ -53,11 +55,18 @@ def main():
       row = {"frame": str(path)}
       for backend, core in (("cpu", cpu), ("dsp", dsp)):
         start = perf_counter()
+        host_start = process_time()
         observation = core.observe(frame, now=1 + index * args.interval)
+        host_cpu = process_time() - host_start
         elapsed = perf_counter() - start
         row[backend] = dict(observation=observation, stop_boxes=[s.bbox for s in core.stop_detections],
-                            verifier=core._stop_face_filter.last_rows, elapsed_ms=1000 * elapsed)
+                            verifier=core._stop_face_filter.last_rows, elapsed_ms=1000 * elapsed, host_cpu_ms=1000 * host_cpu)
       rows.append(row)
+  children_after = resource.getrusage(resource.RUSAGE_CHILDREN)
+  worker_ms = 1000 * (children_after.ru_utime + children_after.ru_stime - children_before.ru_utime - children_before.ru_stime)
+  host_ms = sum(r["dsp"]["host_cpu_ms"] for r in rows)
+  baseline_ms = sum(r["cpu"]["host_cpu_ms"] for r in rows)
+  print(f"{len(rows)} frames, OpenCV CPU {baseline_ms:.1f} ms, DSP host CPU {host_ms:.1f} ms, DSP worker CPU {worker_ms:.1f} ms")
   with args.output.open("x") as stream:
     json.dump(rows, stream, default=float)
 

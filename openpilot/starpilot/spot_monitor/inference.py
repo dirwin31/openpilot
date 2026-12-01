@@ -66,8 +66,16 @@ def _score(net, blob):
   return class_one_confidence(scores)
 
 
+def needs_cpu_confirmation(score: float, confirmation_range: tuple[float, float] | None) -> bool:
+  return confirmation_range is not None and confirmation_range[0] <= score <= confirmation_range[1]
+
+
 class VASMInference:
-  def __init__(self, model_path: Path, *, cv2_module=None, dsp_factory=None):
+  def __init__(self, model_path: Path, *, cv2_module=None, dsp_factory=None, confirmation_range: tuple[float, float] | None = None, shadow=None):
+    if confirmation_range is not None and not 0 <= confirmation_range[0] < confirmation_range[1] <= 1:
+      raise ValueError("Invalid V-ASM CPU confirmation range")
+    self.shadow = shadow
+    self.confirmation_range = confirmation_range
     self.dsp_factory = dsp_factory
     self.dsp = None
     self.dsp_error = ""
@@ -122,7 +130,8 @@ class VASMInference:
       self.last_error = f"V-ASM model unavailable: {error}"
       return False
 
-  def infer_nv12(self, frame: np.ndarray, *, width: int, height: int, annotation: Annotation, side: str) -> float | None:
+  def infer_nv12(self, frame: np.ndarray, *, width: int, height: int, annotation: Annotation, side: str,
+                 frame_id: int | None = None, source_mono_ns: int | None = None) -> float | None:
     if self.net is None:
       return None
     try:
@@ -132,10 +141,15 @@ class VASMInference:
       blob = prepare_nv12(frame, width=width, height=height, annotation=annotation, side=side, cv2_module=self.cv2)
       if self.dsp is not None:
         try:
-          return _score(self.dsp, blob)
+          dsp_score = _score(self.dsp, blob)
+          if not needs_cpu_confirmation(dsp_score, self.confirmation_range):
+            return dsp_score
         except Exception as error:
           self._disable_dsp(error)
-      return _score(self.net, blob)
+      score = _score(self.net, blob)
+      if self.shadow is not None:
+        self.shadow.submit(blob, side, score, frame_id, source_mono_ns)
+      return score
     except Exception as error:  # OpenCV raises its own extension exception type.
       self._close_dsp()
       self.net = None
