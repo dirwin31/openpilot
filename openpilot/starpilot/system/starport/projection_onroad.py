@@ -616,7 +616,8 @@ class ProjectionOnroad:
       self._draw_toast(toast)
 
   def _draw_toast(self, toast):
-    self._toast_painter.draw(self.native.rl, self.fonts, self.native.font_role, toast, self.width, self.height)
+    position = (self.customization or {}).get("widgets", {}).get("phone_notification")
+    self._toast_painter.draw(self.native.rl, self.fonts, self.native.font_role, toast, self.width, self.height, position)
 
   def handle_touches(self, events):
     placed = self.exit.document_placement(self.customization)
