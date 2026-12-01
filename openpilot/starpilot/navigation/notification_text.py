@@ -163,6 +163,8 @@ class NotificationNavigation:
       self.sequence += 1
       fields = {'session': self.session, 'sequence': self.sequence, 'active': not ended, 'source': source,
                 **({'instruction': ''} if ended else {**parsed, 'untilPassed': 'distanceMeters' not in parsed})}
+      if 'ancsLink' in payload:
+        fields['ancsLink'] = payload['ancsLink']
       observed = now - int(payload['ageMs'] * 1e6)
       try:
         accepted = self.publisher.publish({**fields, 'ageMs': payload['ageMs']})['accepted']

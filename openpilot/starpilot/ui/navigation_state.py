@@ -23,6 +23,7 @@ class NavigationDisplay:
   distance_known: bool = True
   totals_known: bool = True
   cue: str = ''
+  waiting: bool = False
 
 
 def iphone_distance(message, v_ego: float | None, now_ns: int) -> float:
@@ -46,11 +47,15 @@ def navigation_display(message, *, now_ns: int, drive_id: int, v_ego: float | No
       limit = STEP_NS if is_iphone_navigation(message) else OBSERVATION_NS
       if not 0 < message.observationMonoTime <= now_ns <= message.observationMonoTime + limit:
         return None
-    if (not message.enabled or message.status not in ('guiding', 'arrived') or
+    waiting = is_iphone_navigation(message) and getattr(message, 'phoneCardState', '') == 'waiting'
+    if (not message.enabled or (message.status not in ('guiding', 'arrived') and not (waiting and message.status == 'waitingForPhone')) or
         message.startedMonoTime != drive_id or not message.sessionId or
         not drive_id <= message.frameMonoTime <= now_ns <= message.frameMonoTime + 3_000_000_000 or
         (not phone and not drive_id <= message.locationMonoTime <= now_ns <= message.locationMonoTime + 3_000_000_000)):
       return None
+    if waiting:
+      return NavigationDisplay((message.sessionId, drive_id), 'Waiting for next direction', '', '', 0., 0., 0.,
+                               distance_known=False, totals_known=False, waiting=True)
     instruction = message.instruction
     distances = (iphone_distance(message, v_ego, now_ns) if is_iphone_navigation(message) else instruction.distanceMeters,
                  instruction.remainingDistanceMeters, instruction.remainingDurationSeconds)

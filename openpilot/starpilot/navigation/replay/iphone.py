@@ -126,7 +126,7 @@ def replay(files, samples, mode):
                                    fix=(fix[0], None, speed, bearing(fix[1])) if fix else None)
       logged = (nav.source == 'phone:' + IPHONE_SOURCE and active['original'] is not None and
                 nav.instruction.text == active['original']['instruction'])
-      for prefix, visible in [('logged', logged), ('sim', selected['status'] == 'guiding' and not selected.get('phoneCardState'))]:
+      for prefix, visible in [('logged', logged and not nav.phoneCardState), ('sim', selected['status'] == 'guiding' and not selected.get('phoneCardState'))]:
         if visible:
           active.setdefault(prefix + '_on', now)
           active.pop(prefix + '_off', None)

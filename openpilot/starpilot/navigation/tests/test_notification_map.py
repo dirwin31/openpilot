@@ -760,3 +760,24 @@ def test_street_display_requires_travel_onto_target_in_the_expected_direction():
       (6, 'Oak Hill Blvd', 285, 6, False), (7, 'Oak Hill Blvd', 285, 6, True)):
     live(local_map, second, [branch()], roadName=road, highwayClass='residential')
     assert local_map.street_card_complete(step, (NOW + second * 10**9, None, speed, heading)) is expected
+
+
+def test_waiting_indicator_needs_the_same_live_subscription(tmp_path, monkeypatch):
+  from openpilot.starpilot.navigation import phone as owner
+  from openpilot.starpilot.navigation.notification import Resolution
+  token = 'b' * 32
+  lease = tmp_path / 'ancs.json'
+  read_link = owner.iphone_link_alive
+  monkeypatch.setattr(owner, 'iphone_link_alive', lambda phone, now: read_link(phone, now, lease))
+  previous = {'status': 'noDestination'}
+  step = iphone_step(source='iphoneGoogleMaps', ancsLink=token)
+  evidence = SimpleNamespace(resolve=lambda *_a, **_kw: Resolution('mapUnverifiable', reason='stepPassed'))
+  def select():
+    return select_navigation(previous, step, now_ns=NOW, drive_id=1, local_map=evidence)
+  for tokens, stamp in [([], NOW), ([token], NOW - 7 * 10**9), (['a' * 32], NOW)]:
+    lease.write_text(json.dumps({'stamp': stamp, 'links': tokens}))
+    assert select() == previous
+  lease.write_text(json.dumps({'stamp': NOW, 'links': [token]}))
+  assert select()['phoneCardState'] == 'waiting' and not select()['controlValid']
+  step['active'] = False
+  assert select() == previous
