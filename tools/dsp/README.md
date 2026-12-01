@@ -140,6 +140,8 @@ The nine-frame diagnostic sign replay used 5.25 CPU seconds with OpenCV and 1.04
 
 ### Driving configuration on this branch
 
+The ARM64 `vision_runner` in `starpilot/assets/vision_models` is built from `vision_runner.cc` with `python3 tools/dsp/build_runner.py` (run from the repository root with Docker and the SNPE headers from the pinned historical revision). The binary built on 2026-11-30 (SHA-256 `8d60ee27d59dc0f7a060f8247e1360749602dd6cfb9b06ffda8bfc0084b80d49`) ran the joint sign, STOP-only and V-ASM hybrid paths on a parked AGNOS 20.6.1 device against the bundled libraries, with the manager's `vision_runner --listener` command. Killing a worker fell back to OpenCV on the same frame. The manager only starts the listener when the staged directory contains `vision_runner`.
+
 Both driving producers default to OpenCV. For a staged SDM845 experiment, set an absolute `STARPILOT_DRIVING_DSP_DIR` and explicitly enable each feature with `STARPILOT_SIGNS_DSP=1` or `STARPILOT_VASM_DSP=1` in the manager environment. These are process-start settings. The existing V-ASM and sign feature settings still control whether their producers perform inference. Configuring both authoritative V-ASM and a shadow directory logs a conflict and leaves V-ASM on CPU.
 
 The sign experiment has lower observed STOP recall and has no CPU confirmation of successful DSP outputs. Numeric readings and localization still need independent qualification. V-ASM uses its hybrid confirmation policy. The three tuning segments and two additional segments only establish warning agreement on those recordings. Neither experiment has been road-qualified.

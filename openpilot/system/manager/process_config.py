@@ -164,7 +164,7 @@ if os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR"):
   vasm_stage = shadow_path if vasm_stage is None and shadow_path.is_absolute() else None
 listener_stage = sign_stage or vasm_stage
 vision_listeners = []
-if listener_stage is not None:
+if listener_stage is not None and (listener_stage / "vision_runner").is_file():
   vision_listeners.append(NativeProcess(
     "vision_dsp_listener", str(listener_stage),
     ["/usr/bin/env", f"LD_LIBRARY_PATH={listener_stage}:{os.getenv('LD_LIBRARY_PATH', '')}",
