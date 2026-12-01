@@ -46,8 +46,9 @@ def main() -> None:
   args.directory.mkdir()
   shutil.copyfile(args.rpc, args.directory / "libcdsprpc.so")
   shutil.copyfile(args.rpc.with_name("libcdsp_default_listener.so"), args.directory / "libcdsp_default_listener.so")
-  shutil.copy2("tools/dsp/run_probe.sh", args.directory / "run_probe.sh")
-  shutil.copyfile("tools/dsp/probe.cc", args.directory / "probe.cc")
+  for name in ("run_probe.sh", "with_listener.sh", "probe.cc", "vision_runner.cc", "replay_net.py", "replay_vasm.py",
+               "record_vasm_reference.py", "vasm_calibration.py", "replay_signs.py"):
+    shutil.copy2(Path("tools/dsp") / name, args.directory / name)
   for path in git("ls-tree", "-r", "--name-only", SNPE_REV, f"{SNPE}/include").decode().splitlines():
     target = args.directory / path
     target.parent.mkdir(parents=True, exist_ok=True)

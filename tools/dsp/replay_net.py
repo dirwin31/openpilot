@@ -1,0 +1,93 @@
+"""OpenCV-style setInput/forward adapter for an offroad SNPE replay worker."""
+
+import hashlib
+import math
+import socket
+import subprocess
+from pathlib import Path
+
+import numpy as np
+
+
+class ReplayNet:
+  def __init__(self, runner: Path, model: Path, digest: str, image_shape: tuple, outputs: dict, *, decoder=None):
+    with model.open("rb") as stream:
+      if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+        raise ValueError(f"Unexpected DLC digest for {model.name}")
+    self.image_shape = tuple(image_shape)
+    self.outputs = outputs
+    self.decoder = decoder
+    self.input = None
+    self.socket, child = socket.socketpair()
+    self.process = None
+    try:
+      self.process = subprocess.Popen([runner, model, *outputs], stdin=child, stdout=child)
+      child.close()
+      self.socket.settimeout(10)
+      header = bytearray()
+      while len(header) < 512:
+        byte = self.socket.recv(1)
+        if not byte:
+          raise EOFError("DSP worker stopped during startup")
+        if byte == b"\n":
+          break
+        header.extend(byte)
+      else:
+        raise ValueError("Invalid DSP worker header")
+      sizes = [math.prod(self.image_shape), *(math.prod(shape) for shape in outputs.values())]
+      if list(map(int, header.split())) != sizes:
+        raise ValueError("DSP worker tensor sizes differ from the prepared ONNX graph")
+      self.socket.settimeout(1)
+    except BaseException:
+      self.close()
+      raise
+    finally:
+      child.close()
+
+  def close(self):
+    self.socket.close()
+    if self.process is not None:
+      try:
+        self.process.wait(timeout=0.25)
+      except subprocess.TimeoutExpired:
+        self.process.kill()
+        self.process.wait()
+
+  def setInput(self, image):
+    if image.shape != self.image_shape or image.dtype != np.float32 or not np.isfinite(image).all():
+      raise ValueError("Invalid replay image")
+    self.input = image
+
+  def forward(self, requested=None):
+    if self.input is None:
+      raise ValueError("Missing replay input")
+    image, self.input = self.input, None
+    try:
+      self.socket.sendall(np.ascontiguousarray(image.transpose(0, 2, 3, 1)))
+      result = {}
+      for name, shape in self.outputs.items():
+        data = np.empty(math.prod(shape), dtype=np.float32)
+        remaining = memoryview(data).cast("B")
+        while remaining:
+          received = self.socket.recv_into(remaining)
+          if not received:
+            raise EOFError("DSP worker stopped during inference")
+          remaining = remaining[received:]
+        if len(shape) == 4:
+          batch, channels, height, width = shape
+          data = data.reshape(batch, height, width, channels).transpose(0, 3, 1, 2)
+        else:
+          data = data.reshape(shape)
+        result[name] = data
+      if self.decoder is not None:
+        for name, tensor in result.items():
+          self.decoder.setInput(tensor, name)
+        self.decoder.setInput(image, "images")
+        return self.decoder.forward(requested)
+      if requested is None:
+        return result["output0"]
+      return [result["/model.10/linear/Gemm_output_0" if name == "onnx_node!/model.10/linear/Gemm" else name]
+              for name in requested]
+    except Exception:
+      self.close()
+      raise

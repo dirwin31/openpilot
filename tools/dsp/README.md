@@ -64,3 +64,36 @@ Single-input accelerator smoke tests on AGNOS 20.6.1 produced the following SNPE
 | Sign identity verifier | 6.5 ms |
 
 The joint nine-head outputs and STOP-only two-head outputs decoded to finite arrays with the production shapes. These are experimental conversions. On the **320 calibration crops**, the initial V-ASM DLC disagreed with the original ONNX car-score thresholds on 6 crops at 0.79 and 7 crops at 0.94. Per-axis weight quantization with 32-bit biases reduced the 95th percentile absolute error from 0.203 to 0.147, with 7 and 6 disagreements respectively. Enhanced quantization increased error. These samples do not establish warning transitions on held-out drives or sign parity.
+
+## Offroad decision replay
+
+Build the persistent worker in the device staging directory.
+
+```sh
+clang++ -O2 -std=c++14 -Ithird_party/snpe/include vision_runner.cc -L. -lSNPE -o vision_runner
+export PYTHONPATH=/data/openpilot
+/usr/local/venv/bin/python record_vasm_reference.py reference /path/to/segment/dcamera.hevc
+./with_listener.sh /usr/local/venv/bin/python replay_vasm.py ./vision_runner MODEL.dlc EXPECTED_SHA256 reference/reference.json results.json
+```
+
+The recorder uses the configured vehicle polygons and writes the original OpenCV scores, timestamps, warning states and input tensors. The comparison replays those timestamps to isolate model differences. It does not measure changes in follow-up scheduling caused by DSP predictions.
+
+For sign replay, put the joint detector DLC, numeric classifier DLC, identity DLC and split decoder ONNX together in STAGE. On the conversion host, generate a manifest from the prepared graphs and copy it with the models to the device staging directory.
+
+```sh
+python tools/dsp/sign_manifest.py STAGE PREPARED_ONNX_DIR DETECTOR.dlc CLASSIFIER.dlc IDENTITY.dlc
+```
+
+On the device, use chronologically ordered saved road images from one segment. Specify the time between consecutive samples in seconds. Add `--cpu-identity` to run the original identity verifier while testing the DSP detector and numeric classifier.
+
+```sh
+PYTHONPATH=/data/openpilot ./with_listener.sh /usr/local/venv/bin/python replay_signs.py sign-manifest.json signs.json --interval 0.5 frames/*.png
+```
+
+### Observations on held-out recordings
+
+On three cabin segments excluded from calibration, the per-axis V-ASM DLC with 32-bit biases disagreed with OpenCV on the displayed warning state for 124 of 336 sampled frames. Median DSP round-trip time was approximately 28 ms. An experimental channel grouping of the first two convolution stages reduced disagreements to 88. Extending grouping to 18 stages produced 120 disagreements. These are development measurements on the same three segments.
+
+On a 60-frame road replay without sign observations, the complete sign pipeline took a median 58 ms on DSP and 392 ms on OpenCV. On recorded STOP examples, the initial calibration capped the detector and verifier logits at zero. To reproduce the range experiment, pass the matching file from `encodings/` to the converter with `--quantization_overrides FILE`, then quantize with `--override_params --axis_quant --bias_bitwidth 32`. The detector can then propose STOP signs above the production confidence threshold.
+
+On nine selected diagnostic frames, OpenCV reported seven STOP positives. With the revised encodings and the CPU identity verifier, the DSP pipeline reproduced six positives and both negatives. With the DSP identity verifier it missed all seven positives, including after additional calibration on a separate route. This sample does not establish speed-value parity, STOP recall on independent routes, or suitability for live alerts.

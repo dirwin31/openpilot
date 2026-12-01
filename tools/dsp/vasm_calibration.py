@@ -10,6 +10,13 @@ from openpilot.starpilot.spot_monitor.inference import prepare_nv12
 from openpilot.starpilot.spot_monitor.preferences import decode
 
 
+def bgr_to_nv12(bgr: np.ndarray) -> np.ndarray:
+  height, width = bgr.shape[:2]
+  i420 = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420).reshape(-1)
+  luma = width * height
+  return np.concatenate((i420[:luma], i420[luma:].reshape(2, -1).T.ravel())).reshape(-1, width)
+
+
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("recordings", type=Path)
@@ -38,10 +45,8 @@ def main() -> None:
       cap.release()
     if not ok:
       continue
+    nv12 = bgr_to_nv12(bgr)
     height, width = bgr.shape[:2]
-    i420 = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420).reshape(-1)
-    luma = width * height
-    nv12 = np.concatenate((i420[:luma], i420[luma:].reshape(2, -1).T.ravel())).reshape(-1, width)
     for side in prefs.annotation.configured_sides:
       blob = prepare_nv12(nv12, width=width, height=height, annotation=prefs.annotation, side=side, cv2_module=cv2)
       name = f"{video.parent.name}-{side}.raw"
