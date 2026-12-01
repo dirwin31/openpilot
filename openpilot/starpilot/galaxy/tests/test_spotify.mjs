@@ -186,8 +186,11 @@ assert.equal(SpotifyPage.computed.duckAlertsDesc.call({ duckLevelValue: 60 }), "
   assert.equal(page.alertVolumeDraft, null)
   assert.equal(page.duckLevelDraft, null)
 }
-assert.match(SpotifyPage.template, /aria-label="Car speaker alerts"[\s\S]*?<GalaxySettingRow class="gx-row--borderless"/)
-assert.match(SpotifyPage.template, /aria-label="Car speaker alerts"[\s\S]*?switchRow\('Mute comma speaker', setup\.preferences\.muteCommaAlerts[\s\S]*?muteCommaAlerts/)
+assert.match(SpotifyPage.template, /aria-labelledby="gx-music-source-title"[\s\S]*?<div class="gx-section__header"><i class="bi bi-broadcast" aria-hidden="true"><\/i><span id="gx-music-source-title" class="gx-section__title">Music Source<\/span><\/div>/)
+assert.match(SpotifyPage.template, /aria-labelledby="gx-car-alerts-title"[\s\S]*?<div class="gx-section__header"><i class="bi bi-volume-up" aria-hidden="true"><\/i><span id="gx-car-alerts-title" class="gx-section__title">Car Speaker Alerts<\/span><\/div>/)
+assert.match(SpotifyPage.template, /aria-labelledby="gx-spotify-now-title"[\s\S]*?<div class="gx-section__header"><i class="bi bi-spotify" aria-hidden="true"><\/i><span id="gx-spotify-now-title" class="gx-section__title">Spotify<\/span>/)
+assert.match(SpotifyPage.template, /aria-labelledby="gx-spotify-manage-title"[\s\S]*?<div class="gx-section__header"><i class="bi bi-hdd-stack" aria-hidden="true"><\/i><span id="gx-spotify-manage-title" class="gx-section__title">Storage &amp; Account<\/span><\/div>/)
+assert.match(SpotifyPage.template, /aria-labelledby="gx-car-alerts-title"[\s\S]*?switchRow\('Mute comma speaker', setup\.preferences\.muteCommaAlerts[\s\S]*?muteCommaAlerts/)
 assert.match(SpotifyPage.template, /<div class="gx-row gx-row--stack">[\s\S]*?aria-label="Car alert volume"/)
 assert.match(SpotifyPage.template, /<div v-if="setup\.preferences\.duckAlerts" class="gx-row gx-row--stack">[\s\S]*?aria-label="Music level during alerts"/)
 assert.match(SpotifyPage.template, /class="gx-btn gx-btn--tonal"[\s\S]*?Play test alert/)

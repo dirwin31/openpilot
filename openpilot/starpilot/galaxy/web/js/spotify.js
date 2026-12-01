@@ -470,9 +470,10 @@ export const SpotifyPage = {
       </GxNotice>
 
       <section v-if="setup" class="gx-card gx-settings__section" aria-labelledby="gx-music-source-title">
-        <div class="gx-row gx-row--borderless">
+        <div class="gx-section__header"><i class="bi bi-broadcast" aria-hidden="true"></i><span id="gx-music-source-title" class="gx-section__title">Music Source</span></div>
+        <div class="gx-row">
           <div class="gx-row__info">
-            <span id="gx-music-source-title" class="gx-row__label"><i class="bi bi-broadcast" aria-hidden="true"></i> Music Source</span>
+            <span class="gx-row__label">Play music from</span>
             <span class="gx-row__desc">{{ phoneSource ? 'Your phone sends music to the comma over Bluetooth. No Spotify install or API key is needed.' : 'Spotify streams on the comma. Your phone controls playback in Spotify.' }}</span>
           </div>
           <select class="gx-field" aria-label="Play music from" :value="setup.preferences.source || 'spotify'" :disabled="busy" @change="chooseSource">
@@ -524,8 +525,9 @@ export const SpotifyPage = {
         </template>
       </section>
 
-      <section v-if="setup?.preferences.output === 'starport'" class="gx-card gx-settings__section" aria-label="Car speaker alerts">
-        <GalaxySettingRow class="gx-row--borderless"
+      <section v-if="setup?.preferences.output === 'starport'" class="gx-card gx-settings__section" aria-labelledby="gx-car-alerts-title">
+        <div class="gx-section__header"><i class="bi bi-volume-up" aria-hidden="true"></i><span id="gx-car-alerts-title" class="gx-section__title">Car Speaker Alerts</span></div>
+        <GalaxySettingRow
           :row="switchRow('Comma alerts on car speakers', setup.preferences.carAlerts, 'Also play driving alerts through the connected StarPort music output.')"
           :index="0" :busy="busy" :save-value="(index, value) => feed.post('./api/spotify/preferences', { carAlerts: value === 'On' })" />
         <template v-if="setup.preferences.carAlerts">
@@ -562,11 +564,11 @@ export const SpotifyPage = {
       </section>
 
       <section v-if="setup && setupDone && !phoneSource" class="gx-card gx-settings__section" aria-labelledby="gx-spotify-now-title">
-        <div class="gx-row gx-row--borderless">
+        <div class="gx-section__header"><i class="bi bi-spotify" aria-hidden="true"></i><span id="gx-spotify-now-title" class="gx-section__title">Spotify</span>
+          <span role="status" class="gx-starport-pill" :class="{ 'gx-starport-pill--ready': playing }">{{ statusText }}</span></div>
+        <div class="gx-row">
           <div class="gx-row__info">
-            <span class="gx-row__label"><i class="bi bi-spotify" aria-hidden="true"></i>
-              <span id="gx-spotify-now-title" class="gx-truncate" translate="no">{{ track?.title || setup.preferences.deviceName }}</span>
-              <span role="status" class="gx-starport-pill" :class="{ 'gx-starport-pill--ready': playing }">{{ statusText }}</span></span>
+            <span class="gx-row__label"><span class="gx-truncate" translate="no">{{ track?.title || setup.preferences.deviceName }}</span></span>
             <span v-if="track" class="gx-row__desc gx-truncate"><span translate="no">{{ track.artists }}</span><template v-if="track.album"> · <span translate="no">{{ track.album }}</span></template></span>
             <span v-if="setup.enabled" class="gx-row__desc">Output: {{ outputName }}</span>
             <span v-if="setup.enabled && player?.loggedIn && player.volume !== null" class="gx-row__desc">Volume {{ player.volume }}% - change in Spotify app if needed, otherwise use car volume</span>
@@ -697,16 +699,23 @@ export const SpotifyPage = {
         </li>
       </ol>
 
-      <section v-if="setup && !phoneSource && (setupDone ? showSetup : setup.release.installed)" class="gx-card gx-step" aria-labelledby="gx-spotify-manage-title">
-        <h3 id="gx-spotify-manage-title">Storage & Account</h3>
-        <label class="gx-stack"><span>Music cache</span>
-          <select class="gx-field" :value="setup.preferences.cacheMb" :disabled="busy" @change="saveCache">
+      <section v-if="setup && !phoneSource && (setupDone ? showSetup : setup.release.installed)" class="gx-card gx-settings__section" aria-labelledby="gx-spotify-manage-title">
+        <div class="gx-section__header"><i class="bi bi-hdd-stack" aria-hidden="true"></i><span id="gx-spotify-manage-title" class="gx-section__title">Storage &amp; Account</span></div>
+        <div class="gx-row">
+          <div class="gx-row__info">
+            <span class="gx-row__label">Music cache</span>
+            <span class="gx-row__desc">Storage reserved on this comma for recently played tracks.</span>
+          </div>
+          <select class="gx-field" aria-label="Music cache" :value="setup.preferences.cacheMb" :disabled="busy" @change="saveCache">
             <option v-for="size in setup.cacheChoices" :key="size" :value="size">{{ size >= 1024 ? (size / 1024) + ' GB' : size + ' MB' }}</option>
-          </select></label>
-        <div class="gx-actions">
-          <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy || !setup.parked" @click="clearCache">Clear Cache</button>
-          <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy || !setup.parked" @click="resetOpen = true">Use a Different Spotify Account</button>
-          <button type="button" class="gx-btn gx-btn--danger" :disabled="busy || setup.import?.state === 'running'" @click="removeOpen = true">Remove Spotify</button>
+          </select>
+        </div>
+        <div class="gx-row">
+          <div class="gx-actions">
+            <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy || !setup.parked" @click="clearCache">Clear Cache</button>
+            <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy || !setup.parked" @click="resetOpen = true">Use a Different Spotify Account</button>
+            <button type="button" class="gx-btn gx-btn--danger" :disabled="busy || setup.import?.state === 'running'" @click="removeOpen = true">Remove Spotify</button>
+          </div>
         </div>
       </section>
 
