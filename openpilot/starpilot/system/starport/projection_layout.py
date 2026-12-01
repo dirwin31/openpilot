@@ -6,7 +6,7 @@ from pathlib import Path
 
 from openpilot.starpilot.system.starport.identity import DATA_DIR
 from openpilot.starpilot.system.starport.display_profile import screen_geometry
-from openpilot.starpilot.ui.onroad_customization import (CEM_GAUGE_WIDGET, CLOCK_WIDGET, JETLINK_WIDGET, MODE_WIDGET, SIGNAL_OPACITY, SIGNAL_WIDGET,
+from openpilot.starpilot.ui.onroad_customization import (CEM_GAUGE_WIDGET, CLOCK_WIDGET, NOTIFICATION_WIDGET, JETLINK_WIDGET, MODE_WIDGET, SIGNAL_OPACITY, SIGNAL_WIDGET,
                                                          SIGNAL_SCALE_RANGE, SIGNAL_SIZES, UNIDEN_WIDGET, UNIDEN_DISPLAY_FIELDS, scaled_size, uniden_display,
                                                          STOPPED_TIMER_WIDGET, WEATHER_WIDGET, CEM_GAUGE_FRAME, CEM_GAUGE_INSET, MAP_MIN_SIZE, NAV_CARD_SIZE,
                                                          SPEED_ALIGNMENTS, customization_metadata, signal_size, valid_signal_scale, valid_uniden_display,
@@ -51,7 +51,7 @@ BIRDS_EYE_MIN_SIZE = (240, 240)
 BIRDS_EYE_OPACITY = (20, 100, 90)
 BIRDS_EYE_DISPLAYS = ('overlay', 'full')
 BOX_WIDGETS = (NAV_MAP, BIRDS_EYE)
-PROJECTION_WIDGETS = (NAV_CARD, NAV_MAP, *DISPLAY_WIDGETS, STOPPED_TIMER_WIDGET, NOW_PLAYING_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, CAR_EXIT,
+PROJECTION_WIDGETS = (NOTIFICATION_WIDGET, NAV_CARD, NAV_MAP, *DISPLAY_WIDGETS, STOPPED_TIMER_WIDGET, NOW_PLAYING_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, CAR_EXIT,
                       'following_distance', BIRDS_EYE)
 
 
@@ -91,6 +91,7 @@ def layout_metadata_for_viewport(viewport):
       widget.pop(field, None)
   widgets['current_speed']['default']['x'] += (width - 1860) / 2
   widgets[MODE_WIDGET]['default']['x'] += (width - 1860) / 2
+  widgets[NOTIFICATION_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets[CLOCK_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets['steering_wheel']['default']['x'] += width - 1860
   widgets[SIGNAL_WIDGET]['default']['x'] += width - 1860
@@ -514,6 +515,7 @@ def projection_customization(document, base_customization):
   width, height = document['canvas']['width'], document['canvas']['height']
   shifts = {'current_speed': ((width - 1860) / 2, 0),
             MODE_WIDGET: ((width - 1860) / 2, 0),
+            NOTIFICATION_WIDGET: ((width - 1860) / 2, 0),
             CLOCK_WIDGET: ((width - 1860) / 2, 0),
             'steering_wheel': (width - 1860, 0), 'driver_monitor': (0, height - 1080),
             NAV_CARD: (width - 1860, 0), NAV_MAP: (width - 1860, 0)}
