@@ -817,6 +817,8 @@ class ProjectionOnroad:
     if self.settings is not None and self._settings_allowed():
       self.settings.open_drawer()
       return True
+    if self.settings is not None:
+      self.onroad.navigation_favorites.settings_hint_until = time.monotonic() + 2.0
     return False
 
   def handle_touches(self, events):
