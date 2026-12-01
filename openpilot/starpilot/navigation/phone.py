@@ -285,6 +285,11 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
   controlled = bool(resolved.control and drive_id > 0 and drive_id <= resolved.anchor_ns <= now_ns and
                     drive_id <= phone['observed'] <= now_ns <= phone['observed'] + (STEP_NS if until_passed else PHONE_CONTROL_AGE_NS))
   observed = phone['observed']
+  exit_distance = None
+  if until_passed and local_map is not None and not controlled and phone.get('maneuverType') == 'off ramp':
+    exit_distance = local_map.exit_display_distance(phone.get('exitNumber'))
+  if exit_distance is not None:
+    instruction = {**instruction, 'distanceMeters': exit_distance}
   if controlled:
     observed = resolved.anchor_ns
     instruction = {**instruction, 'maneuverType': resolved.kind, 'maneuverModifier': resolved.side,
@@ -301,7 +306,7 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
   return {**mapbox, 'sessionId': source + ':' + phone['session'], 'revision': str(phone['sequence']),
           'enabled': True, 'status': 'guiding', 'source': source, 'frameMonoTime': now_ns,
           'startedMonoTime': drive_id, 'locationMonoTime': observed if controlled else 0, 'observationMonoTime': observed,
-          'distanceKnown': controlled or phone.get('distanceMeters') is not None,
+          'distanceKnown': controlled or exit_distance is not None or phone.get('distanceMeters') is not None,
           'totalsKnown': phone.get('remainingMeters') is not None and phone.get('remainingSeconds') is not None,
           'destinationName': '', 'route': [], 'nextManeuver': {}, 'controlValid': controlled,
           'instruction': instruction}
