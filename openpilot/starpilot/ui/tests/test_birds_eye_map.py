@@ -257,10 +257,10 @@ def test_traffic_controls_show_only_on_the_cars_own_road_one_per_intersection():
   view._map_alignment(view.scene, [(anchor, (0.0, 0.0, 0.0))])
   view.map_underlay, view._map_vis, view._map_shift = Underlay(), 1.0, (0.0, 0.0)
   places = view._control_places(view.scene, view.view_config())
-  assert [cls for cls, _ in places] == [TRAFFIC_SIGNALS, YIELD_SIGN]
+  assert [cls for cls, _, _, _ in places] == [TRAFFIC_SIGNALS, YIELD_SIGN]
   assert places[0][1] == pytest.approx(60.0, abs=0.1) and len(places) == ber.CONTROL_MAX
   view.scene.stop_d = 52.0
-  assert view._control_places(view.scene, view.view_config())[0][1] == 52.0, 'drawn at the planned stop line'
+  assert view._control_places(view.scene, view.view_config())[0][1] == 60.0, 'the mapped post stays put when the planned stop moves'
   view._map_vis = 0.0
   assert view._control_places(view.scene, view.view_config()) == [], 'not while the map is hidden'
 
@@ -304,3 +304,24 @@ def test_light_state_follows_the_models_stop_decision():
   assert ber.BirdsEyeRenderer.light_state(scene, 40.0) is None, 'behind a car: the car is why it slows'
   scene.should_stop = True
   assert ber.BirdsEyeRenderer.light_state(scene, 40.0) == 'red'
+
+
+def test_sparse_navigation_route_crossing_the_car_is_preserved():
+  ax, ay = bm.world_xy(LAT, LON)
+  anchor = bm.route_anchor(((LAT - 0.05, LON), (LAT + 0.05, LON)), ax, ay)
+  (_, line), = anchor.lines
+  assert line[0, 0] == pytest.approx(-bm.ROUTE_REACH_M)
+  assert line[-1, 0] == pytest.approx(bm.ROUTE_REACH_M)
+
+
+def test_sign_jitter_is_held_without_delaying_a_new_sign():
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  clock = _Clock()
+  view.clock = clock
+  assert view._sign_x('A', 140.) == 140.
+  clock.t += 0.05
+  assert view._sign_x('A', 141.5) == 140.
+  assert view._sign_x('B', 155.) == 155.
+  clock.t += 0.05
+  assert 140. < view._sign_x('A', 148.) < 148.

@@ -547,7 +547,7 @@ def test_lane_arrows_spread_across_the_road_before_the_maneuver():
   assert view._nav_arrows(view.scene, reference) == [], 'one lane is no guidance'
 
 
-def test_the_route_shows_only_where_it_leaves_the_road(monkeypatch):
+def test_route_remains_visible_on_the_road_and_dashes_without_alignment():
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   from openpilot.starpilot.ui import birds_eye_map as bm
   view, _ = _nav_view()
@@ -558,16 +558,18 @@ def test_the_route_shows_only_where_it_leaves_the_road(monkeypatch):
   ramp = np.column_stack((np.arange(40.0, 81.0, 4.0), np.linspace(1.0, 25.0, 11)))
   line = np.concatenate((on_road, ramp))
   anchor = bm.Anchor(0.0, 0.0, 1.0, ((bm.LINK, line),), bm.segments_of([(bm.LINK, line)]))
+  view._map_locked = True
   ops = view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 120.0)
   assert len(ops) == 1 and ops[0][0] is ber._raw.DrawTriangleStrip
   centre = _op_points(ops[0]).reshape(-1, 2, 2).mean(axis=1)
-  assert centre[:, 1].min() > 5.4 - ber.ROUTE_MARGIN - 0.5, 'nothing drawn over the road itself'
+  assert centre[:, 1].min() == pytest.approx(0), 'route continues through the model road'
   assert (centre[:, 1] > 20.0).any(), 'the ramp beyond the edge is lit'
-  view.scene.edges = []
-  assert len(view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 120.0)) == 1, 'no road: the whole route'
+  view._map_locked = False
+  assert len(view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 120.0)) > 1
+  assert view._route_approximate
 
 
-def test_an_exit_sign_stands_at_the_exit_only_when_there_is_a_number(monkeypatch):
+def test_exit_sign_uses_navigation_range_and_accepts_unnumbered_off_ramps(monkeypatch):
   from dataclasses import replace
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   view, reference = _nav_view()
@@ -579,7 +581,12 @@ def test_an_exit_sign_stands_at_the_exit_only_when_there_is_a_number(monkeypatch
   view.navigation = replace(_nav(50.0, 'slight right', 'off ramp'), exit='42')
   view._exit_sign(view.scene, RECT, reference.view)
   assert drawn == ['EXIT 42']
-  for nav in (_nav(50.0, 'slight right', 'off ramp'), replace(_nav(5.0), exit='42'), replace(_nav(50.0, arrived=True), exit='42')):
+  view.scene.draw_distance = 20.0
+  view.navigation = _nav(50.0, 'slight right', 'off ramp')
+  drawn.clear()
+  view._exit_sign(view.scene, RECT, reference.view)
+  assert drawn == ['EXIT']
+  for nav in (_nav(50.0, 'right', 'turn'), replace(_nav(5.0), exit='42'), replace(_nav(50.0, arrived=True), exit='42')):
     drawn.clear()
     view.navigation = nav
     view._exit_sign(view.scene, RECT, reference.view)

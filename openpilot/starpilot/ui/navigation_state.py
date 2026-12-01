@@ -127,6 +127,8 @@ def official_navigation_display(instruction, route, *, destination, drive_id: in
     return NavigationDisplay((identity, drive_id), text, instruction.maneuverType,
                              instruction.maneuverModifier, max(0., distances[0]),
                              max(0., distances[1]), max(0., distances[2]),
-                             exit=exit_number(text, instruction.maneuverType), route=route_points(coordinates))
+                             exit=(exit_number(text, instruction.maneuverType) or
+                                   exit_number(getattr(instruction, 'maneuverSecondaryText', ''), instruction.maneuverType)),
+                             route=route_points(coordinates))
   except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
     return None

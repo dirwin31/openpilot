@@ -80,14 +80,26 @@ def route_anchor(route, ax: float, ay: float, reach: float = ROUTE_REACH_M) -> A
   wy = (0.5 - np.log((1.0 + sin_lat) / (1.0 - sin_lat)) / (4.0 * math.pi)) * n
   meters = meters_per_tile(lat_lon(ax, ay)[0])
   local = np.column_stack(((ay - wy) * meters, (wx - ax) * meters))
-  near = np.hypot(local[:, 0], local[:, 1]) < reach
-  near[1:] |= near[:-1].copy()  # keep the segment that crosses into the circle
-  near[:-1] |= near[1:].copy()
+  # Clip segments, including long highway spans with both route points outside the local square.
+  start = local[:-1]
+  delta = np.diff(local, axis=0)
+  safe = np.where(delta != 0, delta, 1.0)
+  t0, t1 = (-reach - start) / safe, (reach - start) / safe
+  lo = np.maximum(0.0, np.where(delta != 0, np.minimum(t0, t1), -np.inf).max(axis=1))
+  hi = np.minimum(1.0, np.where(delta != 0, np.maximum(t0, t1), np.inf).min(axis=1))
+  hits = np.flatnonzero((lo < hi) & np.all((delta != 0) | (np.abs(start) <= reach), axis=1))
   lines = []
-  edges = np.flatnonzero(np.diff(np.concatenate(([0], near.astype(np.int8), [0]))))
-  for lo, hi in zip(edges[::2], edges[1::2], strict=True):
-    if hi - lo >= 2:
-      lines.append((LINK, local[lo:hi]))
+  run = []
+  for i in hits:
+    first, last = start[i] + lo[i] * delta[i], start[i] + hi[i] * delta[i]
+    if run and not np.allclose(run[-1], first, rtol=0, atol=1e-6):
+      lines.append((LINK, np.asarray(run)))
+      run = []
+    if not run:
+      run.append(first)
+    run.append(last)
+  if run:
+    lines.append((LINK, np.asarray(run)))
   return Anchor(ax, ay, meters, tuple(lines), segments_of(lines))
 
 
@@ -349,12 +361,13 @@ class BuildingReader:
         if mtime < 0:
           continue
         try:
-          mesh = building_mesh(decode_building_tile(TileKey(*key), path.read_bytes()))
+          mesh = building_mesh(decode_building_tile(TileKey(*key), path.read_bytes(), controls_only=True))
         except Exception:
           continue
         with self._lock:
           self.meshes[key] = mesh
       with self._lock:
+        self._tried = {key: stamp for key, stamp in self._tried.items() if key in self._wanted}
         for key in [k for k in self.meshes if k not in self._wanted]:
           self.meshes.pop(key)
 
