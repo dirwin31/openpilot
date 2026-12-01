@@ -18,7 +18,7 @@ from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.feature_runtime import requested as feature_requested
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns
-from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference
+from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference, state_confirmation_range
 from openpilot.starpilot.spot_monitor.policy import WarningPolicy, WarningState
 from openpilot.starpilot.spot_monitor.preferences import SavedPreferences, read_preferences
 from openpilot.starpilot.vision_cpu import LITTLE_CORES, VASM_WITH_VISION
@@ -353,7 +353,8 @@ class VASMRuntime:
       previous_side_ns = self.last_side_mono_ns[side]
       dt = (source_mono_ns - previous_side_ns) / 1e9 if previous_side_ns else interval_ns / 1e9
       score = self.model.infer_nv12(image, width=image.shape[1], height=image.shape[0] * 2 // 3,
-                                    annotation=self.saved.preferences.annotation, side=side, frame_id=frame_id, source_mono_ns=source_mono_ns)
+                                    annotation=self.saved.preferences.annotation, side=side, frame_id=frame_id, source_mono_ns=source_mono_ns,
+                                    confirmation_range=state_confirmation_range(self.policy.active[side], self.saved.preferences.confidence))
       if score is None:
         self._diagnostic(self.mono_clock(), "stale", "inference", detail=self.model.last_error, side=side)
         self.model = None

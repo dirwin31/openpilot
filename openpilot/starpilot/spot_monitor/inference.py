@@ -70,6 +70,11 @@ def needs_cpu_confirmation(score: float, confirmation_range: tuple[float, float]
   return confirmation_range is not None and confirmation_range[0] <= score <= confirmation_range[1]
 
 
+def state_confirmation_range(active: bool, threshold: float) -> tuple[float, float]:
+  # DSP error only changes the warning near its on point, or anywhere it could turn an active warning off.
+  return (0.2, 0.99) if active else (max(0.05, threshold - 0.24), 0.99)
+
+
 class VASMInference:
   def __init__(self, model_path: Path, *, cv2_module=None, dsp_factory=None, confirmation_range: tuple[float, float] | None = None, shadow=None):
     if confirmation_range is not None and not 0 <= confirmation_range[0] < confirmation_range[1] <= 1:
@@ -131,7 +136,8 @@ class VASMInference:
       return False
 
   def infer_nv12(self, frame: np.ndarray, *, width: int, height: int, annotation: Annotation, side: str,
-                 frame_id: int | None = None, source_mono_ns: int | None = None) -> float | None:
+                 frame_id: int | None = None, source_mono_ns: int | None = None,
+                 confirmation_range: tuple[float, float] | None = None) -> float | None:
     if self.net is None:
       return None
     try:
@@ -142,7 +148,7 @@ class VASMInference:
       if self.dsp is not None:
         try:
           dsp_score = _score(self.dsp, blob)
-          if not needs_cpu_confirmation(dsp_score, self.confirmation_range):
+          if not needs_cpu_confirmation(dsp_score, confirmation_range or self.confirmation_range):
             return dsp_score
         except Exception as error:
           self._disable_dsp(error)
