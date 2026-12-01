@@ -1,6 +1,7 @@
 import os
 import operator
 import platform
+from pathlib import Path
 
 from opendbc.car.structs import car
 from openpilot.common.params import Params
@@ -13,6 +14,8 @@ from openpilot.starpilot.sentry_mode.preferences import enabled as sentry_enable
 from openpilot.starpilot.galaxy.camera_request import requested as camera_requested
 from openpilot.starpilot.spot_monitor.preferences import enabled as vasm_enabled
 from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH
+
+from openpilot.starpilot.vision_dsp import driving_directory
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
 
@@ -153,6 +156,23 @@ def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
 
 
+# The FastRPC listener serves every opted-in SNPE session on this device.
+sign_stage = driving_directory("SIGNS")
+vasm_stage = driving_directory("VASM")
+shadow_path = Path(os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR", ""))
+if os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR"):
+  vasm_stage = shadow_path if vasm_stage is None and shadow_path.is_absolute() else None
+listener_stage = sign_stage or vasm_stage
+vision_listeners = []
+if listener_stage is not None:
+  vision_listeners.append(NativeProcess(
+    "vision_dsp_listener", str(listener_stage),
+    ["/usr/bin/env", f"LD_LIBRARY_PATH={listener_stage}:{os.getenv('LD_LIBRARY_PATH', '')}",
+     f"ADSP_LIBRARY_PATH={listener_stage};/;/dsp/cdsp", "./vision_runner", "--listener"],
+    lambda started, params, CP: ((sign_stage is not None and vision_slc_development(started, params, CP)) or
+                                 (vasm_stage is not None and vasm_monitor(started, params, CP))),
+    enabled=not PC))
+
 procs = [
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid"),
   NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], logging),
@@ -168,6 +188,7 @@ procs = [
   ModeldProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", navigation),
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", navigation),
+  *vision_listeners,
   PythonProcess("vision_slc", "openpilot.starpilot.speed_limits.vision.producer", vision_slc_development),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("sensord", "openpilot.system.sensord.sensord", sensord_run, enabled=not PC, restart_on_exit=True),

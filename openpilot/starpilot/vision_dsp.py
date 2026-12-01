@@ -11,16 +11,11 @@ from time import monotonic
 import numpy as np
 
 
-def driving_directory():
-  override = os.getenv("STARPILOT_DRIVING_DSP_DIR")
-  if override is not None:
-    return Path(override) if override and Path(override).is_absolute() else None
-  try:
-    if not Path("/TICI").exists() or Path("/sys/devices/soc0/machine").read_text().strip() != "SDM845":
-      return None
-  except OSError:
+def driving_directory(feature):
+  if os.getenv(f"STARPILOT_{feature}_DSP") != "1":
     return None
-  return Path(__file__).resolve().parents[2] / "starpilot/assets/vision_models"
+  directory = Path(os.getenv("STARPILOT_DRIVING_DSP_DIR", ""))
+  return directory if directory.is_absolute() else None
 
 
 class ReplayNet:

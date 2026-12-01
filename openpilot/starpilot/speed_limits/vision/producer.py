@@ -198,7 +198,7 @@ def main() -> None:
   core = None
   dsp = None
   from openpilot.starpilot.vision_dsp import driving_directory
-  directory = driving_directory()
+  directory = driving_directory("SIGNS")
   if directory is not None and cv2 is not None:
     from openpilot.starpilot.speed_limits.vision.dsp import DrivingSignNetworks
     dsp = DrivingSignNetworks(directory)

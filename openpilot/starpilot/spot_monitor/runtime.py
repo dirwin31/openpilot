@@ -425,9 +425,12 @@ def main() -> None:
   shadow = None
   dsp_factory = None
   from openpilot.starpilot.vision_dsp import driving_directory
-  directory = driving_directory()
+  directory = driving_directory("VASM")
   shadow_dir = os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR")
-  if directory is not None and not shadow_dir:
+  if shadow_dir and directory is not None:
+    cloudlog.warning("Conflicting V-ASM DSP and shadow settings; using OpenCV")
+    directory = shadow_dir = None
+  if directory is not None:
     from openpilot.starpilot.spot_monitor.dsp_shadow import DLC_SHA256
     from openpilot.starpilot.vision_dsp import ReplayNet
     def dsp_factory():
