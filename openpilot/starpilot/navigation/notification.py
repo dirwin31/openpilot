@@ -105,6 +105,7 @@ class LocalMapCorroborator:
     self.held = None
     self.step = None    # (session, sequence, junction metres, anchor ns, passed) for an iPhone step
     self.leg = None     # [session, sequence, ramp metres, last ns, last road class, left the named road, passed]
+    self.merge_anchor_ns = None
     self.current_class = ''
     self.drive = 0
     self.speed = 0.
@@ -226,7 +227,7 @@ class LocalMapCorroborator:
             since = min(now_ns, since + max(0, now_ns - held.anchor_ns))
           self.held = key, held._replace(distance=left, anchor_ns=now_ns), since
           carried = held._replace(distance=max(0., left), anchor_ns=now_ns)
-          self._note_step(phone, carried, until_passed)
+          self._note_step(phone, self.held[1], until_passed)
           return carried
       self.held = None
     return result
@@ -239,6 +240,7 @@ class LocalMapCorroborator:
     """True once the road itself shows the step done: a ramp driven onto the freeway or off it, or the named road reached."""
     ident = phone.get('session'), phone.get('sequence')
     if self.leg is None or self.leg[:2] != list(ident):
+      self.merge_anchor_ns = None
       self.leg = [*ident, 0., now_ns, '', False, False]
     leg = self.leg
     if leg[6]:
@@ -247,6 +249,18 @@ class LocalMapCorroborator:
     if leg[4].endswith('Link') and 0 < elapsed <= ODOMETER_GAP_NS:
       leg[2] += self.speed * elapsed * 1e-9
     road_class = self.current_class if self.frame is not None else ''
+    if kind == 'merge':
+      # iOS can announce a merge after mapd already places us on the destination freeway.
+      roads = instruction_roads(phone.get('roadName', ''))
+      if road_class in FREEWAY and any(same_road(name, roads) for name in self.current_roads):
+        moved = self._driven_since(self.merge_anchor_ns) if self.merge_anchor_ns is not None else None
+        if moved is None:
+          self.merge_anchor_ns = now_ns
+        elif moved >= RAMP_LINK_M:
+          leg[6] = True
+          return True
+      else:
+        self.merge_anchor_ns = None
     if road_class in ('', 'unknown'):
       return False
     leg[4] = road_class

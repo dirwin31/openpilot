@@ -720,3 +720,11 @@ def test_matched_step_keeps_its_junction_through_a_red_light():
     live(local_map, second, None)
     held = local_map.resolve(step, speed=1., now_ns=NOW + second * 1_000_000_000)
   assert not held.control
+
+
+def test_late_merge_expires_after_driving_on_the_named_freeway():
+  step = ramp_step('merge', 'I-11')
+  freeway = ('motorway', {'roadName': 'Purple Heart Highway', 'wayRef': 'I 11;US 95'})
+  assert drive_leg(LocalMapCorroborator(), step, [freeway] * 12).reason == 'stepPassed'
+  assert drive_leg(LocalMapCorroborator(), step, [freeway] * 12, speed=0.).reason != 'stepPassed'
+  assert drive_leg(LocalMapCorroborator(), step, [('motorway', {'wayRef': 'I 15'})] * 12).reason != 'stepPassed'
