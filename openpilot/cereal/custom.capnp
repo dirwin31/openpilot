@@ -99,6 +99,7 @@ struct StarPilotCarControl @0x81c2f05a394cf4af {
     observationMonoTime @14 :UInt64;
     distanceKnown @15 :Bool;
     totalsKnown @16 :Bool;
+    phoneCardState @17 :Text;  # Display only. Empty for the normal maneuver card.
   }
 
   phoneGps @3 :StarPilotCarState.Gps;  # sourceMonoTime is comma receive time minus the phone's fix age

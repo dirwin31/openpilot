@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 
-from openpilot.starpilot.gps.source import GPS_SERVICES, select_location
+from openpilot.starpilot.gps.source import GPS_SERVICES, bearing, select_location
 from openpilot.starpilot.navigation.notification import LocalMapCorroborator, instruction_roads, same_road
 from openpilot.starpilot.navigation.notification_text import NAVIGATION_APPS, parse
 from openpilot.starpilot.navigation.phone import select_navigation
@@ -122,10 +122,11 @@ def replay(files, samples, mode):
       speed = fix[1].speed if fix else None
       nav = event.starpilotNavigation.navigation
       selected = select_navigation({'status': 'noDestination'}, dict(phone, received=now), now_ns=now,
-                                   drive_id=origin, local_map=matcher, speed=speed)
+                                   drive_id=origin, local_map=matcher, speed=speed,
+                                   fix=(fix[0], None, speed, bearing(fix[1])) if fix else None)
       logged = (nav.source == 'phone:' + IPHONE_SOURCE and active['original'] is not None and
                 nav.instruction.text == active['original']['instruction'])
-      for prefix, visible in [('logged', logged), ('sim', selected['status'] == 'guiding')]:
+      for prefix, visible in [('logged', logged), ('sim', selected['status'] == 'guiding' and not selected.get('phoneCardState'))]:
         if visible:
           active.setdefault(prefix + '_on', now)
           active.pop(prefix + '_off', None)
