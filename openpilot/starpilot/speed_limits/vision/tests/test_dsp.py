@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from openpilot.starpilot.speed_limits.vision.dsp import DrivingSignNetworks, FallbackNet
-from openpilot.starpilot.vision_dsp import driving_directory
+from openpilot.starpilot.vision_dsp import BUNDLED_DIRECTORY, driving_directory
 
 
 def test_independent_opt_in(monkeypatch, tmp_path):
@@ -17,6 +17,15 @@ def test_independent_opt_in(monkeypatch, tmp_path):
   monkeypatch.setenv("STARPILOT_VASM_DSP", "1")
   assert driving_directory("SIGNS") is None
   assert driving_directory("VASM") == tmp_path
+
+
+def test_developer_toggles_select_bundled_models(monkeypatch):
+  for name in ("STARPILOT_DRIVING_DSP_DIR", "STARPILOT_SIGNS_DSP", "STARPILOT_VASM_DSP"):
+    monkeypatch.delenv(name, raising=False)
+  params = SimpleNamespace(get_bool=lambda key: key == "SignReaderOnDSP")
+  assert driving_directory("SIGNS", params) == BUNDLED_DIRECTORY
+  assert driving_directory("VASM", params) is None
+  assert (BUNDLED_DIRECTORY / "vision_runner").is_file()
 
 
 @pytest.mark.parametrize("during_load", [True, False])
