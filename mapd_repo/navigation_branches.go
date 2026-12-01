@@ -273,6 +273,17 @@ func (s *State) setNavigationBranches(out custom.MapdOut) error {
 		item.SetDistanceMeters(branch.distance)
 		item.SetAngleDegrees(branch.angle)
 		item.SetHighwayClass(custom.HighwayClass(branch.way.HighwayClass()))
+		if branch.way.Nodes.Len() > 0 && branch.junction.Equals(branch.way.Nodes.At(0)) {
+			number, err := branch.way.Way.ExitNumber()
+			if err != nil {
+				return err
+			}
+			if number != "" {
+				if err := item.SetExitNumber(number); err != nil {
+					return err
+				}
+			}
+		}
 		if err := item.SetRoadName(branch.way.Name()); err != nil {
 			return err
 		}

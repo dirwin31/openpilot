@@ -514,7 +514,7 @@ struct StarPilotCarControl::Navigation {
   struct Lane;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(83e5f5472aa434b0, 5, 8)
+    CAPNP_DECLARE_STRUCT_HEADER(83e5f5472aa434b0, 5, 9)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -1558,7 +1558,7 @@ struct MapdOut::NavigationBranch {
   class Pipeline;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(e6800c25a9de24f2, 5, 1)
+    CAPNP_DECLARE_STRUCT_HEADER(e6800c25a9de24f2, 5, 2)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -2297,6 +2297,9 @@ public:
 
   inline bool getTotalsKnown() const;
 
+  inline bool hasPhoneCardState() const;
+  inline  ::capnp::Text::Reader getPhoneCardState() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -2407,6 +2410,13 @@ public:
 
   inline bool getTotalsKnown();
   inline void setTotalsKnown(bool value);
+
+  inline bool hasPhoneCardState();
+  inline  ::capnp::Text::Builder getPhoneCardState();
+  inline void setPhoneCardState( ::capnp::Text::Reader value);
+  inline  ::capnp::Text::Builder initPhoneCardState(unsigned int size);
+  inline void adoptPhoneCardState(::capnp::Orphan< ::capnp::Text>&& value);
+  inline ::capnp::Orphan< ::capnp::Text> disownPhoneCardState();
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -11503,6 +11513,9 @@ public:
 
   inline  ::cereal::MapdOut::HighwayClass getHighwayClass() const;
 
+  inline bool hasExitNumber() const;
+  inline  ::capnp::Text::Reader getExitNumber() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -11555,6 +11568,13 @@ public:
 
   inline  ::cereal::MapdOut::HighwayClass getHighwayClass();
   inline void setHighwayClass( ::cereal::MapdOut::HighwayClass value);
+
+  inline bool hasExitNumber();
+  inline  ::capnp::Text::Builder getExitNumber();
+  inline void setExitNumber( ::capnp::Text::Reader value);
+  inline  ::capnp::Text::Builder initExitNumber(unsigned int size);
+  inline void adoptExitNumber(::capnp::Orphan< ::capnp::Text>&& value);
+  inline ::capnp::Orphan< ::capnp::Text> disownExitNumber();
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -16388,6 +16408,40 @@ inline bool StarPilotCarControl::Navigation::Builder::getTotalsKnown() {
 inline void StarPilotCarControl::Navigation::Builder::setTotalsKnown(bool value) {
   _builder.setDataField<bool>(
       ::capnp::bounded<131>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarControl::Navigation::Reader::hasPhoneCardState() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarControl::Navigation::Builder::hasPhoneCardState() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::Text::Reader StarPilotCarControl::Navigation::Reader::getPhoneCardState() const {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::get(_reader.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS));
+}
+inline  ::capnp::Text::Builder StarPilotCarControl::Navigation::Builder::getPhoneCardState() {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::get(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarControl::Navigation::Builder::setPhoneCardState( ::capnp::Text::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::Text>::set(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::Text::Builder StarPilotCarControl::Navigation::Builder::initPhoneCardState(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::init(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarControl::Navigation::Builder::adoptPhoneCardState(
+    ::capnp::Orphan< ::capnp::Text>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::Text>::adopt(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::Text> StarPilotCarControl::Navigation::Builder::disownPhoneCardState() {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::disown(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS));
 }
 
 inline double StarPilotCarControl::Navigation::Coordinate::Reader::getLatitude() const {
@@ -30688,6 +30742,40 @@ inline  ::cereal::MapdOut::HighwayClass MapdOut::NavigationBranch::Builder::getH
 inline void MapdOut::NavigationBranch::Builder::setHighwayClass( ::cereal::MapdOut::HighwayClass value) {
   _builder.setDataField< ::cereal::MapdOut::HighwayClass>(
       ::capnp::bounded<16>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool MapdOut::NavigationBranch::Reader::hasExitNumber() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS).isNull();
+}
+inline bool MapdOut::NavigationBranch::Builder::hasExitNumber() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::Text::Reader MapdOut::NavigationBranch::Reader::getExitNumber() const {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::get(_reader.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+inline  ::capnp::Text::Builder MapdOut::NavigationBranch::Builder::getExitNumber() {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::get(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+inline void MapdOut::NavigationBranch::Builder::setExitNumber( ::capnp::Text::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::Text>::set(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::Text::Builder MapdOut::NavigationBranch::Builder::initExitNumber(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::init(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), size);
+}
+inline void MapdOut::NavigationBranch::Builder::adoptExitNumber(
+    ::capnp::Orphan< ::capnp::Text>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::Text>::adopt(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::Text> MapdOut::NavigationBranch::Builder::disownExitNumber() {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::disown(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
 }
 
 inline  ::uint16_t LearningControlEvidence::Reader::getVersion() const {
