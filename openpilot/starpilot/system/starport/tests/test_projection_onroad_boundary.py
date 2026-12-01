@@ -121,6 +121,7 @@ class TestProjectionOnroad(unittest.TestCase):
     car.standstill = False
     view.prepare()
     self.assertFalse(view._open_settings())
+    self.assertGreater(view.onroad.navigation_favorites.settings_hint_until, projection.time.monotonic())
     self.assertFalse(view.onroad.navigation_favorites.settings_ready)
     car.standstill = True
     view.prepare()

@@ -1,5 +1,6 @@
 """Home, Work, Bookmark and Settings cards shared by the AA renderer and its layout preview."""
 from itertools import pairwise
+import time
 
 from openpilot.starpilot.ui.raylib import rl
 
@@ -13,6 +14,7 @@ class NavigationFavorites:
     self.document: dict | None = None
     self.error = ''
     self.settings_ready = True
+    self.settings_hint_until = 0.
 
   def render(self, key, state):
     placed = state.customization['layouts']['large'].get(key)
@@ -44,6 +46,13 @@ class NavigationFavorites:
       rl.draw_rectangle_rounded_lines_ex(rect, .3, 8, 3, tint if available else rl.Color(140, 140, 150, round(170 * opacity)))
     ink = tint if available else rl.Color(160, 157, 167, alpha)
     if icons:
+      if settings and not available and time.monotonic() < self.settings_hint_until:
+        for i, line in enumerate(('Stop to', 'open')):
+          size = 24
+          measured = self.fonts.measure(line, FontRole.SEMI_BOLD, size)
+          self.fonts.draw(line, FontRole.SEMI_BOLD, size, rect.x + (rect.width - measured.width) / 2,
+                          rect.y + 23 + i * 30, ink)
+        return
       if active:
         for start, end in (((35, 35), (75, 75)), ((35, 75), (75, 35))):
           rl.draw_line_ex(rl.Vector2(rect.x + start[0], rect.y + start[1]),

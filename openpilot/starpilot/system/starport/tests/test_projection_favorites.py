@@ -438,3 +438,11 @@ def test_settings_card_shows_stop_to_open_while_moving():
     card.render(SETTINGS_WIDGET, view)
   drawn = [call.args[0] for call in fonts.draw.call_args_list]
   assert drawn == ['Settings', 'Stop to open', 'Settings', 'Open']
+
+  fonts.draw.reset_mock()
+  view.customization['layouts']['large'][SETTINGS_WIDGET]['display'] = 'icons'
+  card.settings_ready = False
+  card.settings_hint_until = module.time.monotonic() + 2.
+  with patch.object(module, 'rl'):
+    card.render(SETTINGS_WIDGET, view)
+  assert [call.args[0] for call in fonts.draw.call_args_list] == ['Stop to', 'open']
