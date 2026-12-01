@@ -6,7 +6,7 @@ The cDSP needs a default FastRPC listener during initialization. With just the A
 
 ## Reproduce
 
-From the repository root, run `python3 tools/dsp/prepare_probe.py <new-directory>`. The script verifies the SNPE binaries and reference DLC against their historical Git LFS pointers. It copies two ARM64 libraries from the local sysroot. To use another copy, pass `--rpc /path/to/libcdsprpc.so` with the matching listener in the same directory.
+From the repository root, run `python3 tools/dsp/prepare_probe.py <new-directory>`. The script copies the six tested runtime libraries from the bundled vision assets and verifies the reference DLC against its historical Git LFS pointer. To use another copy, pass `--rpc /path/to/libcdsprpc.so` with the matching listener in the same directory.
 
 | Library tested | SHA-256 |
 | --- | --- |
@@ -150,8 +150,8 @@ On one parked AGNOS 20.6.1 run, both producers used one listener and four SNPE w
 
 ### Runtime licensing and build provenance
 
-The staging helper resolves SNPE 1.61 ARM64 libraries, the v65 skeleton and headers from historical source revision `8b4ddc987ffe67e1a45b118996ad0c2d1c2999d7`. It verifies LFS object sizes and hashes. The FastRPC host libraries were taken from the AGNOS sysroot; their measured hashes are listed above. The native worker is built from `vision_runner.cc` using the documented clang command. The parked review build used Ubuntu clang 20.1.2 on AGNOS 20.6.1.
+The bundled SNPE 1.61 ARM64 libraries and v65 skeleton match the LFS object hashes from historical source revision `8b4ddc987ffe67e1a45b118996ad0c2d1c2999d7`. The staging helper also reads the matching headers from that revision. The FastRPC host libraries were taken from the AGNOS sysroot; their measured hashes are listed above. The native worker is built from `vision_runner.cc` using the documented clang command. The parked review build used Ubuntu clang 20.1.2 on AGNOS 20.6.1.
 
-The SNPE 1.59 converter archive contains a Qualcomm license PDF (SHA-256 `73645bde586982091a5f873389506d970f92799ced74c6ec38b82942fe92fda5`). Its object-code distribution clause specifies product and agreement conditions. The review did not establish a redistribution grant for the specific 1.61 libraries or FastRPC binaries. Obtain runtime assets under applicable terms and stage them locally. Qualcomm publishes a product license agreement on its [SDK page](https://www.qualcomm.com/developer/software/neural-processing-sdk-for-ai).
+The SNPE 1.59 converter archive contains a Qualcomm license PDF (SHA-256 `73645bde586982091a5f873389506d970f92799ced74c6ec38b82942fe92fda5`). Its object-code distribution clause specifies product and agreement conditions. The review did not establish a redistribution grant for the specific 1.61 libraries or FastRPC binaries. The six tested runtime libraries are included in this branch. Qualcomm publishes a product license agreement on its [SDK page](https://www.qualcomm.com/developer/software/neural-processing-sdk-for-ai).
 
 The DLCs and split decoders are conversions of this repository’s ONNX files. V-ASM, the joint detector and the value classifier identify Ultralytics and AGPL-3.0 in their source metadata. The STOP-only projection derives from the detector; it has no standalone license metadata. The identity network identifies Apache-2.0 and ships with its [source notice](../../openpilot/starpilot/speed_limits/vision/assets/traffic_sign_identity.LICENSE). The [model provenance record](../../openpilot/starpilot/speed_limits/vision/assets/PROVENANCE.md) describes model derivation and retained obligations. Output hashes for the sign models are in the sign manifest; V-ASM is pinned in the shadow module. The conversion instructions above describe the SDK, graph preparation and quantization. Reproducing the exact calibrated binaries depends on the original calibration crops.

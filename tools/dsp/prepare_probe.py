@@ -41,7 +41,7 @@ def fetch_asset(revision: str, path: str, dest: Path) -> None:
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("directory", type=Path)
-  parser.add_argument("--rpc", type=Path, default=Path(".comma_sysroot/usr/lib/aarch64-linux-gnu/libcdsprpc.so"))
+  parser.add_argument("--rpc", type=Path, default=Path("starpilot/assets/vision_models/libcdsprpc.so"))
   args = parser.parse_args()
   args.directory.mkdir()
   shutil.copyfile(args.rpc, args.directory / "libcdsprpc.so")
@@ -56,9 +56,8 @@ def main() -> None:
     target = args.directory / path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(git("show", f"{SNPE_REV}:{path}"))
-  for name in ("libSNPE.so", "libsnpe_dsp_domains_v2.so", "libhta.so"):
-    fetch_asset(SNPE_REV, f"{SNPE}/aarch64-ubuntu-gcc7.5/{name}", args.directory)
-  fetch_asset(SNPE_REV, f"{SNPE}/dsp/libsnpe_dsp_v65_domains_v2_skel.so", args.directory)
+  for name in ("libSNPE.so", "libsnpe_dsp_domains_v2.so", "libhta.so", "libsnpe_dsp_v65_domains_v2_skel.so"):
+    shutil.copyfile(Path("starpilot/assets/vision_models") / name, args.directory / name)
   fetch_asset(MODEL_REV, "selfdrive/modeld/models/dmonitoring_model_q.dlc", args.directory)
 
 
