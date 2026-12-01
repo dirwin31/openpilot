@@ -101,3 +101,21 @@ On nine selected diagnostic frames, OpenCV reported seven STOP positives. With t
 The identity preparation now preserves the input channel reversal by reordering the normalization constants and first convolution weights. It also expresses each spatial mean as global average pooling followed by flattening. With the old graph, the 1.59 floating-point converter altered the STOP logits on six of seven identical positive patches. After fixing the channel order, the floating-point DLC reproduced the OpenCV STOP logit on all seven. On v65, a layer comparison on one patch isolated a second error at spatial pooling. Replacing those reductions increased the pooled feature cosine similarity from 0.113 to 0.997 against ONNX Runtime. The corrected DSP verifier recovered the same six of seven STOP detections as the CPU-verifier replay and matched both negatives. Detector localization and numeric speed readings still require independent verification.
 
 Rebuilding the corrected DLC from this converter and replaying 16 event-adjacent frames from two additional routes reproduced 11 of 12 OpenCV STOP positives and all four negatives. The comparison used the original CPU thresholds, detector decoder and verifier decision code. Multiple frames can show the same sign, so these counts measure frame agreement.
+
+### V-ASM worker failure replay
+
+With the branch Python code available on the device, the following check runs the first three frames of a recorded cabin video through the normal NV12 inference entry point. It loads the verified OpenCV model and an offroad DSP worker, interrupts the worker after frame one, and compares both subsequent results against a separate OpenCV instance. Run once with each fault.
+
+```sh
+export PYTHONPATH=/data/openpilot
+./with_listener.sh /usr/local/venv/bin/python check_vasm_fallback.py ./vision_runner MODEL.dlc EXPECTED_SHA256 /path/to/segment/dcamera.hevc --fault exit
+./with_listener.sh /usr/local/venv/bin/python check_vasm_fallback.py ./vision_runner MODEL.dlc EXPECTED_SHA256 /path/to/segment/dcamera.hevc --fault stall
+```
+
+On AGNOS the worker exit and the one-second inference timeout both triggered same-frame recovery. The two following CPU scores, including the recovered frame, matched the independent reference exactly in both runs. The instance logs the first DSP failure and stays on CPU across reloads. The default runtime constructs the CPU backend.
+
+### Reproduce the V-ASM channel grouping experiment
+
+Run `python tools/dsp/equalize_vasm_stem.py PREPARED.onnx calibration/input_list.txt STEM.onnx` in the ONNX preparation environment. The script groups channels in each of the first two convolutions using every seventh calibration crop, compensates the downstream convolution weights, and checks floating-point outputs before saving. Convert the result and quantize it on the full calibration list with `--axis_quant --bias_bitwidth 32`.
+
+On the same 336-frame trace, the rebuilt stem model reduced the 95th percentile absolute car-score error from 0.510 to 0.294. It reproduced the earlier 88 warning-state disagreements, with a median round-trip time of 46.7 ms versus 28.1 ms for the baseline. Applying similar grouping to the final convolution as well gave 92 disagreements.

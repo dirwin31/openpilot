@@ -193,3 +193,48 @@ def test_wrong_frame_and_unconfigured_side_fail_without_model_output(tiny_model)
   assert model.infer_nv12(np.zeros((32, 32), dtype=np.uint8), width=32, height=32,
                           annotation=annotation, side="left") is None
   assert net.blob is None
+
+
+@pytest.mark.parametrize("failure", ["startup", "timeout", "nonfinite", "shape", "range"])
+def test_dsp_failure_retries_current_input_and_latches_to_cpu(tiny_model, failure):
+  cpu = FakeNet()
+  class Worker(FakeNet):
+    calls = 0
+    closed = False
+
+    def forward(self):
+      self.calls += 1
+      if self.calls == 1:
+        return np.array([[0.6, 0.3, 0.1]])
+      if failure == "timeout":
+        raise TimeoutError("DSP timeout")
+      return {"nonfinite": [[0, np.nan, 0]], "shape": [[1]], "range": [[1, 2, 0]]}[failure]
+
+    def close(self):
+      self.closed = True
+
+  worker = Worker()
+  launches = []
+  def launch():
+    launches.append(True)
+    if failure == "startup":
+      raise OSError("DSP unavailable")
+    return worker
+
+  model = inference.VASMInference(tiny_model, cv2_module=FakeCV2(cpu), dsp_factory=launch)
+  assert model.load()
+  annotation = decode_annotation(b'{"version":1,"width":32,"height":32,"poly_left":[[4,4],[20,4],[4,20]],"poly_right":[]}')
+  frame = np.full((48, 32), 128, dtype=np.uint8)
+  def infer():
+    return model.infer_nv12(frame, width=32, height=32, annotation=annotation, side="left")
+
+  if failure != "startup":
+    assert infer() == pytest.approx(0.3)
+    assert cpu.blob is None
+  assert infer() == pytest.approx(0.95)
+  if failure != "startup":
+    assert worker.closed and cpu.blob is worker.blob
+  assert model.dsp_error and model.dsp is None
+  assert infer() == pytest.approx(0.95)
+  assert model.load() and infer() == pytest.approx(0.95)
+  assert len(launches) == 1

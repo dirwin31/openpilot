@@ -5,6 +5,7 @@ import math
 import socket
 import subprocess
 from pathlib import Path
+from time import monotonic
 
 import numpy as np
 
@@ -23,9 +24,10 @@ class ReplayNet:
     try:
       self.process = subprocess.Popen([runner, model, *outputs], stdin=child, stdout=child)
       child.close()
-      self.socket.settimeout(10)
+      startup_deadline = monotonic() + 10
       header = bytearray()
       while len(header) < 512:
+        self._set_remaining_timeout(startup_deadline)
         byte = self.socket.recv(1)
         if not byte:
           raise EOFError("DSP worker stopped during startup")
@@ -37,12 +39,17 @@ class ReplayNet:
       sizes = [math.prod(self.image_shape), *(math.prod(shape) for shape in outputs.values())]
       if list(map(int, header.split())) != sizes:
         raise ValueError("DSP worker tensor sizes differ from the prepared ONNX graph")
-      self.socket.settimeout(1)
     except BaseException:
       self.close()
       raise
     finally:
       child.close()
+
+  def _set_remaining_timeout(self, deadline):
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+      raise TimeoutError("DSP worker timed out")
+    self.socket.settimeout(remaining)
 
   def close(self):
     self.socket.close()
@@ -63,12 +70,15 @@ class ReplayNet:
       raise ValueError("Missing replay input")
     image, self.input = self.input, None
     try:
+      deadline = monotonic() + 1
+      self._set_remaining_timeout(deadline)
       self.socket.sendall(np.ascontiguousarray(image.transpose(0, 2, 3, 1)))
       result = {}
       for name, shape in self.outputs.items():
         data = np.empty(math.prod(shape), dtype=np.float32)
         remaining = memoryview(data).cast("B")
         while remaining:
+          self._set_remaining_timeout(deadline)
           received = self.socket.recv_into(remaining)
           if not received:
             raise EOFError("DSP worker stopped during inference")

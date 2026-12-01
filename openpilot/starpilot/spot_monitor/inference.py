@@ -1,6 +1,7 @@
-"""Exact-asset CPU V-ASM inference from an explicit local NV12 frame."""
+"""V-ASM inference from a local NV12 frame with an exact-asset CPU backend."""
 
 import hashlib
+import logging
 import os
 from pathlib import Path
 import stat
@@ -54,17 +55,49 @@ def prepare_nv12(frame: np.ndarray, *, width: int, height: int, annotation: Anno
   return np.expand_dims(np.transpose(square.astype(np.float32) / 255.0, (2, 0, 1)), 0)
 
 
+def _score(net, blob):
+  net.setInput(blob)
+  output = np.asarray(net.forward())
+  if output.shape != (1, 3) or not np.isfinite(output).all():
+    raise ValueError("Unexpected tri-class V-ASM output")
+  scores = output[0].tolist()
+  if any(not 0.0 <= score <= 1.0 for score in scores):
+    raise ValueError("Invalid V-ASM class scores")
+  return class_one_confidence(scores)
+
+
 class VASMInference:
-  def __init__(self, model_path: Path, *, cv2_module=None):
+  def __init__(self, model_path: Path, *, cv2_module=None, dsp_factory=None):
+    self.dsp_factory = dsp_factory
+    self.dsp = None
+    self.dsp_error = ""
     self.model_path = model_path
     self.cv2 = cv2_module
     self.net = None
     self.loaded_sha256: str | None = None
     self.last_error = ""
 
-  def load(self) -> bool:
+  def _close_dsp(self):
+    if self.dsp is not None:
+      worker, self.dsp = self.dsp, None
+      try:
+        worker.close()
+      except Exception:
+        logging.getLogger(__name__).exception("Could not close V-ASM DSP worker")
+
+  def close(self):
+    self._close_dsp()
     self.net = None
     self.loaded_sha256 = None
+
+  def _disable_dsp(self, error):
+    self.dsp_error = str(error) or type(error).__name__
+    self.dsp_factory = None
+    self._close_dsp()
+    logging.getLogger(__name__).warning("V-ASM switched to OpenCV: %s", self.dsp_error)
+
+  def load(self) -> bool:
+    self.close()
     try:
       raw = _verified_model_bytes(self.model_path)
       if self.cv2 is None:
@@ -79,6 +112,11 @@ class VASMInference:
       self.net = net
       self.loaded_sha256 = MODEL_SHA256
       self.last_error = ""
+      if self.dsp_factory is not None:
+        try:
+          self.dsp = self.dsp_factory()
+        except Exception as error:
+          self._disable_dsp(error)
       return True
     except Exception as error:  # OpenCV raises its own extension exception type.
       self.last_error = f"V-ASM model unavailable: {error}"
@@ -92,15 +130,14 @@ class VASMInference:
       # Later file changes cannot alter this loaded network; reloading
       # requires a new exact-hash verification in load().
       blob = prepare_nv12(frame, width=width, height=height, annotation=annotation, side=side, cv2_module=self.cv2)
-      self.net.setInput(blob)
-      output = np.asarray(self.net.forward())
-      if output.shape != (1, 3) or not np.isfinite(output).all():
-        raise ValueError("Unexpected tri-class V-ASM output")
-      scores = output[0].tolist()
-      if any(not 0.0 <= score <= 1.0 for score in scores):
-        raise ValueError("Invalid V-ASM class scores")
-      return class_one_confidence(scores)
+      if self.dsp is not None:
+        try:
+          return _score(self.dsp, blob)
+        except Exception as error:
+          self._disable_dsp(error)
+      return _score(self.net, blob)
     except Exception as error:  # OpenCV raises its own extension exception type.
+      self._close_dsp()
       self.net = None
       self.last_error = f"V-ASM inference unavailable: {error}"
       return None
