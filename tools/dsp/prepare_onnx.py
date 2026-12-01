@@ -1,0 +1,76 @@
+"""Prepare the StarPilot vision graphs for the SNPE 1.59 ONNX importer."""
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import onnx
+from onnx import helper, numpy_helper
+from onnxsim import simplify
+
+
+def prepare(source: Path, destination: Path) -> None:
+  model = onnx.load(source)
+  if source.name == "speed_limit_us_value_classifier.onnx":
+    # The live classifier also requests the original logits by OpenCV layer name.
+    logits = next(n.output[0] for n in model.graph.node if n.name == "/model.10/linear/Gemm")
+    inferred = onnx.shape_inference.infer_shapes(model)
+    model.graph.output.append(next(v for v in inferred.graph.value_info if v.name == logits))
+
+  model, valid = simplify(model)
+  if not valid:
+    raise ValueError(f"Could not simplify {source}")
+  graph = model.graph
+  constants = {i.name: numpy_helper.to_array(i) for i in graph.initializer}
+  nodes = []
+  for node in graph.node:
+    attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+    x = node.input[0]
+    y = node.output[0]
+
+    def scalar(suffix, value):
+      name = node.name + suffix
+      graph.initializer.append(numpy_helper.from_array(np.array([value], np.float32), name))
+      return name
+
+    def op(kind, suffix, inputs, output=None):
+      name = node.name + suffix
+      nodes.append(helper.make_node(kind, inputs, [output or name], name=name))
+      return output or name
+
+    if node.op_type == "HardSigmoid":
+      scaled = op("Mul", "/scale", [x, scalar("/alpha", attrs.get("alpha", 0.2))])
+      biased = op("Add", "/bias", [scaled, scalar("/beta", attrs.get("beta", 0.5))])
+      op("Clip", "/clamp", [biased, scalar("/zero", 0), scalar("/one", 1)], y)
+    elif node.op_type == "Softplus":
+      # max(x, 0) + log(1 + exp(-abs(x))) avoids overflow for positive x.
+      absolute = op("Abs", "/abs", [x])
+      negative = op("Neg", "/neg", [absolute])
+      exponent = op("Exp", "/exp", [negative])
+      shifted = op("Add", "/onePlus", [exponent, scalar("/one", 1)])
+      logarithm = op("Log", "/log", [shifted])
+      positive = op("Relu", "/relu", [x])
+      op("Add", "/result", [logarithm, positive], y)
+    else:
+      if node.op_type == "Split" and len(node.input) == 2:
+        node.attribute.append(helper.make_attribute("split", constants[node.input[1]].tolist()))
+        del node.input[1:]
+      if node.op_type == "Reshape" and "allowzero" in attrs:
+        if attrs["allowzero"]:
+          raise ValueError(f"Unsupported literal zero in {node.name}")
+        node.attribute.remove(next(a for a in node.attribute if a.name == "allowzero"))
+      nodes.append(node)
+
+  del graph.node[:]
+  graph.node.extend(nodes)
+  next(opset for opset in model.opset_import if not opset.domain).version = 11
+  onnx.checker.check_model(model)
+  onnx.save(model, destination)
+
+
+if __name__ == "__main__":
+  parser = argparse.ArgumentParser(description=__doc__)
+  parser.add_argument("source", type=Path)
+  parser.add_argument("destination", type=Path)
+  args = parser.parse_args()
+  prepare(args.source, args.destination)

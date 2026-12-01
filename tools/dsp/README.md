@@ -43,3 +43,24 @@ PYTHONPATH="$PWD" python tools/dsp/vasm_calibration.py \
 ```
 
 The sampler selects 160 segments spread across the sorted recording paths, decodes the first cabin frame of each, reconstructs NV12, and applies the production side-crop function. Each raw file contains normalized little-endian float32 RGB in NHWC order. The input list uses paths relative to the output directory. Reserve separate segments for replay parity. On the test vehicle this produced 320 inputs, all finite and within [0, 1].
+
+## Experimental StarPilot model conversion
+
+The SNPE 1.59.0.3230 converter and quantizer produced DLCs that execute under the device's 1.61.0.3358 runtime. The conversion experiment used the [1.59 SDK snapshot](https://github.com/augsh/snpe/tree/d029f5972657b3c1ead215b9438dcc8bd85d2ed6), with Python 3.6 and ONNX 1.11 on Linux x86-64. SDK binaries are staged outside this tree.
+
+1. Run `prepare_onnx.py SOURCE OUTPUT` with Python 3.11, onnxsim 0.4.36, ONNX 1.16 and ONNX Runtime. It folds fixed-shape calculations, lowers activation operators and adapts constant splits for the older importer. For the numeric sign classifier it also exports the original logits used by the live reader.
+2. For each traffic sign detector, run `split_sign_detector.py OUTPUT HEADS DECODER` in the same environment. Convert HEADS to DLC. The CPU decoder consumes those spatial outputs in NCHW order and the original preprocessed image for STOP rejection.
+3. In the SDK environment run `snpe-onnx-to-dlc -i INPUT.onnx -o MODEL.dlc` and then `snpe-dlc-quantize --input_dlc MODEL.dlc --input_list input_list.txt --output_dlc MODEL_q.dlc` from the calibration directory, with appropriate model paths. Use calibration tensors from the particular model's production preprocessing.
+4. With the offroad listener running, use `snpe-net-run --use_dsp --container MODEL_q.dlc --input_list TEST_INPUTS --set_output_tensors OUTPUT_NAMES`. Supply the comma-separated graph output names, including intermediate classifier logits. SNPE's default output list omitted required heads in the experiment. Check the SNPE diagnostic log for accelerator execution.
+
+Single-input accelerator smoke tests on AGNOS 20.6.1 produced the following SNPE total inference times. These exclude CPU preprocessing, detector decoding, and any subsequent model calls.
+
+| Model | Total inference |
+| --- | ---: |
+| V-ASM | 20.9 ms |
+| Joint speed and STOP spatial heads | 25.1 ms |
+| STOP-only spatial heads | 14.4 ms |
+| Numeric speed classifier | 6.4 ms |
+| Sign identity verifier | 6.5 ms |
+
+The joint nine-head outputs and STOP-only two-head outputs decoded to finite arrays with the production shapes. These are experimental conversions. On the **320 calibration crops**, the initial V-ASM DLC disagreed with the original ONNX car-score thresholds on 6 crops at 0.79 and 7 crops at 0.94. Per-axis weight quantization with 32-bit biases reduced the 95th percentile absolute error from 0.203 to 0.147, with 7 and 6 disagreements respectively. Enhanced quantization increased error. These samples do not establish warning transitions on held-out drives or sign parity.
