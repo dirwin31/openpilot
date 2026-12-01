@@ -298,11 +298,15 @@ class MediaAudio:
       self._event('state', state=state, previous=self.state)
     self.state = state
     self.deadline = self.clock() + timeout if timeout else 0.0
+    if state == 'unavailable':
+      self.source.close()
 
   # ------------------------------------------------------------------ loop
   def service(self) -> None:
     if self.track_info is not None:
       self.track_info.service()
+    if self.state == 'unavailable':
+      return
     now = self.clock()
     if self.state == 'playing' and self.last_service is not None:
       self.max_gap = max(self.max_gap, now - self.last_service)

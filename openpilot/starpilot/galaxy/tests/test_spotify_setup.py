@@ -299,3 +299,24 @@ def test_alert_duck_level_saves_while_driving_and_defaults_on_old_config(owner):
   del raw['duck_level']
   layout.config.write_text(json.dumps(raw))
   assert preferences.load(layout).duck_level == 25
+
+
+def test_mute_comma_alerts_saves_while_driving_and_defaults_on_old_config(owner):
+  setup, state, layout, _ = owner
+  before = preferences.load(layout)
+  assert before.mute_comma_alerts is False
+  assert setup.status(SESSION)['preferences']['muteCommaAlerts'] is False
+  state['parked'] = False
+  for value in (True, False):
+    status = setup.save_preferences(SESSION, {'muteCommaAlerts': value})
+    assert status['preferences']['muteCommaAlerts'] is value
+    assert preferences.load(layout) == before
+    assert json.loads(layout.config.read_text())['mute_comma_alerts'] is value
+  for bad in (1, 'true', None):
+    with pytest.raises(SetupRejected):
+      setup.save_preferences(SESSION, {'muteCommaAlerts': bad})
+  assert preferences.load(layout).mute_comma_alerts is False
+  raw = json.loads(layout.config.read_text())
+  del raw['mute_comma_alerts']
+  layout.config.write_text(json.dumps(raw))
+  assert preferences.load(layout).mute_comma_alerts is False

@@ -187,6 +187,7 @@ assert.equal(SpotifyPage.computed.duckAlertsDesc.call({ duckLevelValue: 60 }), "
   assert.equal(page.duckLevelDraft, null)
 }
 assert.match(SpotifyPage.template, /aria-label="Car speaker alerts"[\s\S]*?<GalaxySettingRow class="gx-row--borderless"/)
+assert.match(SpotifyPage.template, /aria-label="Car speaker alerts"[\s\S]*?switchRow\('Mute comma speaker', setup\.preferences\.muteCommaAlerts[\s\S]*?muteCommaAlerts/)
 assert.match(SpotifyPage.template, /<div class="gx-row gx-row--stack">[\s\S]*?aria-label="Car alert volume"/)
 assert.match(SpotifyPage.template, /<div v-if="setup\.preferences\.duckAlerts" class="gx-row gx-row--stack">[\s\S]*?aria-label="Music level during alerts"/)
 assert.match(SpotifyPage.template, /class="gx-btn gx-btn--tonal"[\s\S]*?Play test alert/)

@@ -15,23 +15,45 @@ class AlertTap:
     self.cursor = 0
     self.sound = None
 
+  def connected(self) -> bool:
+    try:
+      if self.sock is None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.setblocking(False)
+      self.sock.connect(ADDRESS)
+      return True
+    except OSError:
+      if self.sock is not None:
+        self.sock.close()
+        self.sock = None
+      return False
+
   def capture(self, owner):
     sound, end = owner.current_sound, owner.current_sound_frame
     start = self.cursor if self.sound == sound and self.cursor <= end else 0
     self.sound, self.cursor = sound, end
     if end <= start or sound not in owner.loaded_sounds:
       return
+    if not self.connected():
+      return
     try:
-      if self.sock is None:
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-        self.sock.setblocking(False)
-      self.sock.connect(ADDRESS)
       samples = owner.loaded_sounds[sound]
       start = max(start, end - MAX_FRAMES)
       part = samples.take(np.arange(start, end), mode='wrap')
       self.sock.send((part * 32768).clip(-32768, 32767).astype('<i2').tobytes())
     except OSError:
-      pass  # Optional output, including when StarPort is disconnected.
+      if self.sock is not None:
+        self.sock.close()
+        self.sock = None
+
+
+def should_mute_comma_speaker(tap: AlertTap, *, layout=None) -> bool:
+  from openpilot.starpilot.soloist import paths, preferences
+  if not paths.enabled(layout):
+    return False
+  prefs = preferences.load(layout)
+  return (prefs.output == 'starport' and prefs.car_alerts and prefs.mute_comma_alerts
+          and prefs.alert_volume > 0 and tap.connected())
 
 
 class AlertMixer:

@@ -231,12 +231,12 @@ def test_rejections_and_timeouts_leave_projection_alone(audio):
   stream, session, source, now, _ = audio
   stream.service()
   stream.handle(4, ma.MSG_CHANNEL_OPEN_RESPONSE, {1: [0xFFFFFFFFFFFFFFFF]})  # -1 as a varint
-  assert stream.state == 'unavailable'
+  assert stream.state == 'unavailable' and source.closed
   other = ma.MediaAudio(Session(), 4, 0, Source(), lambda *a, **k: None, clock=lambda: now[0])
   other.service()
   now[0] += ma.STEP_TIMEOUT + 1
   other.service()
-  assert other.state == 'unavailable'
+  assert other.state == 'unavailable' and other.source.closed
 
 
 def test_ack_stall_gives_focus_back(audio):

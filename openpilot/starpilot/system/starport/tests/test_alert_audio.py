@@ -43,3 +43,43 @@ def test_alert_tap_and_preview_use_car_volume_and_restore_music(tmp_path, monkey
     mixer.sock.close()
     if tap.sock is not None:
       tap.sock.close()
+
+
+def test_mute_comma_speaker_requires_active_starport(tmp_path, monkeypatch):
+  from openpilot.starpilot.soloist import preferences
+  from openpilot.starpilot.soloist.paths import Layout
+
+  monkeypatch.chdir(tmp_path)
+  monkeypatch.setattr(alerts, 'ADDRESS', 'alerts.sock')
+  layout = Layout(tmp_path / 'soloist')
+  preferences.set_enabled(True, layout)
+  preferences.save(preferences.Preferences(output='starport', car_alerts=True, alert_volume=70, mute_comma_alerts=True), layout)
+  mixer = alerts.AlertMixer.open()
+  tap = alerts.AlertTap()
+  try:
+    assert alerts.should_mute_comma_speaker(tap, layout=layout) is True
+
+    preferences.save(preferences.Preferences(output='starport', car_alerts=True, alert_volume=0, mute_comma_alerts=True), layout)
+    assert alerts.should_mute_comma_speaker(tap, layout=layout) is False
+
+    preferences.save(preferences.Preferences(output='starport', car_alerts=True, alert_volume=70, mute_comma_alerts=False), layout)
+    assert alerts.should_mute_comma_speaker(tap, layout=layout) is False
+
+    preferences.save(preferences.Preferences(output='starport', car_alerts=False, alert_volume=70, mute_comma_alerts=True), layout)
+    assert alerts.should_mute_comma_speaker(tap, layout=layout) is False
+
+    preferences.save(preferences.Preferences(output='bluetooth', car_alerts=True, alert_volume=70, mute_comma_alerts=True), layout)
+    assert alerts.should_mute_comma_speaker(tap, layout=layout) is False
+
+    preferences.save(preferences.Preferences(output='starport', car_alerts=True, alert_volume=70, mute_comma_alerts=True), layout)
+    preferences.set_enabled(False, layout)
+    assert alerts.should_mute_comma_speaker(tap, layout=layout) is False
+
+    preferences.set_enabled(True, layout)
+    assert alerts.should_mute_comma_speaker(tap, layout=layout) is True
+    mixer.sock.close()
+    assert alerts.should_mute_comma_speaker(tap, layout=layout) is False
+  finally:
+    mixer.sock.close()
+    if tap.sock is not None:
+      tap.sock.close()

@@ -81,6 +81,8 @@ def check_selfdrive_timeout_alert(sm):
 
 
 class Soundd:
+  comma_speaker_muted: bool = False
+
   def __init__(self, params=None, pack_root=PACK_ROOT):
     self.volume_params = params if params is not None else Params()
     migrate_removed_selection(self.volume_params, pack_root)
@@ -106,6 +108,8 @@ class Soundd:
     self.reported_output_underflows = 0
     self.stream_report_at = None
     self.native_audio = None
+    self.comma_speaker_muted = False
+    self.mute_read_at = 0.0
     self.axis_alerts = AxisAlerts()
     self._cp_checked = False
     self._refresh_car_fingerprint()
@@ -152,6 +156,8 @@ class Soundd:
     gain = ambient if key is None else effective_volume(
       key, self.saved_volumes.get(key), ambient,
       immediate_ramp=self.current_volume if producing_alert in (AudibleAlert.warningSoft, AudibleAlert.warningImmediate) else None)
+    if self.comma_speaker_muted:
+      gain = 0.0
     return ret * gain
 
   def _refresh_car_fingerprint(self) -> None:
@@ -175,6 +181,14 @@ class Soundd:
     self.volume_read_at = now
     self._refresh_car_fingerprint()
     self.saved_volumes = {key: read_volume(self.volume_params, key).value for key, _, _ in VOLUMES}
+
+  def refresh_comma_speaker_mute(self, now: float, alert_tap) -> None:
+    """Check StarPort speaker-mute state from the service loop, never the audio callback."""
+    if now - self.mute_read_at < 0.25:
+      return
+    self.mute_read_at = now
+    from openpilot.starpilot.audio.starport_alerts import should_mute_comma_speaker
+    self.comma_speaker_muted = should_mute_comma_speaker(alert_tap)
 
   def callback(self, data_out: np.ndarray, frames: int, time, status) -> None:
     data_out[:frames, 0] = self.get_sound_data(frames)
@@ -304,6 +318,7 @@ class Soundd:
         alert_tap.capture(self)
         self.log_pending_stream_status(stream)
         self.refresh_saved_volumes(time.monotonic())
+        self.refresh_comma_speaker_mute(time.monotonic(), alert_tap)
         self.load_sounds()
 
         # freeze volume during alerts to avoid mic feedback increasing volume
