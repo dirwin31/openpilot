@@ -2258,7 +2258,9 @@ class BirdsEyeRenderer(Widget):
     rgb = CURVE_CONTROLLING if curve.controlling else CURVE_CEILING if curve.ceiling else CURVE_CANDIDATE
     pts = bem.car_to_widget(bem.segment_quad(x, y, heading, 0.5, PATH_WIDTH * 1.9), rect, view=view)
     unit = 'km/h' if self.metric else 'mph'
-    text = f"Curve {bem.speed_text(curve.speed_mps, self.metric)} {unit} in {bem.distance_label(curve.distance, self.metric)}"
+    text = f"Curve {bem.speed_text(curve.speed_mps, self.metric)} {unit}"
+    if round(curve.distance * (1 if self.metric else bem.YARDS_PER_METER)) > 0:
+      text += f" in {bem.distance_label(curve.distance, self.metric)}"
     size = self._font_size(rect) * SUBLABEL_SCALE
     w, h = self.text.measure(text, size)
     # Left of the bar: lead labels sit right of their cars, so the two rarely meet.

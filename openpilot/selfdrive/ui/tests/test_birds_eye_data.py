@@ -313,6 +313,11 @@ def test_curve_mark_draws_a_bar_and_its_speed_tag(monkeypatch):
   stop = _op_points(bars[0])
   assert stop[:, 0].mean() == pytest.approx(20.0) and np.ptp(stop[:, 1]) == pytest.approx(ber.PATH_WIDTH * 1.5), 'across the path end, in meters'
   assert set(drawn) == {'Curve 65 km/h in 40 m'}, 'the tag reads the curve speed (18 m/s) and where it binds'
+  drawn.clear()
+  view.metric = False
+  view.ingest(curve=ber.CurveMark(18.0, 0.2, True, True))
+  view._curve_label(view.scene, RECT, reference.view)
+  assert set(drawn) == {'Curve 40 mph'}
   curve = _op_points(bars[1])
   assert curve[:, 0].mean() == pytest.approx(ber.EGO_FRONT + ber.CURVE_PIN), 'pinned ahead, not slid to the binding distance'
 
