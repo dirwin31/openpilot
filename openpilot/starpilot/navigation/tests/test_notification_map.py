@@ -748,3 +748,15 @@ def test_sided_ramp_entry_ends_after_travel_on_the_link():
   assert drive_leg(LocalMapCorroborator(), step, approach + link * 12).reason == 'stepPassed'
   assert drive_leg(LocalMapCorroborator(), step, approach + link * 2 + approach).reason != 'stepPassed'
   assert drive_leg(LocalMapCorroborator(), step, link * 12).reason != 'stepPassed'
+
+
+def test_street_display_requires_travel_onto_target_in_the_expected_direction():
+  local_map = LocalMapCorroborator()
+  step = iphone_step(maneuverModifier='left')
+  for second, road, heading, speed, expected in (
+      (0, 'Main St', 10, 6, False), (1, 'Main St', 10, 0, False),
+      (2, 'Oak Hill Blvd', 95, 6, False), (3, 'Oak Hill Blvd', 285, 6, False),
+      (4, 'Oak Hill Blvd', 285, 0, False), (5, 'Oak Hill Blvd', 285, 6, False),
+      (6, 'Oak Hill Blvd', 285, 6, False), (7, 'Oak Hill Blvd', 285, 6, True)):
+    live(local_map, second, [branch()], roadName=road, highwayClass='residential')
+    assert local_map.street_card_complete(step, (NOW + second * 10**9, None, speed, heading)) is expected

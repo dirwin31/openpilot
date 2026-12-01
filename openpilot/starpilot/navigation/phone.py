@@ -246,7 +246,7 @@ class RouteAgreement:
 
 
 def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False, phone_enabled=True,
-                      diagnostics=None, local_map=None, speed=None, agreement=None):
+                      diagnostics=None, local_map=None, speed=None, agreement=None, fix=None):
   def rejected(reason):
     if diagnostics is not None:
       diagnostics['reason'] = reason
@@ -279,7 +279,7 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
     diagnostics['mapReason'] = resolved.reason
     diagnostics['detail'] = (phone.get('maneuverType', ''), phone.get('maneuverModifier', ''), phone.get('distanceMeters'),
                              resolved.kind, resolved.side, round(resolved.distance))
-  from openpilot.starpilot.navigation.wire import PHONE_CONTROL_AGE_NS, PHONE_SOURCE_PREFIX
+  from openpilot.starpilot.navigation.wire import IPHONE_SOURCE, PHONE_CONTROL_AGE_NS, PHONE_SOURCE_PREFIX
   # Turn speed and turn assist need a fresh observation and a junction the map agrees on; they then run on
   # that junction's distance and fix time, not the notification's rounded one.
   controlled = bool(resolved.control and drive_id > 0 and drive_id <= resolved.anchor_ns <= now_ns and
@@ -302,6 +302,8 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
       return rejected('passedManeuver')
     if driven is not None:
       instruction = {**instruction, 'distanceMeters': max(0., instruction['distanceMeters'] - driven)}
+  completed = (phone.get('source') == IPHONE_SOURCE and until_passed and local_map is not None and
+               local_map.street_card_complete(phone, fix))
   source = PHONE_SOURCE_PREFIX + phone.get('source', 'googleMaps')
   return {**mapbox, 'sessionId': source + ':' + phone['session'], 'revision': str(phone['sequence']),
           'enabled': True, 'status': 'guiding', 'source': source, 'frameMonoTime': now_ns,
@@ -309,4 +311,4 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
           'distanceKnown': controlled or exit_distance is not None or phone.get('distanceMeters') is not None,
           'totalsKnown': phone.get('remainingMeters') is not None and phone.get('remainingSeconds') is not None,
           'destinationName': '', 'route': [], 'nextManeuver': {}, 'controlValid': controlled,
-          'instruction': instruction}
+          **({'phoneCardState': 'completed'} if completed else {}), 'instruction': instruction}

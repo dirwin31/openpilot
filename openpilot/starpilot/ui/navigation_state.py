@@ -39,6 +39,8 @@ def navigation_display(message, *, now_ns: int, drive_id: int, v_ego: float | No
     return None
   try:
     phone = is_phone_navigation(message)
+    if is_iphone_navigation(message) and getattr(message, 'phoneCardState', '') == 'completed':
+      return None
     if phone:
       from openpilot.starpilot.navigation.phone import OBSERVATION_NS, STEP_NS
       limit = STEP_NS if is_iphone_navigation(message) else OBSERVATION_NS
