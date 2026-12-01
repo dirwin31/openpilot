@@ -305,6 +305,7 @@ class MapUnderlay:
     self._reader, self._feed, self.clock = reader, feed, clock
     self.decorate = None
     self.geometry: dict = {}
+    self._bearing_at = -math.inf
     self._bearing: float | None = None
     self._fix = None
     self._read_at = -math.inf
@@ -351,7 +352,11 @@ class MapUnderlay:
       return None
     speed = fix.speed if math.isfinite(fix.speed) else 0.0
     if fix.bearing is not None and math.isfinite(fix.bearing) and (speed >= MIN_BEARING_SPEED or self._bearing is None):
-      self._bearing = math.radians(fix.bearing)
+      target = math.radians(fix.bearing)
+      delta = math.remainder(target - (self._bearing or 0.0), math.tau)
+      dt = max(0.0, now - self._bearing_at)
+      self._bearing = target if self._bearing is None else self._bearing + delta * -math.expm1(-dt / 0.55)
+    self._bearing_at = now
     if self._bearing is None:
       self._car = None
       return None
