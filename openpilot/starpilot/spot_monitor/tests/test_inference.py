@@ -255,3 +255,17 @@ def test_dsp_confirmation_uses_same_blob_and_keeps_worker_available(tiny_model):
     assert actual == pytest.approx(expected)
     assert (cpu.blob is dsp.blob) == confirm
     assert model.dsp is dsp and not model.dsp_error
+  cpu.blob = None
+  dsp.output = np.array([[0.4, 0.6, 0.0]])
+  assert model.infer_nv12(frame, width=32, height=32, annotation=annotation, side="left",
+                          confirmation_range=(0.7, 0.99)) == pytest.approx(0.6)
+  assert cpu.blob is None
+
+
+def test_state_confirmation_range_covers_warning_on_and_off_points():
+  assert inference.state_confirmation_range(False, 0.94) == pytest.approx((0.70, 0.99))
+  assert inference.state_confirmation_range(True, 0.94) == (0.2, 0.99)
+  assert inference.state_confirmation_range(False, 0.8) == pytest.approx((0.56, 0.99))
+  off_point = 0.94 - 0.15
+  low, high = inference.state_confirmation_range(True, 0.94)
+  assert low < off_point < high

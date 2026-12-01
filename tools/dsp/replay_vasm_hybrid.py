@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference, _score, needs_cpu_confirmation
+from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference, _score, needs_cpu_confirmation, state_confirmation_range
 from openpilot.starpilot.spot_monitor.policy import WarningPolicy
 from replay_net import ReplayNet
 
@@ -22,6 +22,7 @@ def main():
   parser.add_argument("output", type=Path)
   parser.add_argument("--low", type=float, default=0.05)
   parser.add_argument("--high", type=float, default=0.99)
+  parser.add_argument("--state-aware", action="store_true", help="use the driving range for each warning state")
   args = parser.parse_args()
   if not 0 <= args.low < args.high <= 1:
     parser.error("Expected 0 <= low < high <= 1")
@@ -45,7 +46,8 @@ def main():
       start = time.perf_counter()
       host_start = time.process_time()
       dsp_score = _score(worker, blob)
-      confirm = needs_cpu_confirmation(dsp_score, (args.low, args.high))
+      band = state_confirmation_range(policy.active[row["side"]], trace["confidence"]) if args.state_aware else (args.low, args.high)
+      confirm = needs_cpu_confirmation(dsp_score, band)
       score = _score(model.net, blob) if confirm else dsp_score
       elapsed = time.perf_counter() - start
       host_cpu += time.process_time() - host_start
