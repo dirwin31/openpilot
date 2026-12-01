@@ -306,3 +306,14 @@ def test_sign_jitter_is_held_without_delaying_a_new_sign():
   assert view._sign_x('B', 155.) == 155.
   clock.t += 0.05
   assert 140. < view._sign_x('A', 148.) < 148.
+
+
+def test_heading_eases_across_north():
+  clock = _Clock()
+  feed = _Feed(_fix(bearing=359.0))
+  underlay = bm.MapUnderlay(reader=_Reader([_north_south_tile()]), feed=feed, clock=clock)
+  underlay.update()
+  feed.fix = _fix(bearing=1.0, at=100.2)
+  clock.t = 100.2
+  bearing = underlay.update()[0][1][2]
+  assert 359.0 < math.degrees(bearing) < 360.0

@@ -632,3 +632,14 @@ def test_path_rails_taper_and_aligned_route_shows_on_both_sides():
   points = _op_points(route)
   assert points[:, 1].min() < -ber.PATH_WIDTH / 2 and points[:, 1].max() > ber.PATH_WIDTH / 2
   assert not view._route_approximate
+
+
+def test_route_matches_offset_road_and_ignores_cross_street():
+  from openpilot.selfdrive.ui.onroad.birds_eye_renderer import BirdsEyeRenderer
+  route = np.column_stack((np.arange(40.0), np.zeros(40)))
+  crossing = np.array([[[20., -30.], [20., 30.]]])
+  parallel = np.array([[[0., 3.], [39., 3.]]])
+  matched, = BirdsEyeRenderer._match_route([route], [parallel, crossing])
+  np.testing.assert_allclose(matched, route + [0., 3.])
+  unmatched, = BirdsEyeRenderer._match_route([route], [crossing])
+  np.testing.assert_array_equal(unmatched, route)

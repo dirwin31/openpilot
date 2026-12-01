@@ -248,7 +248,7 @@ NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2
              'slightleft': -0.6, 'left': -1.35, 'sharpleft': -2.2}  # rad, right-positive
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
 MAP_FILL = {0: (47, 51, 61), 1: (40, 44, 53), 2: (33, 36, 44), 3: (42, 46, 56), 4: (27, 30, 38)}       # the map's roads: dark asphalt on the black background
-MAP_EDGE = {0: (150, 158, 176), 1: (130, 138, 156), 2: (112, 120, 138), 3: (112, 120, 138), 4: (92, 99, 114)}  # curbs, by class
+MAP_EDGE = {0: (67, 71, 81), 1: (56, 60, 70), 2: (43, 46, 54), 3: (53, 57, 67), 4: (34, 37, 45)}  # curbs, by class
 MAP_EDGE_WIDTH = 0.35         # m of curb each side of a map road
 MAP_EDGE_KEY = 10             # layer key offset: road class + this is that class's curb layer
 MAP_ALPHA = 255
@@ -352,17 +352,11 @@ UNDERGLOW = (0.55, 0.45, 0.9, 85)  # m beyond the ego's body, its blur, its corn
 BRAKE_GLOW = (0.9, 0.8, 1.1, 70)   # m half length and half width of the red light a braking car throws behind it, blur, alpha
 # The GPU pass's map, styled like a navigation map on black: (fill, edge or None, width scale) by road class. The road
 # hierarchy reads at a glance; the model's own road is drawn opaque over it.
-GPU_MAP_STYLE = {
-  0: ((104, 110, 122), (150, 156, 168), 1.15),  # motorway: lightest and widest
-  1: ((92, 98, 110), (132, 138, 150), 1.2),     # major
-  2: ((78, 83, 94), (110, 116, 128), 1.25),     # street
-  3: ((88, 94, 106), (124, 130, 142), 1.2),     # link
-  4: ((62, 66, 76), None, 1.3),                 # minor: darkest and narrowest
-}
+GPU_MAP_STYLE = {c: (fill, MAP_EDGE[c] if c != 4 else None, 1.0) for c, fill in MAP_FILL.items()}
 GPU_ROUTE_WIDTH, GPU_ROUTE_ALPHA = 1.3, 150  # m: a thin line like a navigation app's, see-through
 GPU_ROUTE_RGB, GPU_ROUTE_CASING = (130, 185, 255), (80, 130, 215)
 GPU_ROUTE_CASING_WIDTH = 0.35                 # m of darker casing either side
-ROUTE_SNAP_M = 20.0                           # m: the route is moved onto the map road it follows, within this
+ROUTE_SNAP_M = 6.0                           # m: the route is moved onto the map road it follows, within this
 ROUTE_SNAP_COS = math.cos(math.radians(35.0))  # and only onto a road heading within this of the route's
 GPU_PATH_ALPHA = 0.8                          # the path, toned down: the map is the context, the path a guide on it
 ROAD_NAME_ALPHA = 200
@@ -1389,8 +1383,8 @@ class BirdsEyeRenderer(Widget):
     now = self.clock()
     dt = 0.0 if self._camera_time is None else min(0.1, max(0.0, now - self._camera_time))
     self._camera_time = now
-    target = max(-0.08, min(0.08, 0.40 * self._heading_at(self.scene, min(35.0, 0.4 * x_max)))) if self.scene.valid else 0.0
-    self._camera_yaw += (target - self._camera_yaw) * -math.expm1(-dt / 0.60)
+    target = max(-0.03, min(0.03, 0.18 * self._heading_at(self.scene, min(35.0, 0.4 * x_max)))) if self.scene.valid else 0.0
+    self._camera_yaw += (target - self._camera_yaw) * -math.expm1(-dt / 1.0)
     yaw = round(self._camera_yaw, 3)
     key = (float(rect.x), float(rect.y), float(rect.width), float(rect.height), x_max, self.config, yaw)
     view = self._cached('view', key, lambda: bem.view_params(rect, bem.zoomed_config(self.config, x_max), yaw=yaw))
@@ -2498,7 +2492,7 @@ class BirdsEyeRenderer(Widget):
     route = underlay.route(nav.route)
     if route is None:
       return []
-    return self._route_ops(scene, *route, lateral if self._map_locked else 0.0, turn if self._map_locked else 0.0, x_max)
+    return self._route_ops(scene, *route, lateral if self._map_vis else 0.0, turn if self._map_vis else 0.0, x_max, placed)
 
   def _buildings(self, view) -> None:
     """3D buildings from the map, extruded from their footprints and placed like the road lines. Drawn after the
@@ -2597,16 +2591,62 @@ class BirdsEyeRenderer(Widget):
     finally:
       _raw.rlSetMatrixModelview(camera)
 
-  def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float) -> list:
+  @staticmethod
+  def _match_route(lines, parts):
+    if not parts:
+      return lines
+    segs = np.concatenate(parts)
+    seg_lo, seg_hi = segs.min(axis=1), segs.max(axis=1)
+    out = []
+    for line in lines:
+      if len(line) < 2:
+        out.append(line)
+        continue
+      d = np.gradient(line, axis=0)
+      d /= np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-6)[:, None]
+      offset = np.zeros_like(line)
+      ok = np.zeros(len(line), dtype=bool)
+      for lo in range(0, len(line), 16):  # short runs, each against only the segments boxed around it
+        p, pd = line[lo:lo + 16], d[lo:lo + 16]
+        inside = np.all((seg_hi > p.min(axis=0) - ROUTE_SNAP_M) & (seg_lo < p.max(axis=0) + ROUTE_SNAP_M), axis=1)
+        if not inside.any():
+          continue
+        a, b = segs[inside, 0], segs[inside, 1]
+        ab = b - a
+        length2 = np.maximum((ab ** 2).sum(axis=1), 1e-9)
+        unit = ab / np.sqrt(length2)[:, None]
+        t = np.clip(((p[:, None, :] - a[None]) * ab[None]).sum(axis=2) / length2[None], 0.0, 1.0)
+        foot = a[None] + t[..., None] * ab[None]
+        dist = np.hypot(*(foot - p[:, None, :]).transpose(2, 0, 1))
+        dist[np.abs(pd @ unit.T) < ROUTE_SNAP_COS] = np.inf  # a road the other way (a cross street) is never picked
+        best = dist.argmin(axis=1)
+        rows = np.arange(len(p))
+        hit = dist[rows, best] < ROUTE_SNAP_M
+        ok[lo:lo + 16] = hit
+        offset[lo:lo + 16][hit] = foot[rows[hit], best[hit]] - p[hit]
+      if ok.any():
+        kernel = np.ones(9) / 9  # eased, so the line doesn't jog where the nearest road changes
+        for c in (0, 1):
+          offset[:, c] = np.convolve(np.pad(offset[:, c], 4, mode='edge'), kernel, mode='valid')
+        out.append(line + offset)
+      else:
+        out.append(line)
+    return out
+
+  def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float, tiles=()) -> list:
     """Blue route shoulders around the model path; dashed amber when GPS placement is approximate."""
     from openpilot.starpilot.ui.birds_eye_map import to_car
-    if self._route_dense[0] is not anchor:
+    key = (id(anchor), tuple(id(tile) for tile, _ in tiles))
+    if self._route_dense[0] != key:
+      lines = [_densify(np.asarray(line, dtype=np.float64), ROUTE_STEP).copy() for _, line in anchor.lines if len(line) >= 2]
+      parts = [tile.segments + (np.asarray(pose[:2]) - tile_pose[:2]) for tile, tile_pose in tiles if len(tile.segments)]
       pieces = []
-      for _, line in anchor.lines:
-        points = _densify(np.asarray(line), ROUTE_STEP)
+      for points in self._match_route(lines, parts):
+        if len(points) > 2:
+          points[1:-1] = 0.75 * points[1:-1] + 0.125 * (points[:-2] + points[2:])
         along = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
         pieces.append((points, (along % 14.0) < 9.0))
-      self._route_dense = anchor, pieces
+      self._route_dense = key, pieces, anchor, tuple(tile for tile, _ in tiles)
     placed = [(to_car(points, *pose, lateral, turn), dash) for points, dash in self._route_dense[1]]
     aligned = self._map_locked and any(np.any((np.abs(car[:, 0]) < 4) & (np.abs(car[:, 1]) < 6)) for car, _ in placed)
     rgb = GPU_ROUTE_RGB if aligned else (245, 185, 91)
