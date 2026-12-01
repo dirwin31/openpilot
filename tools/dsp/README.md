@@ -32,3 +32,14 @@ On the offroad device checkout at `949e4a9638`, the first 32 decoded 1344×760 f
 | Sign reader | 326.0 ms counted detector/classifier forwards | 30.6 ms remainder of observe |
 
 Network execution dominated this short replay. Offroad CPU power state, the recorded resolution, and the particular scenes limit comparisons with live driving. The historical DLC timing above cannot predict the DSP latency of either StarPilot model. Conversion, calibrated quantization, replay parity and shadow evaluation remain pending.
+
+## V-ASM calibration inputs
+
+Run from a checkout with the camera dependencies available. Supply saved cabin segments and the V-ASM preferences containing the vehicle's configured polygons.
+
+```sh
+PYTHONPATH="$PWD" python tools/dsp/vasm_calibration.py \
+  /data/media/0/realdata /data/params/d/VASMPreferences /data/tmp/vasm-calibration
+```
+
+The sampler selects 160 segments spread across the sorted recording paths, decodes the first cabin frame of each, reconstructs NV12, and applies the production side-crop function. Each raw file contains normalized little-endian float32 RGB in NHWC order. The input list uses paths relative to the output directory. Reserve separate segments for replay parity. On the test vehicle this produced 320 inputs, all finite and within [0, 1].
