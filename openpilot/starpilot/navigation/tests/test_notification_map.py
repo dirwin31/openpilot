@@ -739,3 +739,12 @@ def test_numbered_exit_distance_is_display_only(label, known):
   assert selected['distanceKnown'] is known and not selected['controlValid']
   if known:
     assert selected['instruction']['distanceMeters'] == 400
+
+
+def test_sided_ramp_entry_ends_after_travel_on_the_link():
+  step = iphone_step(maneuverType='on ramp', maneuverModifier='slightRight')
+  approach = [('primary', {'roadName': 'Main Street'})]
+  link = [('motorwayLink', {})]
+  assert drive_leg(LocalMapCorroborator(), step, approach + link * 12).reason == 'stepPassed'
+  assert drive_leg(LocalMapCorroborator(), step, approach + link * 2 + approach).reason != 'stepPassed'
+  assert drive_leg(LocalMapCorroborator(), step, link * 12).reason != 'stepPassed'

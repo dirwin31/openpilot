@@ -52,7 +52,11 @@ def completion(row, road, speed, now):
   if matched:
     link = str(road.highwayClass).endswith('Link')
     if kind in ('on ramp', 'off ramp'):
-      target = row.get('saw_link', False) and not link
+      if kind == 'on ramp' and row['fields'].get('maneuverModifier'):
+        target = row.get('saw_nonlink', False) and str(road.highwayClass) in ('motorwayLink', 'trunkLink')
+      else:
+        target = row.get('saw_link', False) and not link
+      row['saw_nonlink'] = row.get('saw_nonlink', False) or not link
       row['saw_link'] = row.get('saw_link', False) or link
     else:
       names = [road.roadName, road.wayName, *road.wayRef.split(';')]
