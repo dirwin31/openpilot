@@ -247,7 +247,7 @@ NAV_LANES_RANGE = (15.0, 55.0)
 NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2.2, 'uturn': -2.8,
              'slightleft': -0.6, 'left': -1.35, 'sharpleft': -2.2}  # rad, right-positive
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
-MAP_FILL = (34, 38, 46)       # the map's roads: dark asphalt on the black background
+MAP_FILL = {0: (47, 51, 61), 1: (40, 44, 53), 2: (33, 36, 44), 3: (42, 46, 56), 4: (27, 30, 38)}       # the map's roads: dark asphalt on the black background
 MAP_EDGE = {0: (150, 158, 176), 1: (130, 138, 156), 2: (112, 120, 138), 3: (112, 120, 138), 4: (92, 99, 114)}  # curbs, by class
 MAP_EDGE_WIDTH = 0.35         # m of curb each side of a map road
 MAP_EDGE_KEY = 10             # layer key offset: road class + this is that class's curb layer
@@ -310,12 +310,12 @@ LANE_HEADING_PROB = 0.3  # an ego lane line needs this probability to steer the 
 LAT_ACTIVE_LANE = (52, 216, 104)  # ego lane lines while lateral control is active
 LANE_CENTERING_LANE = (0, 176, 220)  # = lane_feedback.BLUE, while the lane-centering correction applies
 
-THROTTLE = ((65, 156, 244), (99, 179, 248))
-NO_THROTTLE = ((242, 242, 242), (242, 242, 242))
+THROTTLE = ((159, 100, 245), (193, 153, 255))
+NO_THROTTLE = ((187, 166, 220), (212, 194, 237))
 
 BACKGROUND = (12, 16, 22)
-ROAD = (40, 46, 54)                   # the road surface between the edges
-PANEL_FILL = (27, 20, 56, 235)        # the overlay card over the camera: the StarPilot widget wash
+ROAD = (54, 57, 66)                   # the road surface between the edges
+PANEL_FILL = (20, 21, 22, 235)
 PANEL_RADIUS = 28                     # px, the overlay panel's corner radius
 LINE_ALPHA_STEP = 0.1                 # each line's soft end: strips within +/-5 % of a linear fade
 PATH_ALPHA_STEP = 0.04                # the path's stepped fade: each strip within +/-2 % of the smooth alpha
@@ -334,9 +334,9 @@ STOP_RED = (240, 64, 56)
 HARD_BRAKE_HZ = 2.0
 GHOST_OUTLINE = 0.12                  # m, the lane-change ghost's outline width
 SHADOW_ALPHA = 70
-EGO_BODY, EGO_GLASS = (228, 233, 242), (40, 50, 68)
-EGO_LIGHT, EGO_BRAKE = (72, 16, 16), (255, 40, 30)    # the ego's tail lights: idle (dim), braking (bright)
-LEAD_GLASS, LEAD_LIGHT = (52, 60, 76), (86, 20, 20)
+EGO_BODY, EGO_GLASS = (205, 212, 233), (39, 48, 72)
+EGO_LIGHT, EGO_BRAKE = (174, 43, 60), (255, 57, 39)    # the ego's tail lights: idle (dim), braking (bright)
+LEAD_GLASS, LEAD_LIGHT = (64, 70, 87), (113, 37, 43)
 BRAKE_LIGHT_ACCEL = -0.7              # m/s^2: the ego's tail lights also light below this measured or commanded deceleration
 BLINKER = (255, 168, 28)
 BLINKER_HZ = 1.5
@@ -1389,8 +1389,8 @@ class BirdsEyeRenderer(Widget):
     now = self.clock()
     dt = 0.0 if self._camera_time is None else min(0.1, max(0.0, now - self._camera_time))
     self._camera_time = now
-    target = max(-0.08, min(0.08, 0.35 * self._heading_at(self.scene, 20.0))) if self.scene.valid else 0.0
-    self._camera_yaw += (target - self._camera_yaw) * -math.expm1(-dt / 0.45)
+    target = max(-0.08, min(0.08, 0.40 * self._heading_at(self.scene, min(35.0, 0.4 * x_max)))) if self.scene.valid else 0.0
+    self._camera_yaw += (target - self._camera_yaw) * -math.expm1(-dt / 0.60)
     yaw = round(self._camera_yaw, 3)
     key = (float(rect.x), float(rect.y), float(rect.width), float(rect.height), x_max, self.config, yaw)
     view = self._cached('view', key, lambda: bem.view_params(rect, bem.zoomed_config(self.config, x_max), yaw=yaw))
@@ -2000,7 +2000,7 @@ class BirdsEyeRenderer(Widget):
       return (205, 210, 222), 150 * a
     blend = self._throttle_blend
     rgb = tuple(n + (th - n) * blend for n, th in zip(NO_THROTTLE[0], THROTTLE[0], strict=True))
-    return rgb, 210 * a
+    return rgb, 178 * a
 
   def _build_path(self, scene, reference: Reference, end: float) -> PathDraw:
     """The path from just ahead of the ego to `end` as a ground-plane ribbon in meters, ending softly over its last
@@ -2047,13 +2047,16 @@ class BirdsEyeRenderer(Widget):
 
   @staticmethod
   def _curve_edge(scene, xs, left, right, factor) -> list:
-    """A brighter band along the path's outer edge where |curvature| >= bem.CURVE_MARK (right turn: the left edge)."""
+    """Taper both rails into the distance and emphasize the outside edge on tight bends."""
+    width = (0.095 * np.clip(1.0 - (xs - xs[0]) / max(1.0, xs[-1] - xs[0]), 0.0, 1.0))[:, None]
+    inset = (right - left) * width
+    tint = (233, 218, 255, 175 * float(factor[0]))
+    ops = [_strip(bem.strip_points(left, left + inset), tint), _strip(bem.strip_points(right - inset, right), tint)]
     curvature = scene.path_curvature
     if curvature is None or not (np.abs(np.nan_to_num(curvature)) >= bem.CURVE_MARK).any():
-      return []
+      return ops
     ok = np.isfinite(curvature)
     kappa = np.interp(xs, scene.grid[ok], scene.path_curvature[ok], left=0.0, right=0.0)
-    ops = []
     for sign in (1, -1):
       mark = sign * kappa >= bem.CURVE_MARK
       outer, other = (left, right) if sign > 0 else (right, left)
@@ -2090,9 +2093,8 @@ class BirdsEyeRenderer(Widget):
       sat = np.minimum(np.abs(acc * 1.5), 1)
       light = np.interp(sat, [0, 1], [0.95, 0.62])
       return self._rows(bem.hls_to_rgb(hue, light, sat) * 255, 215 * a, t.size)
-    blend = self._throttle_blend
-    rgb = np.array([n + (th - n) * blend for n, th in zip(NO_THROTTLE[0], THROTTLE[0], strict=True)])
-    rows = self._rows(rgb, 210 * a, t.size)
+    rgb, alpha = self._path_rgb_alpha(scene)
+    rows = self._rows(rgb, alpha, t.size)
     if accel.size == t.size:
       acc = np.nan_to_num(accel)[:, None]
       warm = np.clip(-acc / PLAN_TINT_FULL, 0, 1)
@@ -2567,7 +2569,7 @@ class BirdsEyeRenderer(Widget):
     from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
     a = int(MAP_ALPHA * self.opacity * self._map_vis)
     if self._map_colours[0] != a:
-      colours = {c: _ccolor(_rgba(MAP_FILL, a)) for c in MAP_EDGE}
+      colours = {c: _ccolor(_rgba(MAP_FILL[c], a)) for c in MAP_EDGE}
       colours.update({MAP_EDGE_KEY + c: _ccolor(_rgba(rgb, a)) for c, rgb in MAP_EDGE.items()})
       self._map_colours = a, colours
     colours = self._map_colours[1]
@@ -2596,7 +2598,7 @@ class BirdsEyeRenderer(Widget):
       _raw.rlSetMatrixModelview(camera)
 
   def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float) -> list:
-    """Purple route shoulders around the model path; dashed amber when GPS placement is approximate."""
+    """Blue route shoulders around the model path; dashed amber when GPS placement is approximate."""
     from openpilot.starpilot.ui.birds_eye_map import to_car
     if self._route_dense[0] is not anchor:
       pieces = []
@@ -2607,7 +2609,7 @@ class BirdsEyeRenderer(Widget):
       self._route_dense = anchor, pieces
     placed = [(to_car(points, *pose, lateral, turn), dash) for points, dash in self._route_dense[1]]
     aligned = self._map_locked and any(np.any((np.abs(car[:, 0]) < 4) & (np.abs(car[:, 1]) < 6)) for car, _ in placed)
-    rgb = (177, 122, 245) if aligned else (245, 185, 91)
+    rgb = GPU_ROUTE_RGB if aligned else (245, 185, 91)
     rgba = _rgba(rgb, 200 * self.opacity)
     ops = []
     for car, dash in placed:

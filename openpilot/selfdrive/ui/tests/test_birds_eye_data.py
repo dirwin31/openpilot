@@ -481,7 +481,7 @@ def test_plan_accel_lands_on_the_grid_by_distance_and_tints_the_path():
   view.scene.plan_accel = np.interp(view.scene.grid, grid, np.nan_to_num(accel))
   assert view._per_vertex_path(view.scene)
   rows = view._path_rows(view.scene, np.linspace(0, 1, 3), np.array([-2.0, 0.0, 1.0]))
-  assert rows[0, 0] > rows[0, 1] and rows[2, 1] > rows[2, 0], 'warm where it slows, green elsewhere'
+  assert rows[0, 0] > rows[0, 2] and tuple(rows[2, :3]) == ber.THROTTLE[0], 'warm where it slows, violet elsewhere'
   assert tuple(rows[1]) == tuple(rows[2]), 'speeding up keeps the normal path colour'
   view.scene.plan_accel = np.full(view.scene.grid.shape, 0.2)
   assert not view._per_vertex_path(view.scene), 'a gentle plan leaves the path one colour'
@@ -615,3 +615,20 @@ def test_ego_brake_lights_follow_openpilot_braking():
   assert view.scene.braking, 'openpilot commanding a stop lights them'
   view.ingest(None, None, SimpleNamespace(**{**vars(car), 'aEgo': -0.9}))
   assert view.scene.braking, 'a measured deceleration lights them'
+
+
+def test_path_rails_taper_and_aligned_route_shows_on_both_sides():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  view, _ = _renderer_with_scene()
+  _, path = _layers(view)
+  rails = [_op_points(op).reshape(-1, 2, 2) for op in path.curve_edge[:2]]
+  for rail in rails:
+    assert np.linalg.norm(rail[0, 1] - rail[0, 0]) > 0.0
+    np.testing.assert_allclose(rail[-1, 0], rail[-1, 1])
+  anchor = SimpleNamespace(lines=[(0, np.array([[-20.0, 0.0], [90.0, 0.0]]))])
+  view._map_locked = True
+  route, = view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 100.0)
+  assert (route[3].r, route[3].g, route[3].b) == ber.GPU_ROUTE_RGB
+  points = _op_points(route)
+  assert points[:, 1].min() < -ber.PATH_WIDTH / 2 and points[:, 1].max() > ber.PATH_WIDTH / 2
+  assert not view._route_approximate
