@@ -34,6 +34,18 @@ def compare(runner, trace_path):
   return rows
 
 
+def warning_errors(rows):
+  """Count missing and extra displayed warnings independently for each side."""
+  counts = {side: {"missing": 0, "extra": 0} for side in ("left", "right")}
+  for row in rows:
+    for i, side in enumerate(counts):
+      reference = row["opencv_warning"][i]
+      observed = row["dsp_warning"][i]
+      if reference != observed:
+        counts[side]["missing" if reference else "extra"] += 1
+  return counts
+
+
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("runner", type=Path)
@@ -50,6 +62,8 @@ def main():
   with args.output.open("x") as stream:
     json.dump(rows, stream)
   print(f'{len(rows)} frames, {sum(r["opencv_warning"] != r["dsp_warning"] for r in rows)} warning-state disagreements')
+
+  print(json.dumps(warning_errors(rows)))
 
 
 if __name__ == "__main__":
