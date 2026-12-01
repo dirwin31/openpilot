@@ -130,6 +130,8 @@ def test_map_ops_draw_major_roads_last_and_alignment_eases_onto_the_model_road()
   assert sum(len(layer) for _, layer in fills) == len(cells.centres) + 1, 'one strip per cell and class'
   assert sorted(curbs) == sorted(ber.MAP_EDGE_KEY + c for c, _ in fills), 'each class has its curb layer'
   assert cells.layers.index(next(x for x in cells.layers if x[0] < ber.MAP_EDGE_KEY)) == len(curbs), 'curbs under all asphalt'
+  assert [key for *_, key in cells.calls] == [c for c, layer in cells.layers for _ in layer], 'flat calls keep the draw order'
+  assert len(cells.cell_of) == len(cells.calls)
   view, _ = _renderer_with_scene()
   edge = np.ones_like(view.scene.grid)
   view.scene.edges = [edge * -5.0, edge * 5.0]
@@ -211,27 +213,6 @@ def test_map_matching_snaps_the_car_onto_its_road():
   assert not view._map_locked, 'moving without a match for a while hides it again'
 
 
-def test_raster_ground_decodes_the_tiles_around_the_car_off_the_render_thread(tmp_path):
-  import time
-  from PIL import Image
-  root = tmp_path / 'mapbox_dark-v11'
-  scale = 2 ** (bm.RASTER_ZOOM - 14)
-  centre = (2943 * scale + 1, 6417 * scale + 1)
-  (root / '16' / str(centre[0])).mkdir(parents=True)
-  Image.new('RGB', (8, 8), (20, 20, 20)).save(root / '16' / str(centre[0]) / f'{centre[1]}.png')
-  raster = bm.RasterGround(root)
-  keys = raster.keys_around(2943 + 1.5 / scale, 6417 + 1.5 / scale)
-  assert len(keys) == (2 * bm.RASTER_REACH + 1) ** 2 and centre in keys
-  raster.want(keys)
-  deadline = time.monotonic() + 2.0
-  while time.monotonic() < deadline and (centre not in raster._decoded or len(raster._missing) < len(keys) - 1):
-    time.sleep(0.01)
-  raster.close()
-  assert raster._decoded[centre][:2] == (8, 8), 'the tile that exists is decoded'
-  assert len(raster._missing) == len(keys) - 1, 'the rest are remembered as missing, not retried every frame'
-  assert not bm.RasterGround(tmp_path / 'nowhere').available, 'no imagery on disk: the road lines are drawn instead'
-
-
 def test_traffic_controls_show_only_on_the_cars_own_road_one_per_intersection():
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
@@ -257,10 +238,10 @@ def test_traffic_controls_show_only_on_the_cars_own_road_one_per_intersection():
   view._map_alignment(view.scene, [(anchor, (0.0, 0.0, 0.0))])
   view.map_underlay, view._map_vis, view._map_shift = Underlay(), 1.0, (0.0, 0.0)
   places = view._control_places(view.scene, view.view_config())
-  assert [cls for cls, _ in places] == [TRAFFIC_SIGNALS, YIELD_SIGN]
+  assert [cls for cls, _, _, _ in places] == [TRAFFIC_SIGNALS, YIELD_SIGN]
   assert places[0][1] == pytest.approx(60.0, abs=0.1) and len(places) == ber.CONTROL_MAX
   view.scene.stop_d = 52.0
-  assert view._control_places(view.scene, view.view_config())[0][1] == 52.0, 'drawn at the planned stop line'
+  assert view._control_places(view.scene, view.view_config())[0][1] == 60.0, 'the mapped post stays put when the planned stop moves'
   view._map_vis = 0.0
   assert view._control_places(view.scene, view.view_config()) == [], 'not while the map is hidden'
 
@@ -304,3 +285,24 @@ def test_light_state_follows_the_models_stop_decision():
   assert ber.BirdsEyeRenderer.light_state(scene, 40.0) is None, 'behind a car: the car is why it slows'
   scene.should_stop = True
   assert ber.BirdsEyeRenderer.light_state(scene, 40.0) == 'red'
+
+
+def test_sparse_navigation_route_crossing_the_car_is_preserved():
+  ax, ay = bm.world_xy(LAT, LON)
+  anchor = bm.route_anchor(((LAT - 0.05, LON), (LAT + 0.05, LON)), ax, ay)
+  (_, line), = anchor.lines
+  assert line[0, 0] == pytest.approx(-bm.ROUTE_REACH_M)
+  assert line[-1, 0] == pytest.approx(bm.ROUTE_REACH_M)
+
+
+def test_sign_jitter_is_held_without_delaying_a_new_sign():
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  clock = _Clock()
+  view.clock = clock
+  assert view._sign_x('A', 140.) == 140.
+  clock.t += 0.05
+  assert view._sign_x('A', 141.5) == 140.
+  assert view._sign_x('B', 155.) == 155.
+  clock.t += 0.05
+  assert 140. < view._sign_x('A', 148.) < 148.

@@ -229,7 +229,7 @@ class BuildingTile:
   control_points: np.ndarray = dataclass_field(default_factory=lambda: np.empty((0, 2), dtype=np.float32))     # (C, 2) tile units
 
 
-def decode_building_tile(key: TileKey, raw: bytes) -> BuildingTile:
+def decode_building_tile(key: TileKey, raw: bytes, *, controls_only: bool = False) -> BuildingTile:
   if len(raw) < _HEADER.size or len(raw) > MAX_STORED_BYTES:
     raise TileFormatError("bad building tile size")
   magic, version, count = _HEADER.unpack_from(raw)
@@ -244,16 +244,11 @@ def decode_building_tile(key: TileKey, raw: bytes) -> BuildingTile:
     raise TileFormatError("truncated or padded building tile")
   if len(body) < count * 6:
     raise TileFormatError("truncated building tile")
-  heights = np.frombuffer(body, dtype="<u2", count=count, offset=0).astype(np.float32) / 10
-  bases = np.frombuffer(body, dtype="<u2", count=count, offset=count * 2).astype(np.float32) / 10
   lengths = np.frombuffer(body, dtype="<u2", count=count, offset=count * 4).astype(np.int32)
   total = int(lengths.sum())
   end = count * 6 + total * 8
   if len(body) < end or (count and int(lengths.min()) < 3):
     raise TileFormatError("bad building tile lengths")
-  deltas = np.frombuffer(body, dtype="<i4", count=total * 2, offset=count * 6).reshape(total, 2)
-  offsets = np.zeros(count + 1, dtype=np.int32)
-  np.cumsum(lengths, out=offsets[1:])
   classes, points = np.empty(0, dtype=np.uint8), np.empty((0, 2), dtype=np.float32)
   if version >= 2:
     if len(body) < end + _CONTROLS.size:
@@ -268,6 +263,14 @@ def decode_building_tile(key: TileKey, raw: bytes) -> BuildingTile:
       raise TileFormatError("bad building tile control class")
   elif len(body) != end:
     raise TileFormatError("bad building tile lengths")
+  if controls_only:
+    return BuildingTile(key, np.empty((0, 2), np.float32), np.zeros(1, np.int32), np.empty(0, np.float32),
+                        np.empty(0, np.float32), classes, points)
+  heights = np.frombuffer(body, dtype="<u2", count=count, offset=0).astype(np.float32) / 10
+  bases = np.frombuffer(body, dtype="<u2", count=count, offset=count * 2).astype(np.float32) / 10
+  deltas = np.frombuffer(body, dtype="<i4", count=total * 2, offset=count * 6).reshape(total, 2)
+  offsets = np.zeros(count + 1, dtype=np.int32)
+  np.cumsum(lengths, out=offsets[1:])
   return BuildingTile(key, np.cumsum(deltas, axis=0).astype(np.float32), offsets, heights, bases, classes, points)
 
 

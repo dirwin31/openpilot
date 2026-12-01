@@ -486,7 +486,7 @@ def test_plan_accel_lands_on_the_grid_by_distance_and_tints_the_path():
   view.scene.plan_accel = np.interp(view.scene.grid, grid, np.nan_to_num(accel))
   assert view._per_vertex_path(view.scene)
   rows = view._path_rows(view.scene, np.linspace(0, 1, 3), np.array([-2.0, 0.0, 1.0]))
-  assert rows[0, 0] > rows[0, 1] and rows[2, 1] > rows[2, 0], 'warm where it slows, green elsewhere'
+  assert rows[0, 0] > rows[0, 2] and tuple(rows[2, :3]) == ber.THROTTLE[0], 'warm where it slows, violet elsewhere'
   assert tuple(rows[1]) == tuple(rows[2]), 'speeding up keeps the normal path colour'
   view.scene.plan_accel = np.full(view.scene.grid.shape, 0.2)
   assert not view._per_vertex_path(view.scene), 'a gentle plan leaves the path one colour'
@@ -552,7 +552,7 @@ def test_lane_arrows_spread_across_the_road_before_the_maneuver():
   assert view._nav_arrows(view.scene, reference) == [], 'one lane is no guidance'
 
 
-def test_the_route_shows_only_where_it_leaves_the_road(monkeypatch):
+def test_route_remains_visible_on_the_road_and_dashes_without_alignment():
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   from openpilot.starpilot.ui import birds_eye_map as bm
   view, _ = _nav_view()
@@ -563,16 +563,18 @@ def test_the_route_shows_only_where_it_leaves_the_road(monkeypatch):
   ramp = np.column_stack((np.arange(40.0, 81.0, 4.0), np.linspace(1.0, 25.0, 11)))
   line = np.concatenate((on_road, ramp))
   anchor = bm.Anchor(0.0, 0.0, 1.0, ((bm.LINK, line),), bm.segments_of([(bm.LINK, line)]))
+  view._map_locked = True
   ops = view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 120.0)
   assert len(ops) == 1 and ops[0][0] is ber._raw.DrawTriangleStrip
   centre = _op_points(ops[0]).reshape(-1, 2, 2).mean(axis=1)
-  assert centre[:, 1].min() > 5.4 - ber.ROUTE_MARGIN - 0.5, 'nothing drawn over the road itself'
+  assert centre[:, 1].min() == pytest.approx(0), 'route continues through the model road'
   assert (centre[:, 1] > 20.0).any(), 'the ramp beyond the edge is lit'
-  view.scene.edges = []
-  assert len(view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 120.0)) == 1, 'no road: the whole route'
+  view._map_locked = False
+  assert len(view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 120.0)) > 1
+  assert view._route_approximate
 
 
-def test_an_exit_sign_stands_at_the_exit_only_when_there_is_a_number(monkeypatch):
+def test_exit_sign_uses_navigation_range_and_accepts_unnumbered_off_ramps(monkeypatch):
   from dataclasses import replace
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   view, reference = _nav_view()
@@ -584,7 +586,12 @@ def test_an_exit_sign_stands_at_the_exit_only_when_there_is_a_number(monkeypatch
   view.navigation = replace(_nav(50.0, 'slight right', 'off ramp'), exit='42')
   view._exit_sign(view.scene, RECT, reference.view)
   assert drawn == ['EXIT 42']
-  for nav in (_nav(50.0, 'slight right', 'off ramp'), replace(_nav(5.0), exit='42'), replace(_nav(50.0, arrived=True), exit='42')):
+  view.scene.draw_distance = 20.0
+  view.navigation = _nav(50.0, 'slight right', 'off ramp')
+  drawn.clear()
+  view._exit_sign(view.scene, RECT, reference.view)
+  assert drawn == ['EXIT']
+  for nav in (_nav(50.0, 'right', 'turn'), replace(_nav(5.0), exit='42'), replace(_nav(50.0, arrived=True), exit='42')):
     drawn.clear()
     view.navigation = nav
     view._exit_sign(view.scene, RECT, reference.view)
@@ -613,3 +620,20 @@ def test_ego_brake_lights_follow_openpilot_braking():
   assert view.scene.braking, 'openpilot commanding a stop lights them'
   view.ingest(None, None, SimpleNamespace(**{**vars(car), 'aEgo': -0.9}))
   assert view.scene.braking, 'a measured deceleration lights them'
+
+
+def test_path_rails_taper_and_aligned_route_shows_on_both_sides():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  view, _ = _renderer_with_scene()
+  _, path = _layers(view)
+  rails = [_op_points(op).reshape(-1, 2, 2) for op in path.curve_edge[:2]]
+  for rail in rails:
+    assert np.linalg.norm(rail[0, 1] - rail[0, 0]) > 0.0
+    np.testing.assert_allclose(rail[-1, 0], rail[-1, 1])
+  anchor = SimpleNamespace(lines=[(0, np.array([[-20.0, 0.0], [90.0, 0.0]]))])
+  view._map_locked = True
+  route, = view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 100.0)
+  assert (route[3].r, route[3].g, route[3].b) == ber.GPU_ROUTE_RGB
+  points = _op_points(route)
+  assert points[:, 1].min() < -ber.PATH_WIDTH / 2 and points[:, 1].max() > ber.PATH_WIDTH / 2
+  assert not view._route_approximate

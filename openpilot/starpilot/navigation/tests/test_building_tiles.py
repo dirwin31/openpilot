@@ -148,7 +148,13 @@ def test_stop_signs_lights_and_yields_decode_store_and_reach_the_mesh():
   buildings, controls = bt.decode_mvt_details(data)
   assert len(buildings) == 1
   assert controls == [(bt.STOP_SIGN, 500, 600), (bt.TRAFFIC_SIGNALS, 700, 800), (bt.YIELD_SIGN, 900, 100)]
-  tile = bt.decode_building_tile(TileKey(15, 5889, 12834), bt.encode_building_tile(buildings, controls))
+  data = bt.encode_building_tile(buildings, controls)
+  key = TileKey(15, 5889, 12834)
+  tile = bt.decode_building_tile(key, data)
+  markers = bt.decode_building_tile(key, data, controls_only=True)
+  assert not markers.points.size and not markers.heights.size
+  np.testing.assert_array_equal(markers.control_points, tile.control_points)
+  np.testing.assert_array_equal(markers.control_classes, tile.control_classes)
   assert tile.control_classes.tolist() == [0, 1, 2] and tile.control_points.tolist() == [[500, 600], [700, 800], [900, 100]]
   from openpilot.starpilot.ui.birds_eye_map import building_mesh
   mesh = building_mesh(tile)
