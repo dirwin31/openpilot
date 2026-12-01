@@ -781,3 +781,12 @@ def test_waiting_indicator_needs_the_same_live_subscription(tmp_path, monkeypatc
   assert select()['phoneCardState'] == 'waiting' and not select()['controlValid']
   step['active'] = False
   assert select() == previous
+
+
+@pytest.mark.parametrize('number,name,known', [('42A', '', True), ('42B', 'Exit 42A', False)])
+def test_signed_ramp_number_takes_precedence_over_the_road_name(number, name, known):
+  local_map = LocalMapCorroborator()
+  update(local_map, packet([branch(20, 400, highwayClass='motorwayLink', roadName=name, exitNumber=number)], highwayClass='motorway'))
+  step = iphone_step(roadName='', exitNumber='42A', maneuverType='off ramp', maneuverModifier='')
+  selected = select_navigation({'status': 'needsKey'}, step, now_ns=NOW, drive_id=1, local_map=local_map)
+  assert selected['distanceKnown'] is known and not selected['controlValid']

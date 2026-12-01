@@ -174,7 +174,7 @@ class LocalMapCorroborator:
           not 0 <= distance <= 1500 or not -180 <= angle <= 180 or way_id <= 0):
         self.map_reason = 'invalidBranchGeometry'
         return
-      branches.append((junction, distance, angle, str(row.highwayClass), way_id, str(row.roadName)))
+      branches.append((junction, distance, angle, str(row.highwayClass), way_id, str(row.roadName), str(row.exitNumber)))
     self.frame, self.branches, self.navigation_only = frame, tuple(branches), navigation_only
     refs = tuple(ref.strip() for ref in str(road.wayRef).split(';') if ref.strip())
     self.current_roads = tuple(name for name in (str(road.roadName), str(road.wayName), *refs) if name)
@@ -448,7 +448,8 @@ class LocalMapCorroborator:
     if not number or self.frame is None or self.current_class not in FREEWAY:
       return None
     distances = [row[1] for row in self.branches if row[3].endswith('Link') and
-                 row[5].strip().casefold() == f'exit {number}'.casefold()]
+                 (row[6].casefold() == number.casefold() if len(row) > 6 and row[6] else
+                  row[5].strip().casefold() == f'exit {number}'.casefold())]
     if distances and max(distances) - min(distances) <= JUNCTION_SPAN_M:
       return min(distances)
     return None
