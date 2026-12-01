@@ -106,6 +106,7 @@ class LocalMapCorroborator:
     self.step = None    # (session, sequence, junction metres, anchor ns, passed) for an iPhone step
     self.leg = None     # [session, sequence, ramp metres, last ns, last road class, left the named road, passed]
     self.merge_anchor_ns = None
+    self.ramp_entry_ns = None
     self.current_class = ''
     self.drive = 0
     self.speed = 0.
@@ -241,6 +242,7 @@ class LocalMapCorroborator:
     ident = phone.get('session'), phone.get('sequence')
     if self.leg is None or self.leg[:2] != list(ident):
       self.merge_anchor_ns = None
+      self.ramp_entry_ns = None
       self.leg = [*ident, 0., now_ns, '', False, False]
     leg = self.leg
     if leg[6]:
@@ -261,6 +263,19 @@ class LocalMapCorroborator:
           return True
       else:
         self.merge_anchor_ns = None
+    if kind == 'on ramp' and phone.get('maneuverModifier') in SIDES:
+      # A sided entry instruction is done on the ramp itself. Require a witnessed transition
+      # and sustained travel on a freeway link; an isolated link fix is insufficient.
+      if road_class in ('motorwayLink', 'trunkLink'):
+        if self.ramp_entry_ns is None and leg[4] and not leg[4].endswith('Link'):
+          self.ramp_entry_ns = now_ns
+        if self.ramp_entry_ns is not None:
+          moved = self._driven_since(self.ramp_entry_ns)
+          if moved is not None and moved >= RAMP_LINK_M:
+            leg[6] = True
+            return True
+      else:
+        self.ramp_entry_ns = None
     if road_class in ('', 'unknown'):
       return False
     leg[4] = road_class

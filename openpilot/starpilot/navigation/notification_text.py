@@ -50,6 +50,11 @@ RAMP_NAME = re.compile(r"^the (.+?) (?:ramp|exit)$", re.IGNORECASE)
 EXIT = re.compile(r'\bexit\s+(\d+\s?[A-Z]?)\b', re.IGNORECASE)
 
 
+# Match a direction into a ramp, not a ramp mentioned later as a landmark.
+RAMP_TURN = re.compile(r'\b(?:(sharp|hard|slight|bear|turn|keep)\s+)(left|right)\s+(?:onto|on to|to take)\s+'
+                       r'(?:the\s+)?(?:(?!(?:past|after|before|near|then|towards?|at|for)\b)[\w-]+\s+){0,6}ramp\b', re.IGNORECASE)
+
+
 def _distance(text):
   found = DISTANCE.search(text)
   if not found:
@@ -81,6 +86,12 @@ def parse(sender, text):
       side = (found.groupdict().get('side') or '').lower()
       kind, modifier = kind_, modifier_.format(side=side.capitalize() if modifier_.startswith(('sharp', 'slight')) else side)
       break
+  ramp_turn = RAMP_TURN.search(core)
+  if ramp_turn and kind in ('turn', 'on ramp', 'fork') and not EXIT.search(core):
+    qualifier, side = (part.lower() for part in ramp_turn.groups())
+    kind = 'on ramp'
+    modifier = ('slight' + side.title() if qualifier in ('slight', 'bear') else
+                'sharp' + side.title() if qualifier in ('sharp', 'hard') else side)
   road = ''
   if kind != 'arrive':
     taken = TAKE.search(core)

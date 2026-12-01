@@ -15,7 +15,7 @@ NOW = 100_000_000_000
   ('Turn left onto W Wyoming Ave', '0.3 mi', ('turn', 'left', 482.8, 'W Wyoming Ave')),
   ('In ¼ mi', 'Take exit 42A toward US-95 N / Reno', ('off ramp', '', 402.3, 'US-95 N')),
   ('', 'In 1/4 mi, keep left to stay on I-15 N', ('fork', 'left', 402.3, 'I-15 N')),
-  ('', 'Slight right onto the ramp to I-15 N', ('turn', 'slightRight', None, 'I-15 N')),
+  ('', 'Slight right onto the ramp to I-15 N', ('on ramp', 'slightRight', None, 'I-15 N')),
   ('', 'Make a U-turn', ('turn', 'uturn', None, '')),
   ('', 'Continue on Western Ave for 2 mi', ('continue', '', 3218.7, 'Western Ave')),
   ('1.5 mi', 'I-11', ('', '', 2414.0, '')),
@@ -30,7 +30,7 @@ def test_prompt_wording(sender, text, expected):
 # Real Google Maps wording from an iPhone drive.
 @pytest.mark.parametrize('text, expected', [
   ('Turn left onto N Tee Pee Ln', ('turn', 'left', 'N Tee Pee Ln', 'N Tee Pee Ln')),
-  ('Turn right onto the US-95 S ramp', ('on ramp', '', 'US-95 S', 'US-95 S')),
+  ('Turn right onto the US-95 S ramp', ('on ramp', 'right', 'US-95 S', 'US-95 S')),
   ('Use the right 3 lanes to take exit 76B for I-15 S',
    ('off ramp', '', 'I-15 S', 'Use the right 3 lanes to take exit 76B for I-15 S')),
   ('Take the Sahara Ave exit', ('off ramp', '', 'Sahara Ave', 'Sahara Ave')),
@@ -218,3 +218,7 @@ def test_numbered_exit_separates_route_from_signposted_city():
   assert (parsed['exitNumber'], parsed['roadName'], parsed['destination'], parsed['instruction']) == ('42A', 'US-95 N', 'Reno', prompt)
   toward = parse('', 'Take exit 93 toward Durango Dr')
   assert toward['destination'] == 'Durango Dr' and 'roadName' not in toward
+
+
+def test_ramp_mentioned_after_a_street_turn_is_only_a_landmark():
+  assert parse('', 'Slight right onto Main St past the ramp')['maneuverType'] == 'turn'
