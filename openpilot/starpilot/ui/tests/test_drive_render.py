@@ -146,6 +146,38 @@ def test_layer_builds_once_and_fills_the_content_with_the_view():
   assert layer.view is None
 
 
+def test_layer_draws_the_view_into_a_texture_at_most_20_hz_and_shows_it_every_frame():
+  render_view = Mock()
+  now = [100.0]
+  layer = onroad_drive_render.DriveRenderLayer('fonts', NS(), factory=Mock(return_value=render_view), clock=lambda: now[0])
+  assert layer.ready()
+  fake = Mock()
+  fake.load_render_texture.return_value = NS(id=1, texture=NS(id=2))
+  content = NS(x=30, y=30, width=1800, height=1020)
+  with patch('openpilot.starpilot.ui.raylib.rl', fake):
+    layer.prepare()
+    assert not fake.load_render_texture.called, 'nothing asked for yet'
+    layer.render(content, state(True))
+    assert render_view.render.call_count == 1, 'the first frame draws directly'
+    layer.prepare()
+    fake.load_render_texture.assert_called_once_with(1800, 1020)
+    assert render_view.render.call_count == 2 and render_view.parent_clip is None
+    for _ in range(2):  # the next two 60 Hz frames show the cached frame
+      now[0] += 1 / 60
+      layer.render(content, state(True))
+      layer.prepare()
+    assert render_view.render.call_count == 2 and fake.draw_texture_pro.call_count == 2
+    now[0] += 1 / 60
+    layer.render(content, state(True))
+    layer.prepare()
+    assert render_view.render.call_count == 3, 'every third frame redraws'
+    now[0] += 1.0
+    layer.prepare()
+    assert render_view.render.call_count == 3, 'a frame that shows the camera leaves the texture alone'
+    layer.close()
+    fake.unload_render_texture.assert_called_once()
+
+
 def test_layer_remembers_a_failed_build():
   factory = Mock(side_effect=OSError('no native library'))
   layer = onroad_drive_render.DriveRenderLayer('fonts', NS(), factory=factory)

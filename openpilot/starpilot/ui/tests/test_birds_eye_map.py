@@ -130,6 +130,8 @@ def test_map_ops_draw_major_roads_last_and_alignment_eases_onto_the_model_road()
   assert sum(len(layer) for _, layer in fills) == len(cells.centres) + 1, 'one strip per cell and class'
   assert sorted(curbs) == sorted(ber.MAP_EDGE_KEY + c for c, _ in fills), 'each class has its curb layer'
   assert cells.layers.index(next(x for x in cells.layers if x[0] < ber.MAP_EDGE_KEY)) == len(curbs), 'curbs under all asphalt'
+  assert [key for *_, key in cells.calls] == [c for c, layer in cells.layers for _ in layer], 'flat calls keep the draw order'
+  assert len(cells.cell_of) == len(cells.calls)
   view, _ = _renderer_with_scene()
   edge = np.ones_like(view.scene.grid)
   view.scene.edges = [edge * -5.0, edge * 5.0]
@@ -209,27 +211,6 @@ def test_map_matching_snaps_the_car_onto_its_road():
   now[0] += ber.MAP_LOCK_LOST_S + 0.1
   view._map_alignment(view.scene, placed(far))
   assert not view._map_locked, 'moving without a match for a while hides it again'
-
-
-def test_raster_ground_decodes_the_tiles_around_the_car_off_the_render_thread(tmp_path):
-  import time
-  from PIL import Image
-  root = tmp_path / 'mapbox_dark-v11'
-  scale = 2 ** (bm.RASTER_ZOOM - 14)
-  centre = (2943 * scale + 1, 6417 * scale + 1)
-  (root / '16' / str(centre[0])).mkdir(parents=True)
-  Image.new('RGB', (8, 8), (20, 20, 20)).save(root / '16' / str(centre[0]) / f'{centre[1]}.png')
-  raster = bm.RasterGround(root)
-  keys = raster.keys_around(2943 + 1.5 / scale, 6417 + 1.5 / scale)
-  assert len(keys) == (2 * bm.RASTER_REACH + 1) ** 2 and centre in keys
-  raster.want(keys)
-  deadline = time.monotonic() + 2.0
-  while time.monotonic() < deadline and (centre not in raster._decoded or len(raster._missing) < len(keys) - 1):
-    time.sleep(0.01)
-  raster.close()
-  assert raster._decoded[centre][:2] == (8, 8), 'the tile that exists is decoded'
-  assert len(raster._missing) == len(keys) - 1, 'the rest are remembered as missing, not retried every frame'
-  assert not bm.RasterGround(tmp_path / 'nowhere').available, 'no imagery on disk: the road lines are drawn instead'
 
 
 def test_traffic_controls_show_only_on_the_cars_own_road_one_per_intersection():

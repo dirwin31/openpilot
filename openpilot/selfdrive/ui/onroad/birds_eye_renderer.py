@@ -253,7 +253,6 @@ MAP_EDGE_WIDTH = 0.35         # m of curb each side of a map road
 MAP_EDGE_KEY = 10             # layer key offset: road class + this is that class's curb layer
 MAP_ALPHA = 255
 BUILDING_UPLOADS_PER_FRAME = 1
-MAP_VECTOR_OVER_IMAGERY = 0.0  # the road-line map's alpha where map imagery is drawn under it (0: imagery only)
 MAP_LOCK_LOST_S = 4.0         # s moving without a match to the model's road before the map hides again
 MAP_FADE_S = 0.6              # s for the map to fade in or out
 ROUTE_ALPHA = 190             # the navigation route over the map
@@ -605,6 +604,8 @@ class MapCells(NamedTuple):
   radii: np.ndarray         # (K,) reach of each cell's lines from its centre
   layers: list              # per road class, minor first: (road class, [(cell index, (draw call, vertices, count))])
   keep: list                # the vertex buffers the ops point into
+  cell_of: np.ndarray       # (N,) the cell of each entry of calls
+  calls: list               # every layer's (draw call, vertices, count, layer key) flattened, in draw order
 
 
 def _map_cells(anchor) -> MapCells:
@@ -643,7 +644,9 @@ def _map_cells(anchor) -> MapCells:
       keep.append(arr)
       layer.append((i, (_raw.DrawTriangleStrip, arr.ctypes.data, arr.shape[0])))
     layers.append((road_class, layer))
-  return MapCells(centres, radii, layers, keep)
+  cell_of = np.array([i for _, layer in layers for i, _ in layer], dtype=np.int32)
+  calls = [(func, ptr, n, key) for key, layer in layers for _, (func, ptr, n) in layer]
+  return MapCells(centres, radii, layers, keep, cell_of, calls)
 
 
 class MapMesh(NamedTuple):
@@ -1108,6 +1111,7 @@ class BirdsEyeRenderer(Widget):
     self._map_lock_at = -math.inf
     self._map_vis = 0.0
     self._map_clock: float | None = None
+    self._map_colours: tuple = (None, {})  # (alpha, layer key -> Color) of the map tiles
     self._building_gpu: dict = {}  # id(BuildingMesh) -> its uploaded buffers
     self.gpu_render = GPU_RENDER  # draw through the GPU pass where it runs (see _gpu_pass)
     self._gpu_parts: dict = {}    # name -> (the op list it was made from, its vertices)
@@ -1417,7 +1421,7 @@ class BirdsEyeRenderer(Widget):
         return
       saved = _begin_ground(view)
       try:
-        route = self._map(scene, view.x_max)
+        route = self._map(scene, view.x_max, tiles=True)
         if scene.valid:
           self._update_throttle(scene)
           road = self._road_draw(scene, reference)
@@ -2445,13 +2449,14 @@ class BirdsEyeRenderer(Widget):
     return [_fan(car_plan(x, y, heading, LEAD_LENGTH + grow, LEAD_WIDTH + grow), (0, 0, 0, alpha * share))
             for x, y, heading in poses for grow, share in ((0.6, 0.18), (0.38, 0.22), (0.18, 0.3), (0.0, 0.35))]
 
-  def _map(self, scene, x_max: float) -> list:
-    """Read road metadata and place the route even when road matching is unavailable."""
+  def _map(self, scene, x_max: float, tiles: bool = False) -> list:
+    """Match the map to the model's road and return the route's ground ops. With tiles (inside the raylib ground
+    pass), the road network from the map tiles is drawn first, under everything else."""
     self._route_approximate = False
     if self.clock() < self._map_retry_at:
       return []
     try:
-      return self._navigation_route(scene, x_max)
+      return self._navigation_route(scene, x_max, tiles)
     except Exception:
       from openpilot.common.swaglog import cloudlog
       cloudlog.exception("3D navigation data unavailable")
@@ -2465,10 +2470,12 @@ class BirdsEyeRenderer(Widget):
       size = self._font_size(rect) * SUBLABEL_SCALE
       self._outlined("Approximate GPS route", size, rect.x + 12, rect.y + rect.height - size - 12, (245, 185, 91))
 
-  def _navigation_route(self, scene, x_max: float) -> list:
+  def _navigation_route(self, scene, x_max: float, tiles: bool = False) -> list:
     underlay = self.map_underlay
     if underlay is None:
       return []
+    if tiles and getattr(underlay, 'decorate', None) is None:
+      underlay.decorate = _map_cells  # each tile's draw data, built once on the tile reader's thread
     placed = underlay.update()
     if placed is None:
       self._map_locked = False
@@ -2476,7 +2483,13 @@ class BirdsEyeRenderer(Widget):
       self._map_segments = np.empty((0, 2, 2))
       return []
     lateral, turn = self._map_alignment(scene, placed)
-    self._map_vis = float(self._map_locked)
+    now = self.clock()
+    dt = 0.0 if self._map_clock is None else min(max(now - self._map_clock, 0.0), 0.5)
+    self._map_clock = now
+    step = dt / MAP_FADE_S
+    self._map_vis = min(1.0, self._map_vis + step) if self._map_locked else max(0.0, self._map_vis - step)
+    if tiles and self._map_vis > 0.0:
+      self._map_tiles(placed, lateral, turn, x_max)
     nav = self.navigation
     if nav is None or getattr(nav, 'arrived', False) or not getattr(nav, 'route', ()):
       return []
@@ -2548,28 +2561,39 @@ class BirdsEyeRenderer(Widget):
     drawn = [(self._building_gpu[id(mesh)], pose) for mesh, pose in tiles if id(mesh) in self._building_gpu and pose is not None]
     return (gpu, drawn) if drawn else None
 
-  def _ground_imagery(self, underlay, lateral: float, turn: float, alpha: float) -> bool:
-    """Offline map imagery laid on the ground, placed like the road lines. True when any tile was drawn."""
-    ground = getattr(underlay, 'ground', None)
-    tiles = ground() if ground is not None else []
-    if not tiles:
-      return False
-    from openpilot.starpilot.ui.birds_eye_map import to_car
-    a = int(max(0, min(255, alpha)))
+  def _map_tiles(self, placed, lateral: float, turn: float, x_max: float) -> None:
+    """The road network (every street, so the cross streets show) as asphalt ribbons with curbs. Each tile's strips
+    were built once off the render thread; a frame only picks the cells in view and sets one matrix per tile."""
+    from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
+    a = int(MAP_ALPHA * self.opacity * self._map_vis)
+    if self._map_colours[0] != a:
+      colours = {c: _ccolor(_rgba(MAP_FILL, a)) for c in MAP_EDGE}
+      colours.update({MAP_EDGE_KEY + c: _ccolor(_rgba(rgb, a)) for c, rgb in MAP_EDGE.items()})
+      self._map_colours = a, colours
+    colours = self._map_colours[1]
+    fallback = colours[4]
     _raw.rlDrawRenderBatchActive()
-    for texture, pose, size in tiles:
-      corners = to_car(np.array([(0.0, 0.0), (0.0, size), (-size, size), (-size, 0.0)]), *pose, lateral, turn)
-      _raw.rlSetTexture(texture.id)
-      _raw.rlBegin(rl.RL_QUADS)
-      _raw.rlColor4ub(255, 255, 255, a)
-      # v = 1 is the tile's north edge: the other way round, the imagery came out mirrored against the map's road lines.
-      for (u, v), (x, y) in zip(((0, 1), (1, 1), (1, 0), (0, 0)), corners, strict=True):
-        _raw.rlTexCoord2f(u, v)
-        _raw.rlVertex2f(float(x), float(y))
-      _raw.rlEnd()
-      _raw.rlSetTexture(0)
-    _raw.rlDrawRenderBatchActive()
-    return True
+    camera = _raw.rlGetMatrixModelview()
+    outer = _matrix_array(camera)
+    try:
+      for anchor, pose in placed:
+        cells = anchor.drawn
+        if not isinstance(cells, MapCells) or not len(cells.centres):
+          continue
+        x, y = to_car(cells.centres, *pose, lateral, turn).T
+        r = cells.radii
+        shown = (x > -MAP_BEHIND - r) & (x < x_max + r) & (np.abs(y) < MAP_BEHIND + x_max * 0.9 + r)
+        if not shown.any():
+          continue
+        calls = cells.calls
+        ops = [(func, ptr, n, colours.get(key, fallback))
+               for func, ptr, n, key in map(calls.__getitem__, np.flatnonzero(shown[cells.cell_of]).tolist())]
+        placed_camera = outer @ pose_matrix(*pose, lateral=lateral, turn=turn)
+        _raw.rlSetMatrixModelview(_CMatrix(*placed_camera.astype(np.float32).ravel().tolist()))
+        _run(ops)
+        _raw.rlDrawRenderBatchActive()
+    finally:
+      _raw.rlSetMatrixModelview(camera)
 
   def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float) -> list:
     """Purple route shoulders around the model path; dashed amber when GPS placement is approximate."""

@@ -206,6 +206,7 @@ class StarShellSession(TeslaSpeedActions):
         # Galaxy's "Birds-eye view instead of camera"; nothing is built until a frame needs it.
         from openpilot.starpilot.ui.onroad_drive_render import DriveRenderLayer
         self.view.onroad.drive_render = DriveRenderLayer(self.fonts, ui_state)
+        gui_app.add_render_prepare(self.view.onroad.drive_render.prepare, self.view.onroad.drive_render.close)
     except Exception:
       self.fonts.close()
       raise

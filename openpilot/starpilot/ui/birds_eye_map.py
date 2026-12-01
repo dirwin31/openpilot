@@ -28,10 +28,6 @@ ALIGN_MAX_Y = 12.0
 ALIGN_MAX_ANGLE = math.radians(25.0)
 ROUTE_REACH_M = 1500.0    # the route this far around the car is drawn
 ROUTE_REBUILD_M = 600.0   # rebuilt once the car is this far from where it was last cut
-RASTER_ROOTS = (Path('/data/media/0/navigation_tiles/offline/mapbox_dark-v11'),)  # offline map imagery, z/x/y.png
-RASTER_ZOOM = 16          # ~1 m per pixel for a 512 px tile
-RASTER_REACH = 1          # tiles each side of the car's tile (a z16 tile is ~490 m across here)
-RASTER_TEXTURES = 16
 BUILDING_DRAW_M = 400.0   # building tiles touching this radius around the car are drawn
 BUILDING_WALL = (52, 58, 67)     # muted, so the road, path and cars stay the brightest things on screen
 BUILDING_ROOF = (77, 85, 96)
@@ -141,88 +137,6 @@ def road_at(segments: np.ndarray, x: float = ALIGN_X, max_y: float = ALIGN_MAX_Y
     return None
   i = np.flatnonzero(ok)[np.argmin(np.abs(y[ok]))]
   return float(y[i]), float(angle[i])
-
-
-class RasterGround:
-  """Offline map imagery for the ground: PNG tiles decoded on a worker thread, uploaded a few per frame."""
-
-  def __init__(self, root: Path | None = None, uploads_per_frame: int = 2):
-    roots = (root,) if root is not None else RASTER_ROOTS
-    self.root = next((r for r in roots if (r / str(RASTER_ZOOM)).is_dir()), None)
-    self.uploads_per_frame = uploads_per_frame
-    self._lock = threading.Condition()
-    self._wanted: tuple = ()
-    self._decoded: dict = {}
-    self._missing: set = set()
-    self.textures: dict = {}
-    self._stopped = False
-    self._thread = None
-    if self.root is not None:
-      self._thread = threading.Thread(target=self._run, name='birds-eye-raster', daemon=True)
-      self._thread.start()
-
-  @property
-  def available(self) -> bool:
-    return self.root is not None
-
-  def keys_around(self, wx: float, wy: float) -> tuple:
-    """(x, y) z16 tiles around a world point given in DATA_ZOOM tile units."""
-    scale = 2 ** (RASTER_ZOOM - DATA_ZOOM)
-    cx, cy = int(math.floor(wx * scale)), int(math.floor(wy * scale))
-    return tuple((cx + dx, cy + dy) for dy in range(-RASTER_REACH, RASTER_REACH + 1) for dx in range(-RASTER_REACH, RASTER_REACH + 1))
-
-  def want(self, keys: tuple) -> None:
-    with self._lock:
-      if keys != self._wanted:
-        self._wanted = keys
-        self._lock.notify()
-
-  def _run(self) -> None:
-    from openpilot.starpilot.ui.onroad_google_map import decode_png
-    while True:
-      with self._lock:
-        while not self._stopped and not (todo := [k for k in self._wanted if k not in self.textures and k not in self._decoded
-                                                   and k not in self._missing]):
-          self._lock.wait()
-        if self._stopped:
-          return
-      key = todo[0]
-      path = self.root / str(RASTER_ZOOM) / str(key[0]) / f'{key[1]}.png'
-      try:
-        decoded = decode_png(path.read_bytes())
-      except OSError:
-        decoded = None
-      with self._lock:
-        if decoded is None:
-          self._missing.add(key)
-        else:
-          self._decoded[key] = decoded
-
-  def upload(self) -> None:
-    """Render thread: a few decoded tiles become mipmapped textures; tiles far from the car are dropped."""
-    from openpilot.starpilot.ui.raylib import rl
-    with self._lock:
-      ready = list(self._decoded.items())[:self.uploads_per_frame]
-      for key, _ in ready:
-        del self._decoded[key]
-      wanted = set(self._wanted)
-    for key, (width, height, pixels) in ready:
-      texture = rl.load_texture_from_image(rl.Image(None, width, height, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8))
-      if not texture.id:
-        continue
-      rl.update_texture(texture, pixels)
-      rl.gen_texture_mipmaps(texture)
-      rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
-      rl.set_texture_wrap(texture, rl.TextureWrap.TEXTURE_WRAP_CLAMP)
-      self.textures[key] = texture
-    if len(self.textures) > RASTER_TEXTURES:
-      for key in [k for k in self.textures if k not in wanted][:len(self.textures) - RASTER_TEXTURES]:
-        rl.unload_texture(self.textures.pop(key))
-
-  def close(self) -> None:
-    with self._lock:
-      self._stopped = True
-      self._lock.notify()
 
 
 def _ear_clip(points: np.ndarray) -> list[tuple[int, int, int]]:
@@ -399,7 +313,6 @@ class MapUnderlay:
     self._building = False
     self._car: tuple | None = None   # (world x, world y, metres ahead north, metres ahead east, bearing) this frame
     self._route: tuple = ((), None)  # (route, its Anchor)
-    self.raster: RasterGround | None = None
     self.building_reader: BuildingReader | None = None
 
   def place(self, anchor):
@@ -485,28 +398,6 @@ class MapUnderlay:
     lanes = getattr(self._feed, 'lanes', None)
     return int(lanes()) if lanes is not None else 0
 
-  def ground(self) -> list:
-    """[(texture, (north, east, bearing), size m)] of the map imagery around the car, each in its tile's frame."""
-    if self._car is None:
-      return []
-    if self.raster is None:
-      self.raster = RasterGround()
-    raster = self.raster
-    if not raster.available:
-      return []
-    keys = raster.keys_around(self._car[0], self._car[1])
-    raster.want(keys)
-    raster.upload()
-    scale = 2 ** (RASTER_ZOOM - DATA_ZOOM)
-    meters = meters_per_tile(lat_lon(self._car[0], self._car[1])[0])
-    out = []
-    for key in keys:
-      texture = raster.textures.get(key)
-      if texture is not None:
-        frame = Anchor(key[0] / scale, key[1] / scale, meters, (), np.empty((0, 2, 2)))
-        out.append((texture, self.place(frame), meters / scale))
-    return out
-
   def buildings(self) -> list:
     """[(BuildingMesh, (north, east, bearing))] for the building tiles around the car."""
     if self._car is None:
@@ -522,8 +413,6 @@ class MapUnderlay:
   def close(self) -> None:
     if self._reader is not None:
       self._reader.close()
-    if self.raster is not None:
-      self.raster.close()
     if self.building_reader is not None:
       self.building_reader.close()
 
