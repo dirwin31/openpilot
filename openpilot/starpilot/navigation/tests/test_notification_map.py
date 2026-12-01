@@ -728,3 +728,14 @@ def test_late_merge_expires_after_driving_on_the_named_freeway():
   assert drive_leg(LocalMapCorroborator(), step, [freeway] * 12).reason == 'stepPassed'
   assert drive_leg(LocalMapCorroborator(), step, [freeway] * 12, speed=0.).reason != 'stepPassed'
   assert drive_leg(LocalMapCorroborator(), step, [('motorway', {'wayRef': 'I 15'})] * 12).reason != 'stepPassed'
+
+
+@pytest.mark.parametrize('label,known', [('Exit 42A', True), ('Exit 42B', False), ('US 95', False)])
+def test_numbered_exit_distance_is_display_only(label, known):
+  local_map = LocalMapCorroborator()
+  update(local_map, packet([branch(20, 400, highwayClass='motorwayLink', roadName=label)], highwayClass='motorway'))
+  step = iphone_step(roadName='', exitNumber='42A', maneuverType='off ramp', maneuverModifier='')
+  selected = select_navigation({'status': 'needsKey'}, step, now_ns=NOW, drive_id=1, local_map=local_map)
+  assert selected['distanceKnown'] is known and not selected['controlValid']
+  if known:
+    assert selected['instruction']['distanceMeters'] == 400

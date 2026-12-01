@@ -13,7 +13,7 @@ NOW = 100_000_000_000
 @pytest.mark.parametrize('sender, text, expected', [
   ('', 'In 500 ft, turn right onto N Tee Pee Ln', ('turn', 'right', 152.4, 'N Tee Pee Ln')),
   ('Turn left onto W Wyoming Ave', '0.3 mi', ('turn', 'left', 482.8, 'W Wyoming Ave')),
-  ('In ¼ mi', 'Take exit 42A toward US-95 N / Reno', ('off ramp', '', 402.3, 'US-95 N / Reno')),
+  ('In ¼ mi', 'Take exit 42A toward US-95 N / Reno', ('off ramp', '', 402.3, 'US-95 N')),
   ('', 'In 1/4 mi, keep left to stay on I-15 N', ('fork', 'left', 402.3, 'I-15 N')),
   ('', 'Slight right onto the ramp to I-15 N', ('turn', 'slightRight', None, 'I-15 N')),
   ('', 'Make a U-turn', ('turn', 'uturn', None, '')),
@@ -210,3 +210,11 @@ def test_next_prompt_after_a_step_expires_is_not_dropped(feed):
   assert feeder.offer(prompt('Turn right onto the US-95 S ramp'))
   live = read_phone_navigation(clock[0], publisher.path)
   assert (live['session'], live['roadName']) == (first, 'US-95 S')
+
+
+def test_numbered_exit_separates_route_from_signposted_city():
+  prompt = 'Use the right 2 lanes to take exit 42A for US-95 N toward Reno'
+  parsed = parse('', prompt)
+  assert (parsed['exitNumber'], parsed['roadName'], parsed['destination'], parsed['instruction']) == ('42A', 'US-95 N', 'Reno', prompt)
+  toward = parse('', 'Take exit 93 toward Durango Dr')
+  assert toward['destination'] == 'Durango Dr' and 'roadName' not in toward

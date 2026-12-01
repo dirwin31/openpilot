@@ -384,6 +384,16 @@ class LocalMapCorroborator:
       return Resolution('mapAmbiguous', reason='multipleJunctionsMatch')
     return Resolution(status, kind, side, min(fits, key=lambda row: abs(row[1] - distance))[1], reason=reason)
 
+  def exit_display_distance(self, number):
+    """Only explicit exit labels on a matched freeway's ramp branches identify an exit by number."""
+    if not number or self.frame is None or self.current_class not in FREEWAY:
+      return None
+    distances = [row[1] for row in self.branches if row[3].endswith('Link') and
+                 row[5].strip().casefold() == f'exit {number}'.casefold()]
+    if distances and max(distances) - min(distances) <= JUNCTION_SPAN_M:
+      return min(distances)
+    return None
+
   def _match_named(self, phone, kind, side):
     """An iPhone step names its road but gives no distance: the one junction ahead where that road leaves on that side."""
     roads = instruction_roads(re.split(r'\btowards?\b', phone.get('roadName', ''), flags=re.IGNORECASE)[0].strip())

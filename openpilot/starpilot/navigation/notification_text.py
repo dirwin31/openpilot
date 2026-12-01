@@ -90,14 +90,25 @@ def parse(sender, text):
         road = RAMP_NAME.sub(r'\1', road)
         break
   exit_number = EXIT.search(core)
+  destination = ''
+  if kind == 'off ramp' and exit_number:
+    # "for US-95 N toward Reno": the first sign names the highway, the second a destination.
+    tail = core[exit_number.end():].strip()
+    signs = re.fullmatch(r'(?:for\s+(.+?))?(?:\s*towards?\s+(.+))?', tail, re.IGNORECASE)
+    if signs:
+      road, destination = (part.strip(' .,') if part else '' for part in signs.groups())
+      if not road and ' / ' in destination:
+        road, destination = destination.split(' / ', 1)
   if not kind and distance is None:
     return None
   # Lane advice is worth reading, so a lane prompt keeps its whole sentence.
-  result = {'instruction': (rest if lanes and not ANY_LANE.match(rest) else road or rest)[:500], 'maneuverType': kind, 'maneuverModifier': modifier}
+  result = {'instruction': (rest if exit_number or lanes and not ANY_LANE.match(rest) else road or rest)[:500], 'maneuverType': kind, 'maneuverModifier': modifier}
   if distance is not None and kind != 'arrive':
     result['distanceMeters'] = distance
   if road:
     result['roadName'] = road[:500]
+  if destination:
+    result['destination'] = destination[:500]
   if exit_number:
     result['exitNumber'] = exit_number[1].replace(' ', '').upper()
   return result
