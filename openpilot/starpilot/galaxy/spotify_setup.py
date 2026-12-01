@@ -177,7 +177,7 @@ class SpotifySetup:
     fields = {'deviceName': 'device_name', 'cacheMb': 'cache_mb', 'initialVolume': 'initial_volume',
               'output': 'output', 'outputAddress': 'output_address', 'source': 'source', 'phoneAddress': 'phone_address',
               'pauseMute': 'pause_mute', 'skipMute': 'skip_mute', 'pullOnroad': 'pull_onroad',
-              'carAlerts': 'car_alerts', 'alertVolume': 'alert_volume', 'duckAlerts': 'duck_alerts'}
+              'carAlerts': 'car_alerts', 'alertVolume': 'alert_volume', 'duckAlerts': 'duck_alerts', 'duckLevel': 'duck_level'}
     if not isinstance(payload, dict) or not payload or set(payload) - set(fields):
       raise SetupRejected('Invalid Spotify settings')
     values = {**current.__dict__, **{fields[key]: value for key, value in payload.items()}}

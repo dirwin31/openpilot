@@ -21,6 +21,16 @@ def test_alert_tap_and_preview_use_car_volume_and_restore_music(tmp_path, monkey
     tap.capture(owner)
     assert mixer.mix(music, 50, True) == music
 
+    for duck, duck_level, expected_ducked in (
+      (True, 50, [[12192, 12192], [-4192, -4192], [8000, 8000], [8000, 8000]]),
+      (True, 0, [[8192, 8192], [-8192, -8192], [8000, 8000], [8000, 8000]]),
+      (True, 100, [[16192, 16192], [-192, -192], [8000, 8000], [8000, 8000]]),
+      (False, 0, [[16192, 16192], [-192, -192], [8000, 8000], [8000, 8000]]),
+    ):
+      tap.cursor = 0
+      tap.capture(owner)
+      assert np.frombuffer(mixer.mix(music, 50, duck, duck_level), dtype='<i2').reshape(-1, 2).tolist() == expected_ducked
+
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
       client.sendto(alerts.PREVIEW, alerts.ADDRESS)
     silent = bytes(len(mixer.preview) * 2)

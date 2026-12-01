@@ -278,3 +278,24 @@ def test_old_config_without_mute_windows_loads_with_defaults(owner):
   layout.config.write_text(json.dumps(raw))
   loaded = preferences.load(layout)
   assert (loaded.pause_mute, loaded.skip_mute) == (0.5, 0.25)
+
+
+def test_alert_duck_level_saves_while_driving_and_defaults_on_old_config(owner):
+  setup, state, layout, _ = owner
+  before = preferences.load(layout)
+  assert before.duck_level == 25
+  assert setup.status(SESSION)['preferences']['duckLevel'] == 25
+  state['parked'] = False
+  for level in (0, 50, 100):
+    status = setup.save_preferences(SESSION, {'duckLevel': level})
+    assert status['preferences']['duckLevel'] == level
+    assert preferences.load(layout) == before
+    assert json.loads(layout.config.read_text())['duck_level'] == level
+  for bad in (-1, 101, True, 25.5, '25', None):
+    with pytest.raises(SetupRejected):
+      setup.save_preferences(SESSION, {'duckLevel': bad})
+  assert preferences.load(layout).duck_level == 100
+  raw = json.loads(layout.config.read_text())
+  del raw['duck_level']
+  layout.config.write_text(json.dumps(raw))
+  assert preferences.load(layout).duck_level == 25

@@ -54,7 +54,7 @@ class AlertMixer:
       raise
     return cls(sock, (samples * 32768).clip(-32768, 32767).astype('<i2').tobytes())
 
-  def mix(self, music, volume, duck):
+  def mix(self, music, volume, duck, duck_level=25):
     for _ in range(16):
       try:
         packet = self.sock.recv(MAX_FRAMES * 2)
@@ -78,5 +78,6 @@ class AlertMixer:
     if not volume:
       return music
     stereo = np.frombuffer(music[:count * 4], dtype='<i2').reshape(-1, 2)
-    mixed = stereo * (0.25 if duck else 1.0) + alert[:, None] * (volume / 100)
+    gain = max(0, min(100, duck_level)) / 100 if duck else 1.0
+    mixed = stereo * gain + alert[:, None] * (volume / 100)
     return mixed.clip(-32768, 32767).astype('<i2').tobytes() + music[count * 4:]

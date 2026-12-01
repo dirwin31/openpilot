@@ -237,7 +237,7 @@ class AlertPipeSource(PipeSource):
   def read(self, limit):
     data = super().read(limit)
     if self.mixer is not None:
-      return self.mixer.mix(data, self.prefs.alert_volume, self.prefs.duck_alerts)
+      return self.mixer.mix(data, self.prefs.alert_volume, self.prefs.duck_alerts, self.prefs.duck_level)
     return data
 
   def close_mixer(self):

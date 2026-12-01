@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { SpotifyFeed, SpotifyPage, archivePreflight, importProblem, installChecks, releaseInfo, serviceLabel,
-  positionNow, formatTime, muteLabel, DOWNLOAD_PAGE } from "../web/js/spotify.js"
+  positionNow, formatTime, muteLabel, duckLevelLabel, DOWNLOAD_PAGE } from "../web/js/spotify.js"
 
 const setup = {
   enabled: true, parked: true, keyPresent: true, audioReady: true,
@@ -158,3 +158,35 @@ assert.equal(serviceLabel({ enabled: true, service: { state: "ready", player: { 
   assert.deepEqual(outputs.map(choice => choice.label), ["Car", "Speaker (Not Connected)"])
   assert.equal(deviceChoices.length, 4)
 }
+
+// Car speaker alerts card formatting and configurable ducking level.
+assert.equal(duckLevelLabel(0), "0% (Muted)")
+assert.equal(duckLevelLabel(25), "25%")
+assert.equal(duckLevelLabel(100), "100%")
+assert.equal(duckLevelLabel(undefined), "25%")
+assert.equal(SpotifyPage.computed.alertVolumeValue.call({ alertVolumeDraft: null, setup: { preferences: { alertVolume: 0 } } }), 0)
+assert.equal(SpotifyPage.computed.alertVolumeValue.call({ alertVolumeDraft: 85, setup: { preferences: { alertVolume: 70 } } }), 85)
+assert.equal(SpotifyPage.computed.duckLevelValue.call({ duckLevelDraft: null, setup: { preferences: { duckLevel: 0 } } }), 0)
+assert.equal(SpotifyPage.computed.duckLevelValue.call({ duckLevelDraft: 60, setup: { preferences: { duckLevel: 25 } } }), 60)
+assert.equal(SpotifyPage.computed.duckAlertsDesc.call({ duckLevelValue: 0 }), "Mute music while a comma alert plays.")
+assert.equal(SpotifyPage.computed.duckAlertsDesc.call({ duckLevelValue: 25 }), "Lower music to 25% while a comma alert plays.")
+assert.equal(SpotifyPage.computed.duckAlertsDesc.call({ duckLevelValue: 60 }), "Lower music to 60% while a comma alert plays.")
+{
+  const posts = []
+  const page = { alertVolumeDraft: 40, duckLevelDraft: 15, feed: { post: (path, body) => { posts.push([path, body]); return Promise.resolve() } } }
+  await SpotifyPage.methods.commitAlertPercent.call(page, "alertVolume", { target: { value: "80" } })
+  await SpotifyPage.methods.commitAlertPercent.call(page, "duckLevel", { target: { value: "0" } })
+  await SpotifyPage.methods.commitAlertPercent.call(page, "duckLevel", { target: { value: "120.4" } })
+  await SpotifyPage.methods.commitAlertPercent.call(page, "duckLevel", { target: { value: "nope" } })
+  assert.deepEqual(posts, [
+    ["./api/spotify/preferences", { alertVolume: 80 }],
+    ["./api/spotify/preferences", { duckLevel: 0 }],
+    ["./api/spotify/preferences", { duckLevel: 100 }],
+  ])
+  assert.equal(page.alertVolumeDraft, null)
+  assert.equal(page.duckLevelDraft, null)
+}
+assert.match(SpotifyPage.template, /aria-label="Car speaker alerts"[\s\S]*?<GalaxySettingRow class="gx-row--borderless"/)
+assert.match(SpotifyPage.template, /<div class="gx-row gx-row--stack">[\s\S]*?aria-label="Car alert volume"/)
+assert.match(SpotifyPage.template, /<div v-if="setup\.preferences\.duckAlerts" class="gx-row gx-row--stack">[\s\S]*?aria-label="Music level during alerts"/)
+assert.match(SpotifyPage.template, /class="gx-btn gx-btn--tonal"[\s\S]*?Play test alert/)
