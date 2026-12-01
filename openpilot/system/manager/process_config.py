@@ -15,7 +15,7 @@ from openpilot.starpilot.galaxy.camera_request import requested as camera_reques
 from openpilot.starpilot.spot_monitor.preferences import enabled as vasm_enabled
 from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH
 
-from openpilot.starpilot.vision_dsp import driving_directory
+from openpilot.starpilot.vision_dsp import BUNDLED_DIRECTORY, driving_directory
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
 
@@ -157,21 +157,23 @@ def and_(*fns):
 
 
 # The FastRPC listener serves every opted-in SNPE session on this device.
-sign_stage = driving_directory("SIGNS")
-vasm_stage = driving_directory("VASM")
 shadow_path = Path(os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR", ""))
-if os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR"):
-  vasm_stage = shadow_path if vasm_stage is None and shadow_path.is_absolute() else None
-listener_stage = sign_stage or vasm_stage
+shadow = shadow_path.is_absolute()
+listener_stage = shadow_path if shadow else Path(os.getenv("STARPILOT_DRIVING_DSP_DIR") or BUNDLED_DIRECTORY)
+
+
+def vision_dsp_listener(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return ((driving_directory("SIGNS", params) is not None and vision_slc_development(started, params, CP)) or
+          ((shadow or driving_directory("VASM", params) is not None) and vasm_monitor(started, params, CP)))
+
+
 vision_listeners = []
-if listener_stage is not None and (listener_stage / "vision_runner").is_file():
+if listener_stage.is_absolute() and (listener_stage / "vision_runner").is_file():
   vision_listeners.append(NativeProcess(
     "vision_dsp_listener", str(listener_stage),
     ["/usr/bin/env", f"LD_LIBRARY_PATH={listener_stage}:{os.getenv('LD_LIBRARY_PATH', '')}",
      f"ADSP_LIBRARY_PATH={listener_stage};/;/dsp/cdsp", "./vision_runner", "--listener"],
-    lambda started, params, CP: ((sign_stage is not None and vision_slc_development(started, params, CP)) or
-                                 (vasm_stage is not None and vasm_monitor(started, params, CP))),
-    enabled=not PC))
+    vision_dsp_listener, enabled=not PC))
 
 procs = [
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid"),

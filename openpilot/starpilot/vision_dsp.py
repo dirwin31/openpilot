@@ -11,10 +11,32 @@ from time import monotonic
 import numpy as np
 
 
-def driving_directory(feature):
-  if os.getenv(f"STARPILOT_{feature}_DSP") != "1":
+BUNDLED_DIRECTORY = Path(__file__).resolve().parents[2] / "starpilot/assets/vision_models"
+KEYS = {"VASM": "VASMOnDSP", "SIGNS": "SignReaderOnDSP"}
+LABELS = {"VASM": "Run V-ASM on DSP", "SIGNS": "Run Sign Reader on DSP"}
+DESCRIPTIONS = {
+  "VASM": "Experimental. Runs Vision-ASM on the comma's DSP and checks uncertain results on the CPU. Applies next drive.",
+  "SIGNS": "Experimental. Runs the speed limit and stop sign reader on the comma's DSP. It may miss some stop signs. Applies next drive.",
+}
+
+
+def selected(feature, params=None) -> bool:
+  if os.getenv(f"STARPILOT_{feature}_DSP") == "1":
+    return True
+  try:
+    if params is None:
+      from openpilot.common.params import Params
+      params = Params()
+    return params.get_bool(KEYS[feature])
+  except Exception:
+    return False
+
+
+def driving_directory(feature, params=None):
+  if not selected(feature, params):
     return None
-  directory = Path(os.getenv("STARPILOT_DRIVING_DSP_DIR", ""))
+  override = os.getenv("STARPILOT_DRIVING_DSP_DIR")
+  directory = Path(override) if override else BUNDLED_DIRECTORY
   return directory if directory.is_absolute() else None
 
 
