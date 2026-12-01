@@ -11,8 +11,20 @@ from time import monotonic
 import numpy as np
 
 
+def driving_directory():
+  override = os.getenv("STARPILOT_DRIVING_DSP_DIR")
+  if override is not None:
+    return Path(override) if override and Path(override).is_absolute() else None
+  try:
+    if not Path("/TICI").exists() or Path("/sys/devices/soc0/machine").read_text().strip() != "SDM845":
+      return None
+  except OSError:
+    return None
+  return Path(__file__).resolve().parents[2] / "starpilot/assets/vision_models"
+
+
 class ReplayNet:
-  def __init__(self, runner: Path, model: Path, digest: str, image_shape: tuple, outputs: dict, *, decoder=None, vasm_shadow=False):
+  def __init__(self, runner: Path, model: Path, digest: str, image_shape: tuple, outputs: dict, *, decoder=None, vasm_shadow=False, driving=False):
     with model.open("rb") as stream:
       if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
         raise ValueError(f"Unexpected DLC digest for {model.name}")
@@ -25,11 +37,11 @@ class ReplayNet:
     try:
       command = [runner, model, *outputs]
       env = None
-      if vasm_shadow:
+      if vasm_shadow or driving:
         stage = str(runner.resolve().parent)
         env = dict(os.environ, LD_LIBRARY_PATH=os.pathsep.join(filter(None, (stage, os.getenv("LD_LIBRARY_PATH")))),
                    ADSP_LIBRARY_PATH=f"{stage};/;/dsp/cdsp")
-        command.insert(1, "--vasm-shadow")
+        command.insert(1, "--driving" if driving else "--vasm-shadow")
       self.process = subprocess.Popen(command, stdin=child, stdout=child, env=env)
       child.close()
       startup_deadline = monotonic() + 10

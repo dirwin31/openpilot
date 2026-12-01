@@ -137,3 +137,11 @@ PYTHONPATH=/data/openpilot ./with_listener.sh /usr/local/venv/bin/python replay_
 ```
 
 The nine-frame diagnostic sign replay used 5.25 CPU seconds with OpenCV and 1.04 CPU seconds with the DSP host and workers combined. Its DSP output still missed one of seven CPU STOP detections. This comparison includes the reader's CPU decoding and verification logic; it excludes camera capture and decoding.
+
+### Driving configuration on this branch
+
+Both active vision producers select the packaged DSP backend on a TICI device reporting SDM845. The V-ASM and sign feature settings still control whether their producers perform inference. The bundle in `starpilot/assets/vision_models` contains the AGNOS ARM64 worker, FastRPC and SNPE libraries, quantized DLCs and CPU sign decoders. The worker starts its own FastRPC listener and loads the DSP skeleton from that directory.
+
+V-ASM uses its DSP score directly outside [0.05, 0.99] and confirms the other crops on OpenCV. The sign reader runs the joint or STOP-only detector, the identity verifier, and the numeric classifier when speed reading is enabled. It retains CPU box decoding and decision logic. A failed sign network causes all subsequent sign forwards in that producer to use OpenCV, including a retry of the interrupted call. V-ASM retains its independent CPU fallback.
+
+Set `STARPILOT_DRIVING_DSP_DIR=off` in the manager environment to select CPU for both producers, or supply an absolute directory containing an equivalent staged bundle. A configured V-ASM shadow directory takes precedence over authoritative V-ASM DSP inference. The joint runtime and mode switching were exercised on parked hardware with recordings. Driving CPU load, thermals, modeld timing and sign accuracy still require road measurements.

@@ -51,6 +51,7 @@ def main() -> None:
     source = Path("openpilot/starpilot/vision_dsp.py") if name == "replay_net.py" else Path("tools/dsp") / name
     shutil.copy2(source, args.directory / name)
   shutil.copyfile("starpilot/assets/vision_models/v_asm_axis.dlc", args.directory / "v_asm_axis.dlc")
+  shutil.copytree("starpilot/assets/vision_models/signs", args.directory / "signs")
   for path in git("ls-tree", "-r", "--name-only", SNPE_REV, f"{SNPE}/include").decode().splitlines():
     target = args.directory / path
     target.parent.mkdir(parents=True, exist_ok=True)

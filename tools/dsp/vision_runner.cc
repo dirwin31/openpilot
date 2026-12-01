@@ -82,12 +82,13 @@ int main(int argc, char **argv) try {
   auto offroad = [] { return std::ifstream("/data/params/d/IsOffroad").get() == '1'; };
   const bool shadow = argc == 4 && std::string(argv[1]) == "--vasm-shadow" && std::string(argv[3]) == "output0";
   Listener listener;
-  if (shadow) {
+  const bool driving = argc >= 4 && std::string(argv[1]) == "--driving";
+  if (shadow || driving) {
     listener.start();
     --argc;
     ++argv;
   }
-  if (!shadow && !offroad()) throw std::runtime_error("offroad replay only");
+  if (!shadow && !driving && !offroad()) throw std::runtime_error("offroad replay only");
   std::ios::sync_with_stdio(false);
   auto runtime = ds::Runtime_t::DSP;
   if (!zdl::SNPE::SNPEFactory::isRuntimeAvailable(runtime)) throw std::runtime_error("DSP unavailable");
@@ -109,7 +110,7 @@ int main(int argc, char **argv) try {
   for (const auto &r : result) std::cout << ' ' << r.data.size();
   std::cout << std::endl;
   while (std::cin.read(reinterpret_cast<char *>(input.data.data()), input.data.size() * sizeof(float))) {
-    if (!shadow && !offroad()) throw std::runtime_error("device went onroad");
+    if (!shadow && !driving && !offroad()) throw std::runtime_error("device went onroad");
     if (!net->execute(inputs, outputs)) throw std::runtime_error(ds::getLastErrorString());
     for (const auto &r : result) {
       if (r.handle->getOutputSize() != r.data.size() * sizeof(float) ||

@@ -274,6 +274,8 @@ class VASMRuntime:
     saved = read_preferences(self.params)
     if saved != self.saved:
       self.saved = saved
+      if self.model is not None:
+        self.model.close()
       self.model = None
       self.last_model_attempt_ns = -MODEL_RETRY_NS
       self._reset("disabled", now_ns)
@@ -397,6 +399,8 @@ class VASMRuntime:
       return None
 
   def close(self) -> None:
+    if self.model is not None:
+      self.model.close()
     self._reset("disabled", self.mono_clock())
     for socket in getattr(self.messages, "sock", {}).values():
       close = getattr(socket, "close", None)
@@ -419,14 +423,24 @@ def main() -> None:
   messages = messaging.SubMaster(["deviceState", "carState"])
   pm = messaging.PubMaster(["spotMonitorState"])
   shadow = None
+  dsp_factory = None
+  from openpilot.starpilot.vision_dsp import driving_directory
+  directory = driving_directory()
   shadow_dir = os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR")
-  if shadow_dir and Path(shadow_dir).is_absolute():
+  if directory is not None and not shadow_dir:
+    from openpilot.starpilot.spot_monitor.dsp_shadow import DLC_SHA256
+    from openpilot.starpilot.vision_dsp import ReplayNet
+    def dsp_factory():
+      return ReplayNet(directory / "vision_runner", directory / "v_asm_axis.dlc", DLC_SHA256,
+                       (1, 3, 352, 352), {"output0": (1, 3)}, driving=True)
+  if dsp_factory is None and shadow_dir and Path(shadow_dir).is_absolute():
     from openpilot.starpilot.spot_monitor.dsp_shadow import VASMShadow
     shadow = VASMShadow(Path(shadow_dir))
   runtime = VASMRuntime(Params(), messages,
                         lambda: cabin_client_factory(VisionIpcClient, VisionStreamType),
                         lambda observation: publish_observation(pm, observation), model_path=model_path,
-                        model_factory=lambda path: VASMInference(path, shadow=shadow))
+                        model_factory=lambda path: VASMInference(path, shadow=shadow, dsp_factory=dsp_factory,
+                                                               confirmation_range=(0.05, 0.99)))
   try:
     while not stop.is_set():
       started = time.monotonic()
