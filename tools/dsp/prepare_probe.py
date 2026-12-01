@@ -45,6 +45,8 @@ def main() -> None:
   args = parser.parse_args()
   args.directory.mkdir()
   shutil.copyfile(args.rpc, args.directory / "libcdsprpc.so")
+  shutil.copyfile(args.rpc.with_name("libcdsp_default_listener.so"), args.directory / "libcdsp_default_listener.so")
+  shutil.copy2("tools/dsp/run_probe.sh", args.directory / "run_probe.sh")
   shutil.copyfile("tools/dsp/probe.cc", args.directory / "probe.cc")
   for path in git("ls-tree", "-r", "--name-only", SNPE_REV, f"{SNPE}/include").decode().splitlines():
     target = args.directory / path
