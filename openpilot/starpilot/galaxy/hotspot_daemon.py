@@ -45,7 +45,7 @@ def main():
       try:
         config = settings.read()
         revision = settings.revision(config)
-        drive_hotspot = projection_settings.onroad_hotspot(params)
+        drive_hotspot = projection_settings.load().hotspot_override(params)
         if drive_hotspot and not config['password']:
           config = settings.provision(config)
           revision = settings.revision(config)
@@ -54,7 +54,8 @@ def main():
             disconnect_home(cli)
           except OSError:
             pass  # An association may already have ended. Retry without stopping the hotspot.
-        if not (config['enabled'] or drive_hotspot):
+        hotspot_enabled = config['enabled'] if drive_hotspot is None else drive_hotspot
+        if not hotspot_enabled:
           if child is not None:
             child.stdin.close()
             child.wait(timeout=20)

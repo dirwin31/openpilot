@@ -113,9 +113,9 @@ def spotify_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 
 def phone_projection_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
-  from openpilot.starpilot.system.phone_projection.settings import enabled
+  from openpilot.starpilot.system.phone_projection.settings import enabled, load
 
-  return COMMA_HARDWARE and platform.system() == "Linux" and enabled()
+  return COMMA_HARDWARE and platform.system() == "Linux" and enabled() and (started or load().projection_allowed(started))
 
 
 def jetlink_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
