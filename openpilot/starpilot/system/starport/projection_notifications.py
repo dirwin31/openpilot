@@ -131,35 +131,46 @@ def toast_visible(toast, now_ns, *, started, speed):
 
 
 class ToastPainter:
-  """Draws the toast centered at the top of a screen, measuring text once per toast."""
+  """Draw a content-height notification inside its saved layout footprint."""
   def __init__(self):
     self._layout = None
 
-  def draw(self, rl, fonts, roles, toast, screen_width, screen_height):
-    scale = min(screen_width / 1920, screen_height / 1080)
-    # Between the default speed-limit card (ends x=576) and the steering wheel.
-    width = max(560 * scale, min(screen_width * 0.6, 1200 * scale, screen_width - 1200))
-    pad = 26 * scale
-    app_size, sender_size, text_size = 24 * scale, 36 * scale, 30 * scale
-    key = toast.sequence, toast.observed, round(width)
+  def draw(self, rl, fonts, roles, toast, screen_width, screen_height, position=None):
+    from openpilot.starpilot.ui.onroad_customization import NOTIFICATION_WIDTH
+    if position and not position["enabled"]:
+      return
+    scale = min(1, screen_width / NOTIFICATION_WIDTH, screen_height / 222)
+    width = NOTIFICATION_WIDTH * scale
+    pad = 28 * scale
+    app_size, sender_size, body_size = 21 * scale, 32 * scale, 27 * scale
+    key = toast.sequence, toast.observed, scale
     if self._layout is None or self._layout[0] != key:
       inner = width - 2 * pad
-      self._layout = (key, fit(fonts, roles.MEDIUM, app_size, toast.app, inner),
-                      fit(fonts, roles.BOLD, sender_size, toast.sender, inner) if toast.sender else '',
-                      wrap(fonts, roles.MEDIUM, text_size, toast.text, inner) if toast.text else ())
+      app = fit(fonts, roles.MEDIUM, app_size, toast.app, inner)
+      sender = fit(fonts, roles.BOLD, sender_size, toast.sender, inner)
+      lines = wrap(fonts, roles.MEDIUM, body_size, toast.text, inner)
+      self._layout = (key, app, sender, lines)
     _, app, sender, lines = self._layout
-    step = 1.35
-    height = 2 * pad + app_size * step + (sender_size * step if sender else 0) + len(lines) * text_size * step
+    content_height = (40 if sender else 0) + 34 * len(lines)
+    height = (76 + content_height) * scale
     x, y = (screen_width - width) / 2, 24 * scale
-    panel = rl.Rectangle(x, y, width, height)
-    rl.draw_rectangle_rounded(panel, 0.25, 12, rl.Color(14, 12, 24, 238))
-    rl.draw_rectangle_rounded_lines_ex(panel, 0.25, 12, max(2, 3 * scale), rl.Color(160, 126, 220, 200))
-    y += pad
-    fonts.draw(app, roles.MEDIUM, app_size, x + pad, y, rl.Color(178, 170, 200, 255))
-    y += app_size * step
+    if position:
+      x = max(0, min(position["x"], screen_width - width))
+      y = max(0, min(position["y"], screen_height - height))
+
+    def surface(dx, dy, w, h, radius, color):
+      rect = rl.Rectangle(x + dx * scale, y + dy * scale, w * scale, h * scale)
+      rl.draw_rectangle_rounded(rect, min(1, 2 * radius / min(w, h)), 16, rl.Color(*color))
+
+    h = height / scale
+    surface(0, 3, NOTIFICATION_WIDTH, h, 30, (12, 13, 16, 72))
+    surface(0, 0, NOTIFICATION_WIDTH, h, 30, (44, 45, 49, 255))
+    accent = (197, 193, 246, 255)
+    fonts.draw(app, roles.MEDIUM, app_size, x + pad, y + 18 * scale, rl.Color(*accent))
+    text_y = y + 54 * scale
     if sender:
-      fonts.draw(sender, roles.BOLD, sender_size, x + pad, y, rl.Color(255, 255, 255, 255))
-      y += sender_size * step
+      fonts.draw(sender, roles.BOLD, sender_size, x + pad, text_y, rl.Color(245, 244, 248, 255))
+      text_y += 40 * scale
     for line in lines:
-      fonts.draw(line, roles.MEDIUM, text_size, x + pad, y, rl.Color(226, 220, 244, 255))
-      y += text_size * step
+      fonts.draw(line, roles.MEDIUM, body_size, x + pad, text_y, rl.Color(218, 217, 225, 255))
+      text_y += 34 * scale

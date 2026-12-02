@@ -105,3 +105,16 @@ an offline ground truth. How to run it, and how to read the report, is in `mapd_
   can therefore show the turn on one side only, which is why the side of an arrow-only turn is left to the blinker.
 - `replay` and `calibrate` feed junctions to the matcher directly. They do not run mapd's frame tracker, so
   `calibrate` is the check that this shortcut matches the car.
+
+
+## Replay an iPhone drive from the original prompts
+
+Copy the comma's `/data/starport/navigation_text_samples.jsonl` beside the segment directories while it still contains the drive. It is a rolling file and contains private road names. Run:
+
+```sh
+python -m openpilot.starpilot.navigation.replay.iphone ~/navlogs <route> ~/navlogs/navigation_text_samples.jsonl
+```
+
+Use `--gps phone` or `--gps comma` if that was the selected GPS mode (default: backup). This re-parses the original wording, aligns samples to the rlog clocks, and runs the phone card selector on each recorded navigation tick with mapd evidence and GPS. It assumes continuous notification receipt leases and an available phone navigation display. The recorded card supplies only the comparison. Times are approximate because the samples store wall time to whole seconds.
+
+The output compares the first and last visible intervals, including replacement by the next prompt. Completion is an estimate from sustained movement on the named road, or leaving a ramp link. Positive excess means the card lingered; negative means it cleared early. Missing evidence and a card still visible at the end of the recording are unscored.

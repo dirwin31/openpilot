@@ -399,7 +399,7 @@ def main():
           diagnostics = {}
           value = select_navigation(value, phone, now_ns=now, drive_id=drive_id, official_active=official_active,
                                     phone_enabled=phone_enabled, diagnostics=diagnostics, local_map=local_map,
-                                    speed=fix[2] if fix is not None and len(fix) > 2 else None, agreement=agreement)
+                                    speed=fix[2] if fix is not None and len(fix) > 2 else None, agreement=agreement, fix=fix)
           reason = diagnostics['reason'], diagnostics.get('mapStatus', ''), diagnostics.get('mapReason', '')
           if reason != last_reason:
             last_reason = reason

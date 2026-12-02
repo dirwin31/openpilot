@@ -17,7 +17,7 @@ TOAST_NS = 8_000_000_000
 MAX_AGE_MS = 60_000
 MAX_APPS = 64
 RECENT = 8
-FIELDS = {'source', 'app', 'appName', 'sender', 'text', 'category', 'ageMs'}
+FIELDS = {'source', 'app', 'appName', 'sender', 'text', 'category', 'ageMs', 'ancsLink'}
 SOURCES = ('android', 'ios')
 CATEGORIES = ('message', 'call', 'email', 'social', 'other')
 APP_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
@@ -44,6 +44,9 @@ def handoff_path():
 def validate_payload(payload):
   if not isinstance(payload, dict) or set(payload) - FIELDS or not {'source', 'app', 'category', 'ageMs'} <= set(payload):
     raise ValueError('Unexpected notification fields')
+  if 'ancsLink' in payload and (payload['source'] != 'ios' or not isinstance(payload['ancsLink'], str) or
+                                not re.fullmatch(r'[0-9a-f]{32}', payload['ancsLink'])):
+    raise ValueError('Invalid iPhone subscription')
   if payload['source'] not in SOURCES:
     raise ValueError('Invalid notification source')
   app = payload['app']
