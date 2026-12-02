@@ -60,13 +60,6 @@ SETTINGS_SECTIONS: tuple[dict, ...] = (
     "pages": ("vehicle",),
   },
   {
-    "id": "phone",
-    "label": "Phone",
-    "shortLabel": "Phone",
-    "icon": "phone",
-    "pages": (),
-  },
-  {
     "id": "device",
     "label": "Device & System",
     "shortLabel": "Device",
