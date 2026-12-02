@@ -524,6 +524,7 @@ class MapOverlay:
     self._guidance: rl.RenderTexture | None = None
     self._route_layers: list[tuple[rl.Color, np.ndarray]] = []
     self._guidance_key = None
+    self._base_pixels_key = self._guidance_pixels_key = None
     self._guidance_at: tuple[float, float] | None = None
     self._widget_size: tuple[int, int] | None = None
     self._shader: rl.Shader | None = None
@@ -640,6 +641,7 @@ class MapOverlay:
     if route is self._route_key:
       return                                                   # MapFeed hands back the same tuple until the route changes
     if route != self._route_key:
+      self._guidance_pixels_key = None
       self._guidance_key = None
       self._snap_index = None
       self._route_world = np.array([world_xy(lat, lon) for lat, lon in route], np.float64) if len(route) >= 2 else None
@@ -737,6 +739,7 @@ class MapOverlay:
 
   def _ensure_targets(self, width: int, height: int, side: int) -> bool:
     if self._widget_size != (width, height):
+      self._base_pixels_key = self._guidance_pixels_key = None
       if self._widget is not None:
         rl.unload_render_texture(self._widget)
       if self._guidance is not None:
@@ -761,6 +764,9 @@ class MapOverlay:
     return True
 
   def _draw_canvas(self, geometry: CanvasGeometry) -> None:
+    self._base_pixels_key = None  # raster uploads can redraw the same canvas in place
+    if geometry.request is not self._canvas_request:
+      self._guidance_pixels_key = None
     side = geometry.request.side
     if self._canvas is None or self._canvas.texture.width != side:
       if self._canvas is not None:
@@ -883,8 +889,19 @@ class MapOverlay:
       rl.end_texture_mode()
 
   def _compose(self, width: int, height: int) -> None:
-    self._compose_layer(width, height, False)
-    self._compose_layer(width, height, True)
+    # Each target retains its pixels. With no route the supersampled target
+    # contains only the fixed-position puck and compass, even as roads scroll.
+    visible = self._canvas is not None and self._canvas_request is not None and self._world is not None
+    pose = (self._world, self._latitude, self._m_per_px, self._bearing) if visible else ()
+    base = (width, height, pose)
+    if base != self._base_pixels_key:
+      self._compose_layer(width, height, False)
+      self._base_pixels_key = base
+    guidance = (width, height, visible, self.status if visible else None, self._bearing if visible else None,
+                pose if self._route_world is not None else ())
+    if guidance != self._guidance_pixels_key:
+      self._compose_layer(width, height, True)
+      self._guidance_pixels_key = guidance
 
   # ---- public
 
