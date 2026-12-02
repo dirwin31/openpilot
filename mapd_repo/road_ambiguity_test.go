@@ -169,9 +169,9 @@ func TestPackedStickyRoadAmbiguityAndEmptyNewTileClearState(t *testing.T) {
 	}
 }
 
-// Cases where FixesTest's road tracking (road_track.go) keeps matching the current road but upstream's crossing
-// rule reports unknown. Open question for upstream: ROAD_TRACKING_VS_CROSSINGS.md.
-var roadTrackingKeepsRoad = map[string]bool{
+// Cases where upstream's crossing rule reports unknown. FixesTest's road tracking (road_track.go) keeps matching
+// the current road (lanes, name) but withholds the speed limit the same way. See ROAD_TRACKING_VS_CROSSINGS.md.
+var roadTrackingWithholdsLimit = map[string]bool{
 	"crossing and parallel rival":      true,
 	"crossing rival too aligned":       true,
 	"current heading mismatch":         true,
@@ -208,9 +208,6 @@ func TestPackedStickyRoadAtCrossings(t *testing.T) {
 		{"current absent from loaded tile", []syntheticWay{crossing, secondCrossing}, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if roadTrackingKeepsRoad[tc.name] {
-				t.Skip("FixesTest road tracking keeps the current road here; see ROAD_TRACKING_VS_CROSSINGS.md")
-			}
 			s := State{}
 			s.Init()
 			boot := uint64(10_100_000_000)
@@ -232,7 +229,12 @@ func TestPackedStickyRoadAtCrossings(t *testing.T) {
 			}
 			s.ProcessGps(sample, true, nil, now.Add(100*time.Millisecond))
 			event, out := decodedOutput(t, &s)
-			if tc.sticky {
+			if roadTrackingWithholdsLimit[tc.name] {
+				if !event.Valid() || out.RoadStatus() != custom.MapdOut_SampleStatus_unknown || out.WayId() != updated.id || out.Lanes() != uint8(updated.lanes) ||
+					out.SpeedLimit() != 0 || out.PreviewSpeedLimit() != 0 || out.NextSpeedLimit() != 0 || out.SpeedLimitSuggestedSpeed() != 0 || s.MatchedLimitMps != 0 {
+					t.Fatalf("withheld limit leaked or road lost: valid=%v status=%v way=%d lanes=%d limit=%f", event.Valid(), out.RoadStatus(), out.WayId(), out.Lanes(), out.SpeedLimit())
+				}
+			} else if tc.sticky {
 				if !event.Valid() || out.RoadStatus() != custom.MapdOut_SampleStatus_matchedLimit || out.WayId() != updated.id || out.SpeedLimit() != float32(updated.speed) ||
 					s.CurrentWay.SelectionType != custom.WaySelectionType_current || s.CurrentWay.ConfidenceCounter != previous.ConfidenceCounter+1 ||
 					s.CurrentWay.LastChangeTime != previous.LastChangeTime {
