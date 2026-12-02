@@ -32,7 +32,7 @@ def snapshot(reader: StatusReader | None = None, root=projection_settings.ROOT) 
   status = (reader or StatusReader()).read() if settings.enabled else {}
   state = status.get("state") if status.get("state") in STATES else ("starting" if settings.enabled else "off")
   return {"enabled": settings.enabled, "side": settings.side, "audio": settings.audio,
-          "sides": list(projection_settings.SIDES), "audioRoutes": list(projection_settings.AUDIO_ROUTES),
+          "onroadDisconnect": settings.onroad_disconnect, "sides": list(projection_settings.SIDES), "audioRoutes": list(projection_settings.AUDIO_ROUTES),
           "state": state, "kind": str(status.get("kind") or ""), "phone": str(status.get("phone") or "")[:64],
           "message": str(status.get("message") or "")[:200], "carplay": _runner(status.get("carplay")),
           "android": _runner(status.get("android")), "phones": _phones(status.get("phones"), settings.car_only),
@@ -47,6 +47,10 @@ def save(payload, root=projection_settings.ROOT) -> dict:
     if not isinstance(payload["enabled"], bool):
       raise ValueError("Phone screen on/off must be true or false.")
     changes["enabled"] = payload["enabled"]
+  if "onroadDisconnect" in payload:
+    if type(payload["onroadDisconnect"]) is not bool:
+      raise ValueError("Onroad disconnect must be true or false.")
+    changes["onroad_disconnect"] = payload["onroadDisconnect"]
   if "side" in payload:
     if payload["side"] not in projection_settings.SIDES:
       raise ValueError("Choose the left or right side.")
