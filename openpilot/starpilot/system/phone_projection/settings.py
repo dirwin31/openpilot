@@ -24,10 +24,17 @@ class Settings:
 
   onroad_disconnect: bool = False
 
+  def projection_allowed(self, started: bool) -> bool:
+    return self.enabled and (started or not self.onroad_disconnect)
+
+  def hotspot_override(self, params) -> bool | None:
+    if self.enabled and self.onroad_disconnect:
+      return params.get("IsOffroad") is False
+    return None
+
 
 def onroad_hotspot(params) -> bool:
-  settings = load()
-  return settings.enabled and settings.onroad_disconnect and params.get("IsOffroad") is False
+  return load().hotspot_override(params) is True
 
 
 def _address(value) -> str:
