@@ -766,7 +766,14 @@ export const OnroadLayoutPage = {
     borderWidth() { return this.projection ? this.state.data?.colors?.borderWidth ?? 100 : this.state.draft?.borderWidth ?? (this.state.profile === "compact" ? 80 : 100) },
     borderStroke() { return Math.round((this.state.profile === "compact" ? 7 : 30) * this.borderWidth / 100) },
     borderInset() { return this.state.profile === "compact" ? this.borderStroke / 2 : this.borderStroke },
-    expandedRoad() { return !this.projection && this.state.profile === "large" && this.displayValue("DeveloperSidebar") !== "On" },
+    expandedRoad() { return !this.projection && !this.split && this.state.profile === "large" && this.displayValue("DeveloperSidebar") !== "On" },
+    phoneScreen() {
+      const phone = this.split ? this.state.data?.phoneScreen : null
+      return phone && Number.isFinite(phone.width) && phone.width > 0 ? phone : null
+    },
+    stageRatio() { return (this.profile.width + (this.phoneScreen?.width || 0)) / this.profile.height },
+    // Theme-wide choices (colors, clock, speed card options) live in the full-screen comma layout.
+    sharedThemeControls() { return !this.split || this.projection },
     roadBounds() { return this.expandedRoad ? { ...this.profile.bounds, width: this.profile.bounds.width + 300 } : this.profile.bounds },
     favoriteZones() {
       const zones = this.profile?.inputZones || []
