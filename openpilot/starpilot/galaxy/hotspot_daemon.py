@@ -8,13 +8,32 @@ import threading
 import time
 
 from openpilot.starpilot.galaxy.hotspot import HotspotSettings, STATUS_PATH, atomic_json, held_phones, paused
+from openpilot.starpilot.galaxy.network_prefs import NetworkManagerCli, OWN_PROFILES, UUID, split_terse
+from openpilot.starpilot.system.phone_projection import settings as projection_settings
 from openpilot.starpilot.system.pipe_worker import spawn
+
+
+def disconnect_home(cli):
+  # Target the active connection itself. A StarPort takeover between lookup and
+  # deactivation must never cause us to disconnect the whole wlan0 device.
+  active = cli.call('-t', '-f', 'DEVICE,TYPE,UUID,NAME', 'connection', 'show', '--active')
+  for line in active.splitlines():
+    fields = split_terse(line, 4)
+    if len(fields) != 4:
+      continue
+    device, kind, uuid, name = fields
+    if device == 'wlan0' and kind == '802-11-wireless' and UUID.fullmatch(uuid) and name not in OWN_PROFILES:
+      mode = cli.call('-g', '802-11-wireless.mode', 'connection', 'show', 'uuid', uuid).strip()
+      if mode == 'infrastructure':
+        cli.call('connection', 'down', 'uuid', uuid)
 
 
 def main():
   from openpilot.common.hardware import PC
   if PC or os.environ.get('OPENPILOT_PREFIX'):
     raise RuntimeError('Hotspot requires the primary comma instance')
+  from openpilot.common.params import Params
+  params, cli = Params(), NetworkManagerCli()
   settings = HotspotSettings()
   stop = threading.Event()
   signal.signal(signal.SIGINT, lambda *_: stop.set())
@@ -26,7 +45,16 @@ def main():
       try:
         config = settings.read()
         revision = settings.revision(config)
-        if not config['enabled']:
+        drive_hotspot = projection_settings.onroad_hotspot(params)
+        if drive_hotspot and not config['password']:
+          config = settings.provision(config)
+          revision = settings.revision(config)
+        if drive_hotspot:
+          try:
+            disconnect_home(cli)
+          except OSError:
+            pass  # An association may already have ended. Retry without stopping the hotspot.
+        if not (config['enabled'] or drive_hotspot):
           if child is not None:
             child.stdin.close()
             child.wait(timeout=20)
@@ -41,7 +69,7 @@ def main():
             runtime = {'active': False, 'state': 'starting', 'reason': 'Starting hotspot service.'}
           if child.poll() is not None:
             raise RuntimeError('Worker exited')
-          standing_down = paused()
+          standing_down = not drive_hotspot and paused()
           child.stdin.write(json.dumps({**config, 'enabled': not standing_down, 'deny': held_phones()}).encode() + b'\n')
           child.stdin.flush()
           stdout = child.stdout
@@ -57,6 +85,8 @@ def main():
             while b'\n' in buffer:
               line, buffer = buffer.split(b'\n', 1)
               runtime = json.loads(line)
+              if drive_hotspot and runtime.get('revision') == settings.revision({**config, 'enabled': True}):
+                runtime['revision'] = revision
               last_reply = time.monotonic()
           if standing_down:
             runtime = {'active': False, 'state': 'waiting', 'reason': 'Paused while the comma joins Wi-Fi.', 'revision': revision}
