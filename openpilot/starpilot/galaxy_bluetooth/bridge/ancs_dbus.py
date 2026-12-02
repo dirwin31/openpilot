@@ -3,6 +3,9 @@ import asyncio
 import base64
 import json
 import logging
+import os
+from pathlib import Path
+import tempfile
 import secrets
 import threading
 import time
@@ -91,6 +94,18 @@ class Poster:
       return self.proxy.handle(request)
 
 
+def publish_links(tokens):
+  """A boot-local lease for live ANCS subscriptions. No device addresses are shared."""
+  directory = Path('/dev/shm')
+  try:
+    with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as tmp:
+      json.dump({'stamp': time.monotonic_ns(), 'links': list(tokens)}, tmp)
+      os.fchmod(tmp.fileno(), 0o644)
+    os.replace(tmp.name, directory / 'starpilot_ancs_links.json')
+  except OSError:
+    pass  # The previous lease expires if the bridge cannot publish.
+
+
 class Phone:
   def __init__(self, path, chars, client):
     self.path = path
@@ -102,7 +117,7 @@ class Phone:
 class Watcher:
   """gatt: async objects(), start_notify(path), stop_notify(path), write_value(path, data); subscribe(path, callback) -> unsubscribe()."""
   def __init__(self, gatt, adapter_path, emit, clock=time.monotonic, sleep=asyncio.sleep, scan_interval=3.0, tick=0.5,
-               retry_after=30.0):
+               retry_after=30.0, link_status=None):
     self.gatt = gatt
     self.adapter_path = adapter_path
     self.emit = emit
@@ -112,6 +127,7 @@ class Watcher:
     self.tick_interval = tick
     self.retry_after = retry_after
     self.phones = {}
+    self.link_status = link_status
     self.failed = {}
     self.writes = set()
 
@@ -133,14 +149,22 @@ class Watcher:
         LOG.warning("ANCS subscription failed (%s); retrying in %ds", type(error).__name__, int(self.retry_after))
         await self.detach(path)
         self.failed[path] = now + self.retry_after
+    if self.link_status:
+      self.link_status(phone.token for phone in self.phones.values())
     for path in list(self.failed):
       if path not in found:
         del self.failed[path]
 
   async def attach(self, path, chars):
     control = chars[ancs.CONTROL_POINT_UUID]
-    client = ancs.Client(lambda data: self._write(path, control, data), self.emit, clock=self.clock)
+    token = secrets.token_hex(16)
+    def emit(payload):
+      if self.link_status and payload.get('app') in ancs.FOLLOWED_APPS:
+        payload = {**payload, 'ancsLink': token}
+      self.emit(payload)
+    client = ancs.Client(lambda data: self._write(path, control, data), emit, clock=self.clock)
     phone = Phone(path, chars, client)
+    phone.token = token
     self.phones[path] = phone
     phone.subscriptions.append(self.gatt.subscribe(chars[ancs.DATA_SOURCE_UUID], client.on_data_source))
     phone.subscriptions.append(self.gatt.subscribe(chars[ancs.NOTIFICATION_SOURCE_UUID], client.on_notification_source))
@@ -152,6 +176,8 @@ class Watcher:
     phone = self.phones.pop(path, None)
     if phone is None:
       return
+    if self.link_status:
+      self.link_status(p.token for p in self.phones.values())
     for unsubscribe in phone.subscriptions:
       try:
         unsubscribe()

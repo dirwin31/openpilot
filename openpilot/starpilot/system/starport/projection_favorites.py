@@ -1,8 +1,11 @@
-"""Touch owner for projected Home, Work and Bookmark actions."""
+"""Touch owner for projected Home, Work, Bookmark and Settings actions."""
 import time
 
 from openpilot.starpilot.navigation.owner import NavigationOwner
-from openpilot.starpilot.system.starport.projection_layout import BOOKMARK_WIDGET, DISPLAY_WIDGETS, FAVORITE_WIDGETS, FAVORITE_SIZE, FAVORITE_ICON_SIZE
+from openpilot.starpilot.system.starport.projection_layout import (BOOKMARK_WIDGET, DISPLAY_WIDGETS, FAVORITE_WIDGETS, FAVORITE_SIZE, FAVORITE_ICON_SIZE,
+                                                                  SETTINGS_WIDGET)
+
+LOCAL_WIDGETS = (BOOKMARK_WIDGET, SETTINGS_WIDGET)
 from openpilot.starpilot.ui.onroad_customization import widget_order
 from openpilot.starpilot.ui.navigation_favorites_state import MAP_END_SLOP, active_favorite, favorite_visible, map_end_rect, map_end_visible
 
@@ -29,6 +32,7 @@ class ProjectionFavorites:
     self.card_bounds = None
     self.map_rect = lambda: None
     self.bookmark = lambda: False
+    self.open_settings = lambda: False
     self._read_at = float('-inf')
     self._press = None
 
@@ -41,12 +45,12 @@ class ProjectionFavorites:
       self.document = self.owner.read_routing()
     except (OSError, ValueError):
       self.document = None
-      if self._press is not None and self._press[0] != BOOKMARK_WIDGET:
+      if self._press is not None and self._press[0] not in LOCAL_WIDGETS:
         self.cancel()
 
   def action(self, key, state):
-    if key == BOOKMARK_WIDGET:
-      return ('bookmark',)
+    if key in LOCAL_WIDGETS:
+      return (key,)
     doc = self.document
     if key == MAP_END:
       return ('end', doc['revision'], doc['destination']) if doc is not None and self.bounds(key, state) is not None else None
@@ -72,7 +76,7 @@ class ProjectionFavorites:
     if state.alert.size != 'none':
       return None
     placements = state.customization['layouts']['large']
-    if key != BOOKMARK_WIDGET and not favorite_visible(key, self.document, placements):
+    if key not in LOCAL_WIDGETS and not favorite_visible(key, self.document, placements):
       return None
     placed = placements.get(key)
     return placed if placed is not None and placed['enabled'] else None
@@ -131,9 +135,9 @@ class ProjectionFavorites:
     if kind != 'up':
       return
     self.cancel()
-    if key == BOOKMARK_WIDGET:
+    if key in LOCAL_WIDGETS:
       if self.authorized() and self.bounds(key, state) is not None:
-        self.bookmark()
+        (self.bookmark if key == BOOKMARK_WIDGET else self.open_settings)()
       return
     # A changed destination or relabeled favorite must never turn a held tap
     # into a different command. The owner's revision check covers concurrent writers.

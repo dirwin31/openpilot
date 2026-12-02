@@ -3,6 +3,8 @@
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import pytest
+
 from openpilot.common.params import Params
 from openpilot.starpilot.spot_monitor.inference import VASMInference
 from openpilot.starpilot.spot_monitor.policy import decode_annotation
@@ -78,6 +80,7 @@ class Model(VASMInference):
 
   def infer_nv12(self, frame, **kwargs):
     assert frame.shape == (48, 32) and frame[31, 0] == 31 and frame[32, 0] == 128
+    self.ranges = getattr(self, "ranges", []) + [kwargs.get("confirmation_range")]
     return 0.96
 
 
@@ -168,6 +171,7 @@ def test_enabled_fresh_drive_new_frames_and_stale_reset(tmp_path):
                         model_factory=lambda _: Model())
   event = runtime.tick()
   assert event is not None and event.status == "valid" and event.frame_id == 0
+  assert runtime.model.ranges == [pytest.approx((runtime.saved.preferences.confidence - 0.24, 0.99))]
   assert event.display_right and not event.display_left
   assert event.left_frame_id == 0 and event.left_eof_boot_ns == 2_000_000_000
   assert event.observed_mono_ns == clock[0] and event.observed_boot_ns == clock[0] + 1_000_000_000

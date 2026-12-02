@@ -37,7 +37,8 @@ def replay_route(rows, speed_source):
       car = row
       odometer.append((row['t'], metres))
     elif row['k'] == 'nav':
-      text = row['text'] if is_phone(row) else None
+      # iOS publishes the matched junction distance back into this stream.
+      text = row['text'] if is_phone(row) and row['src'] != 'phone:iphoneGoogleMaps' else None
       if current is not None and (text != current['text'] or row['dist'] > current['last'] + 100):
         current['end'] = row['t']
         maneuvers.append(current)
@@ -96,6 +97,8 @@ def main():
   args = parser.parse_args()
   total = Counter()
   for route, rows in load_routes(args.root, args.route).items():
+    if any(r['k'] == 'nav' and r['src'] == 'phone:iphoneGoogleMaps' for r in rows):
+      print(f"{route}: use navigation.replay.iphone with the original iOS notification samples")
     start = rows[0]['t']
     for m in replay_route(rows, args.speed):
       turn = m['turn']

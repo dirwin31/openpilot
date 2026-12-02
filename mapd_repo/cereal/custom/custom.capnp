@@ -309,6 +309,7 @@ struct MapdOut @0xa4f1eb3323f5f582 {
     angleDegrees @4 :Float32;  # Negative left, positive right, zero straight.
     roadName @5 :Text;
     highwayClass @6 :HighwayClass;
+    exitNumber @7 :Text;  # Signed exit at the ramp entry, when known.
   }
 
   enum SampleStatus {

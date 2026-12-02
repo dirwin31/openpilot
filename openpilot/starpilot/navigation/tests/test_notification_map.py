@@ -720,3 +720,73 @@ def test_matched_step_keeps_its_junction_through_a_red_light():
     live(local_map, second, None)
     held = local_map.resolve(step, speed=1., now_ns=NOW + second * 1_000_000_000)
   assert not held.control
+
+
+def test_late_merge_expires_after_driving_on_the_named_freeway():
+  step = ramp_step('merge', 'I-11')
+  freeway = ('motorway', {'roadName': 'Purple Heart Highway', 'wayRef': 'I 11;US 95'})
+  assert drive_leg(LocalMapCorroborator(), step, [freeway] * 12).reason == 'stepPassed'
+  assert drive_leg(LocalMapCorroborator(), step, [freeway] * 12, speed=0.).reason != 'stepPassed'
+  assert drive_leg(LocalMapCorroborator(), step, [('motorway', {'wayRef': 'I 15'})] * 12).reason != 'stepPassed'
+
+
+@pytest.mark.parametrize('label,known', [('Exit 42A', True), ('Exit 42B', False), ('US 95', False)])
+def test_numbered_exit_distance_is_display_only(label, known):
+  local_map = LocalMapCorroborator()
+  update(local_map, packet([branch(20, 400, highwayClass='motorwayLink', roadName=label)], highwayClass='motorway'))
+  step = iphone_step(roadName='', exitNumber='42A', maneuverType='off ramp', maneuverModifier='')
+  selected = select_navigation({'status': 'needsKey'}, step, now_ns=NOW, drive_id=1, local_map=local_map)
+  assert selected['distanceKnown'] is known and not selected['controlValid']
+  if known:
+    assert selected['instruction']['distanceMeters'] == 400
+
+
+def test_sided_ramp_entry_ends_after_travel_on_the_link():
+  step = iphone_step(maneuverType='on ramp', maneuverModifier='slightRight')
+  approach = [('primary', {'roadName': 'Main Street'})]
+  link = [('motorwayLink', {})]
+  assert drive_leg(LocalMapCorroborator(), step, approach + link * 12).reason == 'stepPassed'
+  assert drive_leg(LocalMapCorroborator(), step, approach + link * 2 + approach).reason != 'stepPassed'
+  assert drive_leg(LocalMapCorroborator(), step, link * 12).reason != 'stepPassed'
+
+
+def test_street_display_requires_travel_onto_target_in_the_expected_direction():
+  local_map = LocalMapCorroborator()
+  step = iphone_step(maneuverModifier='left')
+  for second, road, heading, speed, expected in (
+      (0, 'Main St', 10, 6, False), (1, 'Main St', 10, 0, False),
+      (2, 'Oak Hill Blvd', 95, 6, False), (3, 'Oak Hill Blvd', 285, 6, False),
+      (4, 'Oak Hill Blvd', 285, 0, False), (5, 'Oak Hill Blvd', 285, 6, False),
+      (6, 'Oak Hill Blvd', 285, 6, False), (7, 'Oak Hill Blvd', 285, 6, True)):
+    live(local_map, second, [branch()], roadName=road, highwayClass='residential')
+    assert local_map.street_card_complete(step, (NOW + second * 10**9, None, speed, heading)) is expected
+
+
+def test_waiting_indicator_needs_the_same_live_subscription(tmp_path, monkeypatch):
+  from openpilot.starpilot.navigation import phone as owner
+  from openpilot.starpilot.navigation.notification import Resolution
+  token = 'b' * 32
+  lease = tmp_path / 'ancs.json'
+  read_link = owner.iphone_link_alive
+  monkeypatch.setattr(owner, 'iphone_link_alive', lambda phone, now: read_link(phone, now, lease))
+  previous = {'status': 'noDestination'}
+  step = iphone_step(source='iphoneGoogleMaps', ancsLink=token)
+  evidence = SimpleNamespace(resolve=lambda *_a, **_kw: Resolution('mapUnverifiable', reason='stepPassed'))
+  def select():
+    return select_navigation(previous, step, now_ns=NOW, drive_id=1, local_map=evidence)
+  for tokens, stamp in [([], NOW), ([token], NOW - 7 * 10**9), (['a' * 32], NOW)]:
+    lease.write_text(json.dumps({'stamp': stamp, 'links': tokens}))
+    assert select() == previous
+  lease.write_text(json.dumps({'stamp': NOW, 'links': [token]}))
+  assert select()['phoneCardState'] == 'waiting' and not select()['controlValid']
+  step['active'] = False
+  assert select() == previous
+
+
+@pytest.mark.parametrize('number,name,known', [('42A', '', True), ('42B', 'Exit 42A', False)])
+def test_signed_ramp_number_takes_precedence_over_the_road_name(number, name, known):
+  local_map = LocalMapCorroborator()
+  update(local_map, packet([branch(20, 400, highwayClass='motorwayLink', roadName=name, exitNumber=number)], highwayClass='motorway'))
+  step = iphone_step(roadName='', exitNumber='42A', maneuverType='off ramp', maneuverModifier='')
+  selected = select_navigation({'status': 'needsKey'}, step, now_ns=NOW, drive_id=1, local_map=local_map)
+  assert selected['distanceKnown'] is known and not selected['controlValid']

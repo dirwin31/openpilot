@@ -138,8 +138,7 @@ class TestRendererToast(unittest.TestCase):
     self.assertIn('Alice', self.texts())
     self.assertIn('WhatsApp', self.texts())
     self.assertIn('On my way, see you soon', self.texts())
-    self.assertEqual(self.panels[-1][1], 24)  # near the top
-    self.assertAlmostEqual(self.panels[-1][0] + self.panels[-1][2] / 2, 960)
+    self.assertTrue(any(y == 24 and x + width / 2 == 960 for x, y, width, _ in self.panels))
     self.drawn.clear()
     self.native.ui_state.started = True
     self.view.render()
@@ -148,6 +147,17 @@ class TestRendererToast(unittest.TestCase):
     self.clock[0] = NOW + TOAST_NS + 1
     self.view.render()
     self.assertNotIn('Alice', self.texts())
+
+  def test_saved_position_and_visibility(self):
+    self.feed.value = toast()
+    saved = {'enabled': True, 'x': 280, 'y': 610}
+    self.view.customization = {'widgets': {'phone_notification': saved}}
+    self.view._draw_toast(self.feed.value)
+    self.assertIn((280, 610), [rect[:2] for rect in self.panels])
+    self.panels.clear()
+    saved['enabled'] = False
+    self.view._draw_toast(self.feed.value)
+    self.assertEqual(self.panels, [])
 
   def test_layout_is_measured_once_per_toast(self):
     self.feed.value = toast(text='word ' * 30)
@@ -199,7 +209,7 @@ class TestComma3XScreen(unittest.TestCase):
     self.session = runtime_app.StarShellSession.__new__(runtime_app.StarShellSession)
     self.session.fonts = None
     self.drawn = []
-    self.session._toast_painter = SimpleNamespace(draw=lambda rl, fonts, roles, value, w, h: self.drawn.append((value.sender, w, h)))
+    self.session._toast_painter = SimpleNamespace(draw=lambda rl, fonts, roles, value, w, h, position: self.drawn.append((value.sender, w, h)))
     self.session.notification_feed = SimpleNamespace(snapshot=lambda: self.toast)
     self.toast = toast()
     self.ui = SimpleNamespace(started=False)
