@@ -64,3 +64,32 @@ def test_car_only_phones_toggle_and_show(tmp_path):
 def test_car_only_rejects_bad_values(tmp_path, value):
   with pytest.raises(ValueError):
     phone_projection.save({"carOnly": value}, root=tmp_path)
+
+
+def test_onroad_disconnect_requires_projection_and_positive_drive_state(tmp_path, monkeypatch):
+  from unittest.mock import Mock
+  params = Mock()
+  phone_projection.save({"onroadDisconnect": True}, root=tmp_path)
+  load = settings.load
+  monkeypatch.setattr(settings, "load", lambda root=tmp_path: load(root))
+  params.get.return_value = False
+  assert not settings.onroad_hotspot(params)
+  assert phone_projection.save({"enabled": True}, root=tmp_path)["onroadDisconnect"]
+  assert settings.onroad_hotspot(params)
+  for parked in (True, None):
+    params.get.return_value = parked
+    assert not settings.onroad_hotspot(params)
+
+
+def test_onroad_disconnect_targets_only_home_station():
+  from unittest.mock import Mock
+  from openpilot.starpilot.galaxy.hotspot_daemon import disconnect_home
+  uuid = '11111111-1111-1111-1111-111111111111'
+  for device, name, mode, disconnect in [('wlan0', 'Home', 'infrastructure', True),
+                                        ('wlan0', 'starpilot-starport', 'infrastructure', False),
+                                        ('aa0', 'Car', 'infrastructure', False),
+                                        ('wlan0', 'Tether', 'ap', False)]:
+    cli = Mock()
+    cli.call.side_effect = [f'{device}:802-11-wireless:{uuid}:{name}', mode, '']
+    disconnect_home(cli)
+    assert (('connection', 'down', 'uuid', uuid) in [call.args for call in cli.call.call_args_list]) == disconnect
