@@ -99,6 +99,7 @@ struct StarPilotCarControl @0x81c2f05a394cf4af {
     observationMonoTime @14 :UInt64;
     distanceKnown @15 :Bool;
     totalsKnown @16 :Bool;
+    phoneCardState @17 :Text;  # Display only. Empty for the normal maneuver card.
   }
 
   phoneGps @3 :StarPilotCarState.Gps;  # sourceMonoTime is comma receive time minus the phone's fix age
@@ -1251,6 +1252,7 @@ struct MapdOut @0xa4f1eb3323f5f582 {
     angleDegrees @4 :Float32;  # Negative left, positive right, zero straight.
     roadName @5 :Text;
     highwayClass @6 :HighwayClass;
+    exitNumber @7 :Text;  # Signed exit at the ramp entry, when known.
   }
 
   enum SampleStatus {

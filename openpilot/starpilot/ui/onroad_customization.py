@@ -9,6 +9,7 @@ from functools import lru_cache
 from typing import Any, NotRequired, TypedDict, cast
 
 from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.ui import drive_render, streaming_blackout
 from openpilot.starpilot.ui.onroad_torque_geometry import maximum_footprint
 from openpilot.starpilot.ui.large_speed_geometry import LIMIT_RECTS, confirmation_footprint
 from openpilot.starpilot.ui.onroad_stopped_timer import timer_size
@@ -183,6 +184,10 @@ for _profile, _geometry in {"large": (300, 72, 780, 430), "compact": (118, 20, 3
   _clock_widget["default"]["enabled"] = False
   PROFILES[_profile]["widgets"][CLOCK_WIDGET] = _clock_widget
 
+NOTIFICATION_WIDGET = "phone_notification"
+NOTIFICATION_WIDTH = 640
+PROFILES["large"]["widgets"][NOTIFICATION_WIDGET] = _widget("Phone notification", NOTIFICATION_WIDGET, NOTIFICATION_WIDTH, 222, 610, 30)
+
 STOPPED_TIMER_WIDGET = "stopped_timer"
 for _profile, (_x, _y) in {"compact": (18, 48), "large": (600, 520)}.items():
   _timer_widget = _widget("Stopped timer", STOPPED_TIMER_WIDGET, *timer_size(_profile), _x, _y)
@@ -304,7 +309,7 @@ for _profile, _geometry in {"large": (112, 70, 165, 294), "compact": (45, 28, 22
 ROAD_BASE_WIDTH = 1860
 SIDEBAR_EXTRA = 300
 ANCHOR_SHIFT = {"steering_wheel": 1.0, "pip_right": 1.0, NAV_CARD_WIDGET: 1.0, NAV_MAP_WIDGET: 1.0,
-                "current_speed": .5, "torque_bar": .5, MODE_WIDGET: .5, CLOCK_WIDGET: .5, WEATHER_WIDGET: .5}
+                "current_speed": .5, "torque_bar": .5, NOTIFICATION_WIDGET: .5, MODE_WIDGET: .5, CLOCK_WIDGET: .5, WEATHER_WIDGET: .5}
 for _key, _widget_data in PROFILES["large"]["widgets"].items():
   if _key in ANCHOR_SHIFT:
     _widget_data["anchorShift"] = ANCHOR_SHIFT[_key]
@@ -312,7 +317,7 @@ for _key, _widget_data in PROFILES["large"]["widgets"].items():
   _widget_data["bounds"] = {**_base, "x": _base["x"] - ANCHOR_SHIFT.get(_key, 0) * SIDEBAR_EXTRA, "width": _base["width"] + SIDEBAR_EXTRA}
   _widget_data["expandable"] = True
 # Older documents retain every saved placement and gain this independent widget.
-OPTIONAL_WIDGETS = frozenset({WEATHER_WIDGET, MODE_WIDGET, CLOCK_WIDGET, STOPPED_TIMER_WIDGET, CEM_GAUGE_WIDGET,
+OPTIONAL_WIDGETS = frozenset({NOTIFICATION_WIDGET, WEATHER_WIDGET, MODE_WIDGET, CLOCK_WIDGET, STOPPED_TIMER_WIDGET, CEM_GAUGE_WIDGET,
                               NAV_CARD_WIDGET, NAV_MAP_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, "rear_fog"})
 
 # The torque arc grows when the developer sidebar closes; protect both road widths.
@@ -378,7 +383,7 @@ def _fit_legacy_signal(placement: dict, bounds: Bounds) -> None:
 DEFAULT_WIDGET_ORDER = {
   "large": (NAV_MAP_WIDGET, "cruise_limits", CEM_GAUGE_WIDGET, "current_speed",
             "steering_wheel", "torque_bar", "following_distance", "driver_monitor", MODE_WIDGET, CLOCK_WIDGET, WEATHER_WIDGET,
-            STOPPED_TIMER_WIDGET, NAV_CARD_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, "rear_fog", "pip_left", "pip_right"),
+            STOPPED_TIMER_WIDGET, NAV_CARD_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, "rear_fog", "pip_left", "pip_right", NOTIFICATION_WIDGET),
   "compact": ("speed_limit", "max_speed", "steering_wheel", "torque_bar",
               "driver_monitor", *RAIL_WIDGETS, MODE_WIDGET, CLOCK_WIDGET, WEATHER_WIDGET,
               STOPPED_TIMER_WIDGET, NAV_CARD_WIDGET, "rear_fog", "pip_left"),
@@ -590,6 +595,14 @@ def validate_document(value):
     adjustment = value['speedDisplayOffset']
     if type(adjustment) not in (int, float) or not math.isfinite(adjustment) or not -5 <= adjustment <= 5:
       raise ValueError('Invalid speed display adjustment')
+  if drive_render.FIELD in value:
+    fields.add(drive_render.FIELD)
+    if type(value[drive_render.FIELD]) is not bool:
+      raise ValueError('Invalid birds-eye view choice')
+  if streaming_blackout.FIELD in value:
+    fields.add(streaming_blackout.FIELD)
+    if type(value[streaming_blackout.FIELD]) is not bool:
+      raise ValueError('Invalid black screen while streaming choice')
   if set(value) != fields:
     raise ValueError("Invalid customization fields")
   palette, layouts = value["palette"], value["layouts"]
@@ -821,6 +834,10 @@ def validate_document(value):
     result['showMaxSpeed'] = value['showMaxSpeed']
   if 'speedDisplayOffset' in value:
     result['speedDisplayOffset'] = value['speedDisplayOffset']
+  if drive_render.FIELD in value:
+    result[drive_render.FIELD] = value[drive_render.FIELD]
+  if streaming_blackout.FIELD in value:
+    result[streaming_blackout.FIELD] = value[streaming_blackout.FIELD]
   if value['version'] < 10:
     migrate_large_sign_layout(result['layouts']['large'], PROFILES['large']['bounds'], extra_height=sources_extent(result))
   if value['version'] < 8:

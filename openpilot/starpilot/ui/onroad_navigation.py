@@ -81,6 +81,8 @@ class NavigationCard:
       if placed is not None and not placed["enabled"]:
         return None
       x, y = (placed["x"], placed["y"]) if placed is not None else (96, 16)
+      if state.navigation.waiting:
+        return rl.Rectangle(x, y, 290, 42)
       return rl.Rectangle(x + 148, y + 2, 72, 72) if self.collapsed else rl.Rectangle(x, y, 368, 142)
     # The card follows the right edge; legacy callers without a placement keep its fixed spot.
     placed = state.customization["layouts"]["large"].get("nav_card")
@@ -89,13 +91,15 @@ class NavigationCard:
     x, y = (placed["x"], placed["y"]) if placed is not None else (1230, 355)
     x += state.viewport_width - 1860
     width, height = (placed.get('width', NAV_CARD_SIZE[0]), placed.get('height', NAV_CARD_SIZE[1])) if placed else NAV_CARD_SIZE
+    if state.navigation.waiting:
+      return rl.Rectangle(x, y, min(350, width), 54)
     icon_size = 112 * width / NAV_CARD_SIZE[0]
     return rl.Rectangle(x + width - icon_size, y, icon_size, icon_size) if self.collapsed else rl.Rectangle(x, y, width, height)
 
   def press(self, x, y, state):
     self.cancel()
     rect = self.bounds(state)
-    if rect is not None and rect.x <= x <= rect.x + rect.width and rect.y <= y <= rect.y + rect.height:
+    if rect is not None and not state.navigation.waiting and rect.x <= x <= rect.x + rect.width and rect.y <= y <= rect.y + rect.height:
       self._press = (x, y, state.navigation.key)
       return True
     return False
@@ -158,6 +162,12 @@ class NavigationCard:
     rect = self.bounds(state)
     if rect is None:
       self.cancel()
+      return
+    if state.navigation.waiting:
+      rl.draw_rectangle_rounded(rect, .4, 8, rl.Color(15, 13, 23, 235))
+      size = min(rect.height * .5, rect.width / 15)
+      _source_mark(True, rect.x + 10, rect.y + (rect.height - size) / 2, size)
+      self.fonts.draw(state.navigation.text, FontRole.MEDIUM, size, rect.x + size + 16, rect.y + (rect.height - size) / 2, rl.WHITE)
       return
     scale = rect.width / (112 if self.collapsed else NAV_CARD_SIZE[0]) if self.fonts.profile != Profile.COMPACT else 1
     if scale != 1:

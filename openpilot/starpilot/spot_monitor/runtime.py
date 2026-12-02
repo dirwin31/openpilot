@@ -18,7 +18,7 @@ from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.feature_runtime import requested as feature_requested
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns
-from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference
+from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference, state_confirmation_range
 from openpilot.starpilot.spot_monitor.policy import WarningPolicy, WarningState
 from openpilot.starpilot.spot_monitor.preferences import SavedPreferences, read_preferences
 from openpilot.starpilot.vision_cpu import LITTLE_CORES, VASM_WITH_VISION
@@ -274,6 +274,8 @@ class VASMRuntime:
     saved = read_preferences(self.params)
     if saved != self.saved:
       self.saved = saved
+      if self.model is not None:
+        self.model.close()
       self.model = None
       self.last_model_attempt_ns = -MODEL_RETRY_NS
       self._reset("disabled", now_ns)
@@ -351,7 +353,8 @@ class VASMRuntime:
       previous_side_ns = self.last_side_mono_ns[side]
       dt = (source_mono_ns - previous_side_ns) / 1e9 if previous_side_ns else interval_ns / 1e9
       score = self.model.infer_nv12(image, width=image.shape[1], height=image.shape[0] * 2 // 3,
-                                    annotation=self.saved.preferences.annotation, side=side)
+                                    annotation=self.saved.preferences.annotation, side=side, frame_id=frame_id, source_mono_ns=source_mono_ns,
+                                    confirmation_range=state_confirmation_range(self.policy.active[side], self.saved.preferences.confidence))
       if score is None:
         self._diagnostic(self.mono_clock(), "stale", "inference", detail=self.model.last_error, side=side)
         self.model = None
@@ -397,6 +400,8 @@ class VASMRuntime:
       return None
 
   def close(self) -> None:
+    if self.model is not None:
+      self.model.close()
     self._reset("disabled", self.mono_clock())
     for socket in getattr(self.messages, "sock", {}).values():
       close = getattr(socket, "close", None)
@@ -418,9 +423,28 @@ def main() -> None:
   model_path = Path(path) if path and Path(path).is_absolute() else None
   messages = messaging.SubMaster(["deviceState", "carState"])
   pm = messaging.PubMaster(["spotMonitorState"])
+  shadow = None
+  dsp_factory = None
+  from openpilot.starpilot.vision_dsp import driving_directory
+  directory = driving_directory("VASM")
+  shadow_dir = os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR")
+  if shadow_dir and directory is not None:
+    cloudlog.warning("Conflicting V-ASM DSP and shadow settings; using OpenCV")
+    directory = shadow_dir = None
+  if directory is not None:
+    from openpilot.starpilot.spot_monitor.dsp_shadow import DLC_SHA256
+    from openpilot.starpilot.vision_dsp import ReplayNet
+    def dsp_factory():
+      return ReplayNet(directory / "vision_runner", directory / "v_asm_axis.dlc", DLC_SHA256,
+                       (1, 3, 352, 352), {"output0": (1, 3)}, driving=True)
+  if dsp_factory is None and shadow_dir and Path(shadow_dir).is_absolute():
+    from openpilot.starpilot.spot_monitor.dsp_shadow import VASMShadow
+    shadow = VASMShadow(Path(shadow_dir))
   runtime = VASMRuntime(Params(), messages,
                         lambda: cabin_client_factory(VisionIpcClient, VisionStreamType),
-                        lambda observation: publish_observation(pm, observation), model_path=model_path)
+                        lambda observation: publish_observation(pm, observation), model_path=model_path,
+                        model_factory=lambda path: VASMInference(path, shadow=shadow, dsp_factory=dsp_factory,
+                                                               confirmation_range=(0.05, 0.99)))
   try:
     while not stop.is_set():
       started = time.monotonic()
@@ -428,6 +452,8 @@ def main() -> None:
       stop.wait(max(0.0, TICK_SECONDS - (time.monotonic() - started)))
   finally:
     runtime.close()
+    if shadow is not None:
+      shadow.close()
     for number, handler in previous.items():
       signal.signal(number, handler)
 
