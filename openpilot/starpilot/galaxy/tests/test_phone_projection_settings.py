@@ -93,3 +93,17 @@ def test_onroad_disconnect_targets_only_home_station():
     cli.call.side_effect = [f'{device}:802-11-wireless:{uuid}:{name}', mode, '']
     disconnect_home(cli)
     assert (('connection', 'down', 'uuid', uuid) in [call.args for call in cli.call.call_args_list]) == disconnect
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_drive_only_controls_hotspot_and_phone_runners_together(started):
+  from unittest.mock import Mock
+  params = Mock()
+  params.get.return_value = not started
+  drive_only = settings.Settings(enabled=True, onroad_disconnect=True)
+  assert drive_only.projection_allowed(started) is started
+  assert drive_only.hotspot_override(params) is started
+  for enabled in (True, False):
+    ordinary = settings.Settings(enabled=enabled)
+    assert ordinary.projection_allowed(started) is enabled
+    assert ordinary.hotspot_override(params) is None
