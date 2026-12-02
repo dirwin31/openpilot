@@ -169,3 +169,23 @@ func TestNavigationBranchesAtInteriorJunctionIncludeStraightContinuation(t *test
 		t.Fatal("interior continuation/turn missing")
 	}
 }
+
+func TestSignedExitNumberReachesUnnamedBranch(t *testing.T) {
+	s := navigationState(t, []syntheticWay{{1, 8, 35.14, -97.9, 35.151, -97.9, false, 2},
+		{2, 8, 35.151, -97.9, 35.151, -97.902, true, 2}}, 0)
+	if len(s.NavigationBranches) != 1 {
+		t.Fatal("expected one outgoing ramp")
+	}
+	if err := s.NavigationBranches[0].way.Way.SetExitNumber("42A"); err != nil {
+		t.Fatal(err)
+	}
+	_, out := decodedOutput(t, s)
+	rows, err := out.NavigationBranches()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := rows.At(0).ExitNumber()
+	if err != nil || got != "42A" {
+		t.Fatalf("branch exit = %q, err = %v", got, err)
+	}
+}

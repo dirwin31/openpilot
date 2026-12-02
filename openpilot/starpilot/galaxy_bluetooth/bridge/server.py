@@ -19,7 +19,7 @@ from dbus_next.constants import PropertyAccess
 from dbus_next.service import ServiceInterface, dbus_property, method
 
 import claim
-from ancs_dbus import BluezBond, BluezGatt, Poster, Watcher, supervise
+from ancs_dbus import publish_links, BluezBond, BluezGatt, Poster, Watcher, supervise
 from bond import BOND_PATH, READY_PATH, BondAcceptance, readiness_error
 from protocol import (Assembler, BOND_UUID, INFO_UUID, RX_UUID, SERVICE_UUID, TX_UUID, NOTIFY_UUID,
                       NOTIFICATION_WINDOW, open_message, packets, seal, stream_tag, notification_packets)
@@ -619,7 +619,7 @@ async def serve(args):
   gateway.bonder = bonder
   poster = Poster(GalaxyProxy(args.galaxy_port))
   gatt_client = BluezGatt(bus)
-  notifications = asyncio.create_task(supervise(lambda: Watcher(gatt_client, adapter_path, poster.post)))
+  notifications = asyncio.create_task(supervise(lambda: Watcher(gatt_client, adapter_path, poster.post, link_status=publish_links)))
   async def advertise():
     try:
       await advertising.call_register_advertisement(ad_path, {})

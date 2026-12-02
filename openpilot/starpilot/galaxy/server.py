@@ -1970,7 +1970,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         if self.require_session():
           self.json(404, {'error': 'Not found'})
         return
-      if path not in ('/api/companion/uplink', '/api/companion/settings', '/api/companion/location',
+      if path not in ('/api/companion/uplink', '/api/companion/settings', '/api/companion/location', '/api/companion/navigation',
+                      '/api/companion/notification', '/api/starport/notifications', '/api/starport/notifications/test',
                       '/api/connect/proxy', '/api/connect/provider', '/api/auth/login', '/api/auth/logout',
                       '/api/settings/preview', '/api/settings/confirm', '/api/settings/mode',
                       '/api/settings/recovery/preview', '/api/settings/recovery/confirm',

@@ -15,7 +15,7 @@ import { GalaxySettingRow, switchRow } from "./galaxy-setting-row.js"
 import { showDraftChange } from "./save-feedback.js"
 import { snapTargets, snapMove, snapResize, snapThreshold } from "./layout-snap.js"
 
-import { PROFILES, ROAD_COLORS, PATH_MODES, HEX, PROJECTION_DISPLAY_SWITCHES, layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, validDocument, validSnapshot, wheelRotationAvailable } from "./onroad-layout-document.js"
+import { PROFILES, ROAD_COLORS, PATH_MODES, HEX, PROJECTION_DISPLAY_SWITCHES, DEVELOPER_FIELDS, layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, validDocument, validSnapshot, wheelRotationAvailable } from "./onroad-layout-document.js"
 export { layoutDocument, previewDocument, withDisplay, orderedWidgetIds, widgetPalette, withAlpha, widgetSize, placementLimits, clampBox, clampPlacement, overlapsReserved, previewPoint, validDocument, validSnapshot } from "./onroad-layout-document.js"
 
 const previewVisibilityKey = projection => "gx-layout-preview-visibility-v2:" + (projection ? "starport" : "comma")
@@ -204,10 +204,18 @@ export const LayoutWidgetPreview = {
       return [mode]
     },
     pending(scene) { return scene === "general" || scene === "slc_pending" },
+    localAction(widget) { return ["bookmark", "settings"].includes(widget.kind) },
   },
   template: `
     <g aria-hidden="true" class="gx-layout-widget-art" :fill="palette.text || '#ffffff'">
-      <svg v-if="sprite"
+      <g v-if="widget.kind === 'phone_notification'" text-anchor="start">
+        <rect y="3" :width="widget.width" height="150" rx="30" fill="#0c0d10" opacity=".28" />
+        <rect :width="widget.width" height="150" rx="30" fill="#2c2d31" />
+        <text x="28" y="36" font-size="21" fill="#c5c1f6">Messages</text>
+        <text x="28" y="82" font-size="32" font-weight="700" fill="#f5f4f8">Alex</text>
+        <text x="28" y="117" font-size="27" fill="#dad9e1">See you soon!</text>
+      </g>
+      <svg v-else-if="sprite"
         :x="sprite.offsetX || 0" :y="sprite.offsetY || 0"
         :width="widget.aspectRatio ? widget.width : sprite.width" :height="widget.aspectRatio ? widget.height : sprite.height"
         :viewBox="[sprite.x, sprite.y, sprite.width, sprite.height].join(' ')"
@@ -490,16 +498,17 @@ export const LayoutWidgetPreview = {
         <circle v-else :cx="widget.width / 2" :cy="widget.height / 2" :r="widget.width / 2 - 3" fill="#152c39" fill-opacity=".35" stroke="#5ee5ee" stroke-width="3" />
         <text :x="widget.width / 2" :y="widget.height / 2" text-anchor="middle" :font-size="widget.height / 10">{{ widget.label }}</text>
       </g>
-      <g v-else-if="['nav_home', 'nav_work', 'bookmark'].includes(widget.kind)" :opacity="(widget.opacity ?? 100) / 100">
+      <g v-else-if="['nav_home', 'nav_work', 'bookmark', 'settings'].includes(widget.kind)" :opacity="(widget.opacity ?? 100) / 100">
         <rect v-if="widget.background !== false" x="1" y="1" :width="widget.width - 2" :height="widget.height - 2" rx="17" fill="#0f0d17f5" stroke="#c7aef7" stroke-width="3" />
         <g v-if="widget.display === 'icons'" transform="translate(23 23) scale(2.6667)" fill="none" stroke="#c7aef7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           <path v-if="widget.kind === 'nav_home'" d="M3 11 L12 3 L21 11 M5 9 V21 H10 V14 H14 V21 H19 V9" />
           <path v-else-if="widget.kind === 'bookmark'" d="M6 3 H18 V21 L12 16 L6 21 Z" />
+          <path v-else-if="widget.kind === 'settings'" d="M4 7 H20 M4 12 H20 M4 17 H20 M9 5 V9 M15 10 V14 M8 15 V19" />
           <path v-else d="M8 7 V4 H16 V7 M3 7 H21 V21 H3 Z M3 12 L10 15 H14 L21 12 M10 13 V17 H14 V13" />
         </g>
         <template v-else>
-        <text :x="widget.width / 2" :y="widget.kind === 'bookmark' ? 48 : 43" text-anchor="middle" :font-size="widget.kind === 'bookmark' ? 34 : 25" :font-weight="widget.kind === 'bookmark' ? 600 : 400" fill="#c7aef7">{{ widget.kind === 'bookmark' ? widget.label : 'Navigate' }}</text>
-        <text :x="widget.width / 2" :y="widget.kind === 'bookmark' ? 89 : 88" text-anchor="middle" :font-size="widget.kind === 'bookmark' ? 25 : 34" :font-weight="widget.kind === 'bookmark' ? 400 : 600" fill="#c7aef7">{{ widget.kind === 'bookmark' ? 'Save event' : widget.label }}</text>
+        <text :x="widget.width / 2" :y="localAction(widget) ? 48 : 43" text-anchor="middle" :font-size="localAction(widget) ? 34 : 25" :font-weight="localAction(widget) ? 600 : 400" fill="#c7aef7">{{ localAction(widget) ? widget.label : 'Navigate' }}</text>
+        <text :x="widget.width / 2" :y="localAction(widget) ? 89 : 88" text-anchor="middle" :font-size="localAction(widget) ? 25 : 34" :font-weight="localAction(widget) ? 400 : 600" fill="#c7aef7">{{ widget.kind === 'bookmark' ? 'Save event' : widget.kind === 'settings' ? 'Open' : widget.label }}</text>
         </template>
       </g>
       <g v-else-if="widget.kind === 'car_exit'" :opacity="(widget.opacity ?? 100) / 100">
@@ -545,6 +554,18 @@ export const LayoutWidgetPreview = {
         <rect x="24" y="171" :width="(560 - 48 - 190) * .35" height="6" rx="3" fill="#b296ff" />
         <text :x="560 - 24" y="182" text-anchor="end" font-size="22" font-weight="600" fill="#ebe1ff">ETA 3:51 PM</text>
       </svg>
+      <g v-else-if="widget.kind === 'birds_eye'">
+        <rect :width="widget.width" :height="widget.height" :rx="Math.min(28, widget.width / 4)" fill="#0a0c12" :fill-opacity="235 / 255 * (widget.opacity ?? 90) / 100" stroke="#ffffff28" stroke-width="2" />
+        <g :transform="'translate(' + widget.width / 2 + ' ' + widget.height + ') scale(' + Math.min(widget.width / 520, widget.height / 650) + ')'" stroke-linecap="round" fill="none">
+          <path d="M-190 -20 Q-130 -420 -210 -630 L-60 -630 Q40 -420 190 -20 Z" fill="#283040" stroke="none" />
+          <path d="M-190 -20 Q-130 -420 -210 -630 M190 -20 Q40 -420 -60 -630" stroke="#969eb0" stroke-width="4" />
+          <path d="M-60 -20 Q-40 -420 -160 -630 M60 -20 Q-5 -420 -110 -630" stroke="#eceff8" stroke-width="3" />
+          <path d="M0 -130 Q-5 -300 -60 -400" stroke="#4fd28a" stroke-width="40" stroke-opacity=".8" />
+          <rect x="-24" y="-130" width="48" height="76" rx="12" fill="#eef1f7" />
+          <rect x="-82" y="-470" width="40" height="34" rx="8" fill="#d6dbe4" transform="rotate(-18 -62 -453)" />
+        </g>
+        <text :x="widget.width / 2" y="40" text-anchor="middle" font-size="26" font-weight="600" fill="#aab4c6">{{ widget.display === 'full' ? 'Birds-eye (full screen)' : 'Birds-eye view' }}</text>
+      </g>
       <g v-else-if="widget.kind === 'nav_map'">
         <defs>
           <radialGradient id="gx-nav-map-fade" cx=".5" cy=".55" r=".75"><stop offset=".55" stop-color="white" /><stop offset="1" stop-color="white" stop-opacity="0" /></radialGradient>
@@ -601,9 +622,9 @@ export const OnroadLayoutPage = {
     const state = reactive({
       status: "idle", data: null, draft: null, needsReload: false, error: "", notice: "",
       profile: "large", scene: "general", selected: null, layerDrag: null, drag: null, discard: null, leavePresentation: null, removeConfirm: null, pipUnlocked: {}, pipUnlockConfirm: null, colorError: "", placementError: "",
-      inspectorPanel: ["widgets", "edit", "road", "display"].includes(props.initialPanel) && !props.projection && !props.split ? props.initialPanel : "widgets", showFavoriteZones: false, showEditingAids: loadAidsPreference(),
+      inspectorPanel: ["widgets", "edit", "road", "display"].includes(props.initialPanel) && !props.projection ? props.initialPanel : "widgets", showFavoriteZones: false, showEditingAids: loadAidsPreference(),
       aboutOpen: false, tipsOpen: false, moreOpen: false, widgetsHelpOpen: false, stuck: { leaveBar: false, pinned: false, sections: false }, shrunk: false, touchArmed: null, openColor: null, art: { status: "idle", error: "", denied: false, url: null, sprites: null }, backdrop: { status: "idle", error: "", denied: false, url: null },
-      phoneSideBusy: false, hiddenPreviewWidgets: loadPreviewVisibility(props.projection), sceneHiddenPreviewWidgets: {}, snapEnabled: loadSnapPreference(), snapGuides: [], history: { undo: [], redo: [], group: null }
+      hiddenPreviewWidgets: loadPreviewVisibility(props.projection), sceneHiddenPreviewWidgets: {}, snapEnabled: loadSnapPreference(), snapGuides: [], history: { undo: [], redo: [], group: null }
     })
     let deferred = null
     const apply = (update) => {
@@ -700,7 +721,12 @@ export const OnroadLayoutPage = {
     editAvailable() { return !!this.state.data?.editable && !this.state.error && !this.state.needsReload && !this.state.discard },
     editable() { return this.editAvailable && !this.busy },
     dirty() { return !!this.state.draft && JSON.stringify(this.state.draft) !== JSON.stringify(this.state.data.document) },
-    stockChanged() { return !!this.state.draft && JSON.stringify(this.state.draft) !== JSON.stringify(this.state.data.defaults) },
+    // The Developer page's choices are not part of the stock colors and layouts; reset to stock leaves them alone.
+    stockChanged() {
+      if (!this.state.draft) return false
+      const draft = Object.fromEntries(Object.entries(this.state.draft).filter(([key]) => !DEVELOPER_FIELDS.includes(key)))
+      return JSON.stringify(draft) !== JSON.stringify(this.state.data.defaults)
+    },
     canUndo() { return this.state.history.undo.length > 0 },
     canRedo() { return this.state.history.redo.length > 0 },
     pendingLeave() { return typeof this.state.discard === "function" || ["back", ...LAYOUT_TARGETS].includes(this.state.discard) },
@@ -873,7 +899,7 @@ export const OnroadLayoutPage = {
         return {
           ...widget, width, height, outline,
           hitBands: sprite?.horizon && sprite.visible ? (sprite.hitBands || [[0, sprite.width]]).map(([x, width]) =>
-            ({ x: sprite.offsetX + x, y: sprite.offsetY, width, height: sprite.height })) : null, ...(widget.iconSize ? { display: this.layout[widget.id].display } : {}),
+            ({ x: sprite.offsetX + x, y: sprite.offsetY, width, height: sprite.height })) : null, ...(widget.iconSize || widget.displayModes ? { display: this.layout[widget.id].display } : {}),
           ...(widget.kind === "uniden_alerts" ? { transparency: this.layout[widget.id].transparency, scale: this.layout[widget.id].scale } : {}),
           ...(widget.opacity ? { opacity: this.layout[widget.id].opacity } : {}),
           ...(widget.backgroundToggle ? { background: this.layout[widget.id].background } : {}),
@@ -1336,6 +1362,8 @@ export const OnroadLayoutPage = {
       if (!this.editable || this.state.drag || !this.stockChanged) return
       const before = clone(this.state.draft)
       this.state.draft = clone(this.state.data.defaults)
+      // The Developer page owns these choices; restoring colors and layouts leaves them alone.
+      for (const key of DEVELOPER_FIELDS) if (Object.hasOwn(before, key)) this.state.draft[key] = before[key]
       this.recordChange(before)
       this.state.colorError = this.state.placementError = ""
       this.state.notice = "Stock StarPilot colors and both layouts are restored in your draft. Save to apply them."
@@ -1531,6 +1559,14 @@ export const OnroadLayoutPage = {
       }
       Object.assign(this.selectedPosition, clampPlacement(this.limitProfile, this.state.selected,
         this.selectedPosition.x, this.selectedPosition.y, this.layout))
+      this.recordChange(before)
+      this.state.notice = ""
+    },
+    setDisplayMode(mode) {
+      if (!this.editable || this.state.drag || this.state.layerDrag || !this.selectedWidget?.displayModes?.includes(mode)) return
+      this.finishColorEdit()
+      const before = clone(this.state.draft)
+      this.selectedPosition.display = mode
       this.recordChange(before)
       this.state.notice = ""
     },

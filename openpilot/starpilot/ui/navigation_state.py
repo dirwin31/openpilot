@@ -1,9 +1,13 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
+import re
+
+from openpilot.starpilot.navigation.wire import is_iphone_navigation, is_phone_navigation
 
 from openpilot.starpilot.navigation.wire import is_iphone_navigation, is_phone_navigation
 
 ARRIVED_DISPLAY_M = 10.0   # this close to the final "arrive" maneuver, the card reads "Arrived"
+EXIT_NUMBER = re.compile(r'\bexits?\s+(\d{1,3}[A-Za-z]?(?:-[A-Za-z])?)\b', re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -23,7 +27,36 @@ class NavigationDisplay:
   distance_known: bool = True
   totals_known: bool = True
   cue: str = ''
+  exit: str = ''                                   # the highway exit number in the instruction, or ''
+  route: tuple = field(default=(), compare=False)  # ((latitude, longitude), ...) of the whole route
+  waiting: bool = False
 
+
+_route_cache: tuple = ((), ())
+
+
+def route_points(coordinates) -> tuple:
+  """The route as ((latitude, longitude), ...), converted once per route and then shared, so frames compare cheaply."""
+  global _route_cache
+  try:
+    count = len(coordinates)
+    if count < 2:
+      return ()
+    first, last = coordinates[0], coordinates[count - 1]
+    key = (count, first.latitude, first.longitude, last.latitude, last.longitude)
+    if _route_cache[0] != key:
+      _route_cache = key, tuple((point.latitude, point.longitude) for point in coordinates)
+    return _route_cache[1]
+  except (AttributeError, TypeError, IndexError):
+    return ()
+
+
+def exit_number(text: str, maneuver_type: str) -> str:
+  """'42B' from 'Take exit 42B toward Main St'; never a roundabout's 'take the 2nd exit'."""
+  if not text or any(word in maneuver_type for word in ('roundabout', 'rotary')):
+    return ''
+  found = EXIT_NUMBER.search(text)
+  return found.group(1).upper() if found else ''
 
 def iphone_distance(message, v_ego: float | None, now_ns: int) -> float:
   # iPhone steps take their distance from a GPS fix over a second old; count down to now so the card matches the road.
@@ -39,16 +72,22 @@ def navigation_display(message, *, now_ns: int, drive_id: int, v_ego: float | No
     return None
   try:
     phone = is_phone_navigation(message)
+    if is_iphone_navigation(message) and getattr(message, 'phoneCardState', '') == 'completed':
+      return None
     if phone:
       from openpilot.starpilot.navigation.phone import OBSERVATION_NS, STEP_NS
       limit = STEP_NS if is_iphone_navigation(message) else OBSERVATION_NS
       if not 0 < message.observationMonoTime <= now_ns <= message.observationMonoTime + limit:
         return None
-    if (not message.enabled or message.status not in ('guiding', 'arrived') or
+    waiting = is_iphone_navigation(message) and getattr(message, 'phoneCardState', '') == 'waiting'
+    if (not message.enabled or (message.status not in ('guiding', 'arrived') and not (waiting and message.status == 'waitingForPhone')) or
         message.startedMonoTime != drive_id or not message.sessionId or
         not drive_id <= message.frameMonoTime <= now_ns <= message.frameMonoTime + 3_000_000_000 or
         (not phone and not drive_id <= message.locationMonoTime <= now_ns <= message.locationMonoTime + 3_000_000_000)):
       return None
+    if waiting:
+      return NavigationDisplay((message.sessionId, drive_id), 'Waiting for next direction', '', '', 0., 0., 0.,
+                               distance_known=False, totals_known=False, waiting=True)
     instruction = message.instruction
     distances = (iphone_distance(message, v_ego, now_ns) if is_iphone_navigation(message) else instruction.distanceMeters,
                  instruction.remainingDistanceMeters, instruction.remainingDurationSeconds)
@@ -68,7 +107,9 @@ def navigation_display(message, *, now_ns: int, drive_id: int, v_ego: float | No
                              instruction.maneuverModifier, *distances, arrived,
                              then_type, then.maneuverModifier if then_type else '', then_distance,
                              () if arrived else lanes,
-                             not phone or message.distanceKnown, not phone or message.totalsKnown)
+                             not phone or message.distanceKnown, not phone or message.totalsKnown,
+                             exit='' if arrived else exit_number(text, instruction.maneuverType),
+                             route=() if arrived else route_points(message.route))
   except (AttributeError, TypeError, ValueError, OverflowError):
     return None
 
@@ -134,6 +175,9 @@ def official_navigation_display(instruction, route, *, destination, drive_id: in
     identity = f'comma:{longitude},{latitude}:{len(coordinates)}:{endpoints}'
     return NavigationDisplay((identity, drive_id), text, instruction.maneuverType,
                              instruction.maneuverModifier, max(0., distances[0]),
-                             max(0., distances[1]), max(0., distances[2]))
+                             max(0., distances[1]), max(0., distances[2]),
+                             exit=(exit_number(text, instruction.maneuverType) or
+                                   exit_number(getattr(instruction, 'maneuverSecondaryText', ''), instruction.maneuverType)),
+                             route=route_points(coordinates))
   except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
     return None

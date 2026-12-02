@@ -390,9 +390,10 @@ class MapInput:
 class TileReader:
   """Road tiles from disk, decoded on a worker thread; the render thread only reads the cache."""
 
-  def __init__(self, root: Path | None = None, clock: Callable[[], float] = time.monotonic):
+  def __init__(self, root: Path | None = None, clock: Callable[[], float] = time.monotonic, cache: int = TILE_CACHE):
     from openpilot.starpilot.navigation.offline_roads import TileStore
     self.store = TileStore(root)
+    self.cache = cache
     self.clock = clock
     self._lock = threading.Condition()
     self._tiles: OrderedDict[TileKey, RoadTile] = OrderedDict()
@@ -447,7 +448,7 @@ class TileReader:
             self._missing.pop(key, None)
             self._tiles[key] = tile
             self._tiles.move_to_end(key)
-            while len(self._tiles) > max(TILE_CACHE, len(self._wanted)):
+            while len(self._tiles) > max(self.cache, len(self._wanted)):
               self._tiles.popitem(last=False)
             self.generation += 1
       elif job is not None:
@@ -1176,6 +1177,7 @@ class MapFeed:
     self._maneuver_m: float | None = None
     self._road = ''
     self._road_at = -math.inf
+    self._lanes = 0
     self._acquisition = acquisition if acquisition is not None else GpsAcquisition()
     self._acquisition_polled = -math.inf
 
@@ -1258,8 +1260,28 @@ class MapFeed:
     if self.sm.updated.get("mapdOut", False):
       out = self.sm["mapdOut"]
       self._road = (out.roadName or out.wayName) if self.sm.valid["mapdOut"] else ''
+      self._lanes = lanes_each_way(out) if self.sm.valid["mapdOut"] else 0
       self._road_at = now
     return self._road if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else ''
+
+  def road_name(self, now: float | None = None) -> str:
+    """The road mapd has the car on as of the last read(), '' when unknown or stale."""
+    now = time.monotonic() if now is None else now
+    return self._road if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else ''
+
+  def lanes(self, now: float | None = None) -> int:
+    """Lanes in the car's direction on the road mapd has the car on (OpenStreetMap's lanes tag), 0 when unknown."""
+    now = time.monotonic() if now is None else now
+    return self._lanes if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else 0
+
+
+def lanes_each_way(out) -> int:
+  """mapdOut's lane count for one direction: a one-way road's lanes are all the car's; a two-way road's are split
+  (a centre turn lane in an odd count goes to neither side). 0 when the road has no lanes tag."""
+  lanes = int(getattr(out, 'lanes', 0) or 0)
+  if not getattr(out, 'tileLoaded', True):
+    return 0
+  return lanes if getattr(out, 'oneWay', False) else lanes // 2
 
 
 
