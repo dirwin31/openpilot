@@ -29,6 +29,8 @@ class Context:
   log: Callable[[str], None] = print
   fps: int = 30  # what CarPlay is asked for: the rate of the screen that shows it
   showing: str = ""  # the runner kind on screen right now, so the other one stops polling
+  held_back: Callable[[], frozenset[str]] = frozenset  # car-only phones to leave alone while the car is off
+  phone_joined: Callable[[str, str], None] = lambda address, ip: None  # a phone's Bluetooth address and hotspot IP
   stop: threading.Event = field(default_factory=threading.Event)
 
 
