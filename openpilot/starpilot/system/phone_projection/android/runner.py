@@ -31,6 +31,7 @@ class AndroidAutoRunner:
     self.guidance_factory = guidance_factory or (lambda: HeadUnitGuidance(log=self.ctx.log))
     self.guidance: HeadUnitGuidance | None = None
     self.state, self.message, self.phone = "starting", "", ""
+    self.address = ""
     self.session: HeadUnitSession | None = None
     self.pipe: VideoPipe | None = None
     self.setup: WirelessSetup | None = None
@@ -69,7 +70,13 @@ class AndroidAutoRunner:
     self.close()
 
   def _attempt(self) -> float:
-    if self.session is not None and not self.session.closed.is_set():
+    held = self.ctx.held_back()
+    session = self.session
+    if session is not None and not session.closed.is_set():
+      if self.address in held:
+        session.close()
+        self._set("waiting_car", f"{self.phone or 'The phone'} connects again once the car is on.")
+        return RETRY_SECONDS
       return 1.0
     if self.ctx.showing not in ("", self.kind):
       return RETRY_SECONDS  # CarPlay has the screen; stop waking Android phones until it is done
@@ -79,9 +86,13 @@ class AndroidAutoRunner:
     if not self.registered:
       self.ctx.bluez.register_android_auto(self._on_bluetooth)
       self.registered = True
-    phones = android_candidates(self.ctx.bluez.devices(), self.ctx.settings().android)
+    devices = self.ctx.bluez.devices()
+    phones = android_candidates([d for d in devices if d["address"] not in held], self.ctx.settings().android)
     if not phones:
-      self._set("waiting_phone", "Pair your Android phone with the comma over Bluetooth.")
+      if android_candidates(devices, self.ctx.settings().android):
+        self._set("waiting_car", "Your phone connects once the car is on.")
+      else:
+        self._set("waiting_phone", "Pair your Android phone with the comma over Bluetooth.")
       return RETRY_SECONDS
     if self.state not in ("connecting",):
       self._set("waiting_projection", f"Waiting for Android Auto on {phones[0]['name']}…")
@@ -97,11 +108,11 @@ class AndroidAutoRunner:
   def _on_bluetooth(self, address: str, sock: socket.socket) -> None:
     """The phone opened our Android Auto service: hand it the hotspot and wait for it on TCP."""
     spot = self.hotspot_source()
-    if spot is None or (self.session is not None and not self.session.closed.is_set()):
+    if spot is None or (self.session is not None and not self.session.closed.is_set()) or address in self.ctx.held_back():
       sock.close()
       return
     names = {d["address"]: d["name"] for d in self.ctx.bluez.devices()}
-    self.phone = names.get(address, address)
+    self.phone, self.address = names.get(address, address), address
     self._set("connecting", f"Connecting to {self.phone}…")
     listener = self._listen()
     setup = WirelessSetup(sock, HOTSPOT_ADDRESS, self.port, spot.ssid, spot.passphrase, spot.bssid_text, log=self.ctx.log)
@@ -129,6 +140,10 @@ class AndroidAutoRunner:
       return
     conn = accepted[0]
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    try:
+      self.ctx.phone_joined(address, conn.getpeername()[0])
+    except OSError:
+      pass
     threading.Thread(target=setup.hold, args=(lambda: self.session is None or self.session.closed.is_set(),),
                      daemon=True).start()
     self._serve(conn)

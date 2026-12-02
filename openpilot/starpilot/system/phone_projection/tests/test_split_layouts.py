@@ -1,6 +1,7 @@
 """Layouts used beside a phone screen: the comma 3/3X half and the StarPort car half."""
 import copy
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,9 +17,9 @@ from openpilot.starpilot.system.starport.projection_layout import (
   default_layout_for_viewport, layout_metadata_for_viewport, placement_size, validate_layout_for_viewport,
 )
 from openpilot.starpilot.ui.layout_preview_transport import validate_preview_document
-from openpilot.starpilot.ui.onroad_customization import default_document, fit_to_road, widget_size
+from openpilot.starpilot.ui.onroad_customization import confirmation_footprint, default_document, fit_to_road, widget_size
 
-CORE = ('current_speed', 'cruise_limits', 'speed_limit_actions', 'steering_wheel')
+CORE = ('current_speed', 'cruise_limits', 'steering_wheel')
 
 
 def overlaps(a, b):
@@ -49,8 +50,7 @@ def test_starport_split_defaults_fit_every_car_half(viewport):
     boxes[key] = (placed['x'], placed['y'], w, h)
   for index, key in enumerate(CORE):
     for other in CORE[index + 1:]:
-      if {key, other} != {'cruise_limits', 'speed_limit_actions'}:
-        assert not overlaps(boxes[key], boxes[other]), (key, other)
+      assert not overlaps(boxes[key], boxes[other]), (key, other)
 
 
 def test_starport_split_canvas_stays_within_pixels_of_the_drawn_half():
@@ -203,26 +203,26 @@ class TestStarPortSplitOwner(unittest.TestCase):
 
 def _low_cruise(y):
   layout = comma_layout.defaults()
-  layout['speed_limit_actions']['enabled'] = False  # so only the bottom edge limits the cruise card
+  layout['torque_bar']['enabled'] = False  # Isolate the bottom screen boundary.
   layout['cruise_limits']['y'] = y
   return layout
 
 
 def test_comma_split_checks_the_cruise_card_with_the_sources_setting():
-  lowest = comma_layout.HEIGHT - 30 - widget_size(default_document(), 'large', 'cruise_limits')[1]  # the Big bounds
+  lowest = comma_layout.HEIGHT - 30 - math.ceil(sum(confirmation_footprint('large')[k] for k in ('y', 'height')))  # the Big bounds
   comma_layout.validate(_low_cruise(lowest))
   comma_layout.validate(_low_cruise(lowest), None, {'speedSources': False, 'speedSourcesCard': True})
   for card in (False, True):
     sources = {'speedSources': True, 'speedSourcesCard': card}
     # The sources row (or its own card) hangs below the cruise card: it must end inside the half, counted once.
-    lowest = comma_layout.HEIGHT - widget_size({**default_document(), **sources}, 'large', 'cruise_limits')[1]
+    lowest = comma_layout.HEIGHT - 30 - widget_size({**default_document(), **sources}, 'large', 'cruise_limits')[1]
     comma_layout.validate(_low_cruise(lowest), None, sources)
     with pytest.raises(ValueError):
       comma_layout.validate(_low_cruise(lowest + 1), None, sources)
 
 
 def test_comma_split_cache_rechecks_when_the_sources_setting_changes():
-  y = comma_layout.HEIGHT - 30 - widget_size(default_document(), 'large', 'cruise_limits')[1]
+  y = comma_layout.HEIGHT - 30 - math.ceil(sum(confirmation_footprint('large')[k] for k in ('y', 'height')))
   with tempfile.TemporaryDirectory() as root:
     checked, order = comma_layout.validate(_low_cruise(y))
     (Path(root) / comma_layout.FILE_NAME).write_bytes(comma_layout.encode(checked, order))

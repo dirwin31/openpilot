@@ -10,6 +10,7 @@ ROOT = Path("/data/starpilot/phone_projection")
 SIDES = ("left", "right")
 AUDIO_ROUTES = ("phone", "music")  # phone: the phone keeps its own Bluetooth audio; music: the comma's music output
 ADDRESS_CHARS = set("0123456789ABCDEF:")
+MAX_CAR_ONLY = 16
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,7 @@ class Settings:
   audio: str = "phone"
   iphone: str = ""    # preferred iPhone Bluetooth address; empty picks any paired iPhone
   android: str = ""   # preferred Android phone; empty accepts any paired phone
+  car_only: tuple[str, ...] = ()  # phones the comma leaves alone while the car is off
 
 
 def _address(value) -> str:
@@ -26,12 +28,17 @@ def _address(value) -> str:
   return text if len(text) == 17 and set(text) <= ADDRESS_CHARS else ""
 
 
+parse_address = _address
+
+
 def validate(values: dict) -> Settings:
   side = values.get("side", "right")
   audio = values.get("audio", "phone")
+  car_only = values.get("car_only")
+  car_only = sorted({a for a in map(_address, car_only) if a})[:MAX_CAR_ONLY] if isinstance(car_only, (list, tuple)) else []
   return Settings(enabled=bool(values.get("enabled", False)), side=side if side in SIDES else "right",
                   audio=audio if audio in AUDIO_ROUTES else "phone", iphone=_address(values.get("iphone")),
-                  android=_address(values.get("android")))
+                  android=_address(values.get("android")), car_only=tuple(car_only))
 
 
 def load(root: Path = ROOT) -> Settings:

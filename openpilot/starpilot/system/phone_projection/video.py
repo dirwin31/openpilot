@@ -159,7 +159,9 @@ class VideoPipe:
           self._publish(decoder, decoder.pull(5))
         self.pushed += 1
         self.last_push = time.monotonic()
-        self._publish(decoder, decoder.pull(OUTPUT_WAIT_MS))
+        # Feed queued input promptly while still draining ready pictures on every push.
+        wait_ms = OUTPUT_WAIT_MS if self.queue.empty() else 0
+        self._publish(decoder, decoder.pull(wait_ms))
       else:
         self._publish(decoder, decoder.pull(0))
 
