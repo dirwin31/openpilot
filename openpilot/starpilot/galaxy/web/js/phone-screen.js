@@ -112,8 +112,10 @@ export const PhoneScreenPage = {
         <section class="gx-card" aria-label="Phone Screen Settings" :aria-busy="busy || undefined">
           <div class="gx-section__header"><i class="bi bi-phone-landscape" aria-hidden="true"></i><span class="gx-section__title">Phone Screen</span><span v-if="status.enabled" class="gx-starport-pill" :class="chipTone" role="status">{{ stateLabel }}</span></div>
           <div class="gx-panel gx-stack">
-            <div class="gx-row gx-row--borderless"><div class="gx-row__info"><span class="gx-row__label">Show phone screen</span><span class="gx-row__desc">{{ summary }}</span></div>
-              <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Show phone screen" :checked="status.enabled" :disabled="busy" @change="save({ enabled: $event.target.checked })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
+            <div class="gx-row gx-row--borderless"><div class="gx-row__info"><span class="gx-row__label">Display phone screen</span><span class="gx-row__desc">{{ summary }}</span></div>
+              <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Display phone screen" :checked="status.enabled" :disabled="busy" @change="save({ enabled: $event.target.checked })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
+            <div v-if="status.enabled" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Onroad disconnect</span><span class="gx-row__desc">When a drive starts, leave home Wi-Fi and start the Galaxy hotspot for the phone. When parked, use your normal network settings.</span></div>
+              <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Onroad disconnect" :checked="status.onroadDisconnect" :disabled="busy" @change="save({ onroadDisconnect: $event.target.checked })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
             <div class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Phone side</span><span class="gx-row__desc">Which half the phone uses, on the comma screen and on the car screen.</span></div>
               <nav class="gx-settings-tabs" aria-label="Phone screen side">
                 <button v-for="side in ['left', 'right']" :key="side" type="button" class="gx-chip" :aria-pressed="status.side === side" :disabled="busy" @click="save({ side })">{{ side === 'left' ? 'Left' : 'Right' }}</button>
@@ -132,7 +134,7 @@ export const PhoneScreenPage = {
           <div class="gx-section__header"><i class="bi bi-house-lock" aria-hidden="true"></i><span class="gx-section__title">Car Only Phones</span></div>
           <div class="gx-panel gx-stack">
             <p class="gx-note">For a comma that stays powered. While the car is off, a car-only phone is not called for CarPlay or Android Auto, Bluetooth refuses it and the hotspot turns it away, so it stays on your home Wi-Fi. The hotspot learns each phone the first time it connects. <span v-if="carNote">{{ carNote }}</span></p>
-            <p v-if="!status.enabled" class="gx-note">Turn on <strong>Show phone screen</strong> to see your paired phones.</p>
+            <p v-if="!status.enabled" class="gx-note">Turn on <strong>Display phone screen</strong> to see your paired phones.</p>
             <p v-else-if="!phones.length" class="gx-note">No paired phones yet. Pair one in <strong>Bluetooth</strong>.</p>
             <div v-for="phone in phones" :key="phone.address" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">{{ phone.name }}</span><span class="gx-row__desc">{{ phone.kind === 'iphone' ? 'iPhone' : 'Android' }} · Connect only while the car is on</span></div>
               <label class="gx-switch"><input type="checkbox" role="switch" :aria-label="'Car only: ' + phone.name" :checked="phone.carOnly" :disabled="busy" @change="save({ carOnly: { address: phone.address, on: $event.target.checked } })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
@@ -154,7 +156,7 @@ export const PhoneScreenPage = {
             <nav class="gx-settings-tabs" aria-label="Phone type">
               <button v-for="option in [['carplay', 'iPhone', 'bi-apple'], ['android', 'Android', 'bi-android2']]" :key="option[0]" type="button" class="gx-chip" :aria-pressed="kind === option[0]" @click="phoneKind = option[0]"><i :class="'bi ' + option[2]" aria-hidden="true"></i> {{ option[1] }}</button>
             </nav>
-            <p v-if="!status.enabled" class="gx-note">Turn on <strong>Show phone screen</strong> above and these steps tick themselves off as you go.</p>
+            <p v-if="!status.enabled" class="gx-note">Turn on <strong>Display phone screen</strong> above and these steps tick themselves off as you go.</p>
             <ol class="gx-steps gx-steps--compact" :aria-label="kind === 'android' ? 'Android Auto setup' : 'CarPlay setup'">
               <li v-for="(step, index) in steps" :key="kind + step.id" class="gx-step-card" :class="{ 'gx-step--done': step.progress === 'done' }" :aria-current="step.progress === 'current' ? 'step' : undefined">
                 <div class="gx-step-card__head">
@@ -164,7 +166,7 @@ export const PhoneScreenPage = {
                 <div v-if="step.progress !== 'done' || step.id === 'key'" class="gx-step-card__body">
                   <CarPlayKey v-if="step.id === 'key'" :unauthorized="unauthorized" />
                   <template v-else-if="step.id === 'hotspot'">
-                    <p class="gx-note">In <strong>Networks</strong>, turn on <strong>Galaxy Wi-Fi Hotspot</strong>. Leave it on: the phone screen uses it every drive.</p>
+                    <p class="gx-note">Enable <strong>Onroad disconnect</strong> for automatic hotspot startup while driving, or turn on <strong>Galaxy Wi-Fi Hotspot</strong> in Networks.</p>
                     <div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/networks')"><i class="bi bi-broadcast-pin" aria-hidden="true"></i> Open Networks</button></div>
                   </template>
                   <template v-else-if="step.id === 'pair'">
