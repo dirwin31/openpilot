@@ -64,6 +64,8 @@ export const PhoneScreenPage = {
       return runner && !["active", "starting", ""].includes(runner.state) ? runner.message : ""
     },
     chipTone() { return this.status?.state === "active" ? "gx-starport-pill--ready" : "gx-starport-pill--none" },
+    phones() { return Array.isArray(this.status?.phones) ? this.status.phones : [] },
+    carNote() { return this.status?.carOn === true ? "The car is on." : this.status?.carOn === false ? "The car is off: car-only phones are held back." : "" },
   },
   mounted() { this.start() },
   beforeUnmount() { this.stop() },
@@ -124,6 +126,16 @@ export const PhoneScreenPage = {
               <li><i class="bi bi-display" aria-hidden="true"></i><span><strong>comma 3 or 3X:</strong> the phone takes half of the comma screen while driving, once a phone connects.</span></li>
               <li><i class="bi bi-car-front" aria-hidden="true"></i><span><strong>StarPort:</strong> the phone takes half of the car screen. Reconnect StarPort after turning this on or off.</span></li>
             </ul>
+          </div>
+        </section>
+        <section class="gx-card" aria-label="Car Only Phones" :aria-busy="busy || undefined">
+          <div class="gx-section__header"><i class="bi bi-house-lock" aria-hidden="true"></i><span class="gx-section__title">Car Only Phones</span></div>
+          <div class="gx-panel gx-stack">
+            <p class="gx-note">For a comma that stays powered. While the car is off, a car-only phone is not called for CarPlay or Android Auto, Bluetooth refuses it and the hotspot turns it away, so it stays on your home Wi-Fi. The hotspot learns each phone the first time it connects. <span v-if="carNote">{{ carNote }}</span></p>
+            <p v-if="!status.enabled" class="gx-note">Turn on <strong>Show phone screen</strong> to see your paired phones.</p>
+            <p v-else-if="!phones.length" class="gx-note">No paired phones yet. Pair one in <strong>Bluetooth</strong>.</p>
+            <div v-for="phone in phones" :key="phone.address" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">{{ phone.name }}</span><span class="gx-row__desc">{{ phone.kind === 'iphone' ? 'iPhone' : 'Android' }} · Connect only while the car is on</span></div>
+              <label class="gx-switch"><input type="checkbox" role="switch" :aria-label="'Car only: ' + phone.name" :checked="phone.carOnly" :disabled="busy" @change="save({ carOnly: { address: phone.address, on: $event.target.checked } })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
           </div>
         </section>
         <section class="gx-card" aria-label="Phone Screen Layout">

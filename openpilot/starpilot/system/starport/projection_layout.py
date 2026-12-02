@@ -156,6 +156,12 @@ def layout_metadata_for_viewport(viewport):
   profile["widgetOrder"] = [NAV_MAP, *[key for key in profile["widgetOrder"] if key not in (NAV_MAP, NAV_CARD, STOPPED_TIMER_WIDGET, *cameras)],
                             STOPPED_TIMER_WIDGET, NAV_CARD, *DISPLAY_WIDGETS, NOW_PLAYING_WIDGET, JETLINK_WIDGET, *cameras, CAR_EXIT]
   profile["runtimePreviewWidgets"].extend(key for key in SPRITE_WIDGETS if key in widgets and key not in profile["runtimePreviewWidgets"])
+  if width < 1860:
+    def boxed(key):
+      box = widgets[key].get('box')
+      return box and {**box, 'aspect': widgets[key].get('aspectRatio', 4 / 3)}
+    arrange_narrow({key: widget['default'] for key, widget in widgets.items()},
+                   lambda key, placed: placement_size(key, widgets[key], placed), width, height, boxed)
   return profile
 
 
