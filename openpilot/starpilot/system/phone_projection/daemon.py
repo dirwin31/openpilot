@@ -88,6 +88,10 @@ def main() -> int:
   from openpilot.starpilot.system.phone_projection.bluez import Bluez
   ctx = Context(publisher=publisher, panel=panel, settings=settings, audio=MusicOutput(log=log), bluez=Bluez(), log=log,
                 fps=phone_fps(device))
+  from openpilot.starpilot.system.phone_projection.car_only import CarOnlyKeeper
+  keeper = CarOnlyKeeper(ctx.bluez, settings, log=log)
+  ctx.held_back, ctx.phone_joined = keeper.held_back, keeper.remember_wifi
+  keeper.start(ctx.stop)
   signal.signal(signal.SIGTERM, lambda *_: ctx.stop.set())
   signal.signal(signal.SIGINT, lambda *_: ctx.stop.set())
   touches = ipc.TouchReceiver()
@@ -112,7 +116,7 @@ def main() -> int:
       now = time.monotonic()
       if now - last_status >= STATUS_INTERVAL:
         last_status = now
-        ipc.write_status(build_status(settings(), panel, runners, active))
+        ipc.write_status({**build_status(settings(), panel, runners, active), "carOn": keeper.car_on, "phones": keeper.phones})
         if not settings().enabled:
           log("phone projection turned off")
           break
@@ -132,13 +136,14 @@ def main() -> int:
       ipc.STATUS_PATH.unlink()
     except OSError:
       pass
-    cleanup = threading.Thread(target=shutdown, args=(ctx, touches), daemon=True)
+    cleanup = threading.Thread(target=shutdown, args=(ctx, touches, keeper), daemon=True)
     cleanup.start()
     cleanup.join(SHUTDOWN_TIMEOUT)
   return 0
 
 
-def shutdown(ctx, touches) -> None:
+def shutdown(ctx, touches, keeper) -> None:
+  keeper.release()
   ctx.audio.close()
   touches.close()
   ctx.bluez.close()

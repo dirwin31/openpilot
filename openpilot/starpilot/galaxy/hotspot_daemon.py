@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 
-from openpilot.starpilot.galaxy.hotspot import HotspotSettings, STATUS_PATH, atomic_json, paused
+from openpilot.starpilot.galaxy.hotspot import HotspotSettings, STATUS_PATH, atomic_json, held_phones, paused
 from openpilot.starpilot.system.pipe_worker import spawn
 
 
@@ -42,7 +42,7 @@ def main():
           if child.poll() is not None:
             raise RuntimeError('Worker exited')
           standing_down = paused()
-          child.stdin.write(json.dumps({**config, 'enabled': not standing_down}).encode() + b'\n')
+          child.stdin.write(json.dumps({**config, 'enabled': not standing_down, 'deny': held_phones()}).encode() + b'\n')
           child.stdin.flush()
           stdout = child.stdout
           if stdout is None:
