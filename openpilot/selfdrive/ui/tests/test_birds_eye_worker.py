@@ -1,0 +1,64 @@
+import numpy as np
+
+from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
+
+WIDTHS = {0: 11.0, 2: 6.5}
+
+
+def _bend():
+  return np.array([(x, 0.002 * max(x, 0.0) ** 2) for x in np.arange(-150.0, 150.0, 5.0)])
+
+
+def test_helper_process_builds_the_same_cells_and_restarts_after_exiting():
+  lines = ((2, _bend()), (0, np.array([(-50.0, 4.0), (60.0, 4.0)])))
+  local = bew.map_cells_data(lines, WIDTHS)
+  helper = bew.GeometryHelper()
+  try:
+    remote = helper.call('map_cells', lines, WIDTHS)
+    np.testing.assert_allclose(remote[0], local[0])
+    np.testing.assert_allclose(remote[1], local[1])
+    assert [(c, [i for i, _ in layer]) for c, layer in remote[2]] == [(c, [i for i, _ in layer]) for c, layer in local[2]]
+    for (_, a), (_, b) in zip(remote[2], local[2], strict=True):
+      for (_, x), (_, y) in zip(a, b, strict=True):
+        np.testing.assert_array_equal(x, y)
+    helper._process.kill()
+    helper._process.wait()
+    again = helper.call('map_cells', lines, WIDTHS)
+    np.testing.assert_allclose(again[0], local[0])
+  finally:
+    helper.close()
+
+
+def test_renderer_cells_from_the_helper_match_the_local_build():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.starpilot.ui import birds_eye_map as bm
+  line = _bend()
+  anchor = bm.Anchor(0.0, 0.0, 1.0, ((bm.STREET, line),), bm.segments_of([(bm.STREET, line)]))
+  local, remote = ber._map_cells(anchor), ber._map_cells_off_thread(anchor)
+  assert [(n, key) for _, _, n, key in local.calls] == [(n, key) for _, _, n, key in remote.calls]
+  np.testing.assert_array_equal(local.cell_of, remote.cell_of)
+
+
+def test_route_is_smoothed_without_moving_its_ends_or_a_straight_line():
+  rng = np.random.default_rng(0)
+  x = np.arange(0.0, 300.0, 5.0)
+  straight = np.column_stack((x, np.zeros_like(x)))
+  (points, dash), = bew.route_pieces([straight], (), 2.0)
+  np.testing.assert_allclose(points[:, 1], 0.0, atol=1e-9)
+  assert dash.any() and not dash.all()
+  noisy = straight + rng.uniform(-0.55, 0.55, straight.shape) * [0.0, 1.0]  # route points quantized to about a metre
+  (points, _), = bew.route_pieces([noisy], (), 2.0)
+  np.testing.assert_allclose(points[[0, -1]], noisy[[0, -1]], atol=1e-9)
+  wiggle = np.abs(np.diff(points[:, 1], 2))[5:-5].max()
+  assert wiggle < 0.2 * np.abs(np.diff(bew.resample(noisy, 2.0)[:, 1], 2)).max()
+
+
+def test_route_keeps_its_shift_through_a_junction_and_eases_it_onto_the_road():
+  route = np.column_stack((np.arange(0.0, 200.0, 2.0), np.zeros(100)))
+  before = np.array([[[0.0, 3.0], [90.0, 3.0]]])
+  after = np.array([[[110.0, 3.0], [200.0, 3.0]]])  # no road heading the route's way in the junction between
+  matched, = bew.match_route([route], [before, after], 2.0)
+  np.testing.assert_allclose(matched[:, 1], 3.0, atol=1e-6)
+  shifted = np.array([[[0.0, 1.0], [100.0, 1.0]], [[100.0, 4.0], [200.0, 4.0]]])
+  matched, = bew.match_route([route], [shifted], 2.0)
+  assert np.abs(np.diff(matched[:, 1])).max() < 0.5, 'no jog where the nearest road changes'
