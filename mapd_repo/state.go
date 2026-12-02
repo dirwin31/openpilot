@@ -87,6 +87,16 @@ func (s *State) RoadMatched() bool {
 		s.RoadStatus == custom.MapdOut_SampleStatus_matchedLimit
 }
 
+// RoadPublished: a road is matched and published, including one whose speed limit is withheld
+// (status unknown, limit 0) because a rival road is too plausible.
+func (s *State) RoadPublished() bool {
+	return s.RoadMatched() || s.limitWithheld()
+}
+
+func (s *State) limitWithheld() bool {
+	return s.RoadStatus == custom.MapdOut_SampleStatus_unknown && s.CurrentWay.LimitWithheld && s.CurrentWay.Way.Nodes.Len() > 1
+}
+
 func (s *State) clearSpeedLimitEvidence() {
 	s.SpeedLimit = SpeedLimitState{}
 	s.SpeedLimit.Init()
@@ -284,7 +294,12 @@ func (s *State) ProcessGps(sample cereal.GpsSample, success bool, load MapLoader
 		s.RoadStatus = custom.MapdOut_SampleStatus_noMatch
 		return
 	}
-	if limit == 0 {
+	if way.LimitWithheld {
+		// Same as upstream's unknown for every limit consumer; the road itself stays matched.
+		s.clearSpeedLimitEvidence()
+		s.MatchedLimitMps = 0
+		s.RoadStatus = custom.MapdOut_SampleStatus_unknown
+	} else if limit == 0 {
 		s.clearSpeedLimitEvidence()
 		s.MatchedLimitMps = 0
 		s.RoadStatus = custom.MapdOut_SampleStatus_matchedNoLimit
@@ -292,7 +307,10 @@ func (s *State) ProcessGps(sample cereal.GpsSample, success bool, load MapLoader
 		s.MatchedLimitMps = float32(limit)
 		s.RoadStatus = custom.MapdOut_SampleStatus_matchedLimit
 	}
-	s.LimitPreview = s.previewLimit()
+	s.LimitPreview = LimitPreview{}
+	if !way.LimitWithheld {
+		s.LimitPreview = s.previewLimit()
+	}
 	if s.track.held {
 		// A hold keeps the track's age fresh but not its distance budget.
 		s.track.held, s.track.fixMonoTime = false, sample.FixMonoTime
@@ -379,7 +397,7 @@ func (s *State) buildMessageAt(now uint64) (*capnp.Message, error) {
 		return nil, err
 	}
 	event.SetLogMonoTime(now)
-	event.SetValid(s.RoadMatched())
+	event.SetValid(s.RoadPublished())
 	output, err := event.NewMapdOut()
 	if err != nil {
 		return nil, err
@@ -394,7 +412,7 @@ func (s *State) buildMessageAt(now uint64) (*capnp.Message, error) {
 	if err := s.setNavigationBranches(output); err != nil {
 		return nil, err
 	}
-	if !s.RoadMatched() {
+	if !s.RoadPublished() {
 		// An ambiguous fix may carry navigation-only junctions; the event stays invalid.
 		return msg, nil
 	}
@@ -464,9 +482,14 @@ func (s *State) buildMessageAt(now uint64) (*capnp.Message, error) {
 		output.SetSpeedLimitAccepted(ms.Settings.SpeedLimitAccepted())
 	}
 
-	if s.RoadStatus == custom.MapdOut_SampleStatus_matchedNoLimit {
+	if s.RoadStatus == custom.MapdOut_SampleStatus_matchedNoLimit || s.limitWithheld() {
 		output.SetSpeedLimitSuggestedSpeed(0)
 		output.SetSpeedLimitAccepted(false)
+	}
+	if s.limitWithheld() {
+		output.SetConditionalSpeedLimit("")
+		output.SetNextSpeedLimit(0)
+		output.SetNextSpeedLimitDistance(0)
 	}
 	return msg, nil
 }

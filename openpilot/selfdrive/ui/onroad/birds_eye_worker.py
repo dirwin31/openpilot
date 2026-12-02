@@ -21,14 +21,15 @@ from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 MAP_CELL = 100.0          # m: map lines are drawn in cells this size, only those in front of the car
 MAP_EDGE_WIDTH = 0.35     # m of curb each side of a map road
 MAP_EDGE_KEY = 10         # layer key offset: road class + this is that class's curb layer
-ROUTE_SNAP_M = 6.0                             # m: the route is moved onto the map road it follows, within this
+ROUTE_SNAP_M = 20.0                            # m: the route is moved onto the map road it follows, within this
+ROUTE_SNAP_AMBIGUOUS = (3.0, 10.0)             # m: another road this much farther and this far from the best is a tie
 ROUTE_SNAP_COS = math.cos(math.radians(35.0))  # and only onto a road heading within this of the route's
 ROUTE_SNAP_HOLD_M = 8.0   # m: a stretch with no road to snap to keeps its neighbours' shift this far, then eases off
 ROUTE_SNAP_EASE_M = 16.0
 ROUTE_SHIFT_SIGMA_M = 8.0  # m: the shift onto the road changes no faster than this, so the line never jogs
 ROUTE_SMOOTH_SIGMA_M = 4.0  # m: smooths the coarse route points and the road's own corners
 ROUTE_DASH = (14.0, 9.0)   # m: dash period and lit length, shown while the GPS placement is approximate
-ROUTE_LOCK_Y = 25.0        # m: a route this far to either side of the car, heading its way, is the road it is on
+ROUTE_LOCK_Y = 8.0         # m: once snapped onto the car's road, the route is at most this far from the car's lane
 ROUTE_LOCK_ANGLE = math.radians(30.0)
 ROUTE_LOCK_HOLD = 30.0     # m ahead: the route runs through the car's lane up to here,
 ROUTE_LOCK_FADE = 150.0    # then eases back to its place on the map by here, so turns ahead stay where they are
@@ -177,7 +178,11 @@ def match_route(lines, parts, step: float | None = None) -> list:
       dist[np.abs(pd @ unit.T) < ROUTE_SNAP_COS] = np.inf  # a road the other way (a cross street) is never picked
       best = dist.argmin(axis=1)
       rows = np.arange(len(p))
-      hit = dist[rows, best] < ROUTE_SNAP_M
+      near = dist[rows, best]
+      # Two roads both plausible (parallel roads, a frontage road): leave the route where it is, as nav apps do.
+      tie = (dist <= near[:, None] + ROUTE_SNAP_AMBIGUOUS[0]) & \
+            (np.hypot(*(foot - foot[rows, best][:, None, :]).transpose(2, 0, 1)) > ROUTE_SNAP_AMBIGUOUS[1])
+      hit = (near < ROUTE_SNAP_M) & ~tie.any(axis=1)
       ok[lo:lo + 16] = hit
       offset[lo:lo + 16][hit] = foot[rows[hit], best[hit]] - p[hit]
     if not ok.any():
@@ -219,7 +224,7 @@ def route_offset_at_car(lines) -> float | None:
 
   `lines` are car-frame (x forward, y right) polylines; the nearest crossing of x = 0 within ROUTE_LOCK_Y and
   ROUTE_LOCK_ANGLE counts."""
-  best = None
+  found = []
   for line in lines:
     if len(line) < 2:
       continue
@@ -231,11 +236,13 @@ def route_offset_at_car(lines) -> float | None:
     t = -p0[cross, 0] / dx[cross]
     y = p0[cross, 1] + t * dy[cross]
     ok = (np.abs(y) < ROUTE_LOCK_Y) & (np.abs(np.arctan2(dy[cross], dx[cross])) < ROUTE_LOCK_ANGLE)
-    if ok.any():
-      y = y[ok][np.argmin(np.abs(y[ok]))]
-      if best is None or abs(y) < abs(best):
-        best = float(y)
-  return best
+    found += y[ok].tolist()
+  if not found:
+    return None
+  best = min(found, key=abs)
+  if any(abs(y) <= abs(best) + ROUTE_SNAP_AMBIGUOUS[0] and abs(y - best) > ROUTE_SNAP_AMBIGUOUS[1] for y in found):
+    return None  # the route passes on both sides (a hairpin, a loop): no single lane to put it in
+  return float(best)
 
 
 def shift_near_car(line: np.ndarray, offset: float) -> np.ndarray:
