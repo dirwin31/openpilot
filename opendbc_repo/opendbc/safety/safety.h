@@ -1,4 +1,5 @@
-#pragma once
+#ifndef SAFETY_H
+#define SAFETY_H
 
 #include "opendbc/safety/helpers.h"
 #include "opendbc/safety/lateral.h"
@@ -371,7 +372,7 @@ int safety_fwd_packet_hook(const CANPacket_t *msg) {
 bool safety_uses_forward_transform(const CANPacket_t *msg) {
 #ifdef ALLOW_DEBUG
   return (current_safety_mode == SAFETY_HYUNDAI_CANFD) && hyundai_kona_ccnc_feedback &&
-         (msg->addr == 0xEAU) && (msg->bus == 0U);
+         ((msg->addr == 0xEAU) || (msg->addr == 0x1CFU)) && (msg->bus == 0U);
 #else
   (void)msg;
   return false;
@@ -379,14 +380,9 @@ bool safety_uses_forward_transform(const CANPacket_t *msg) {
 }
 
 int safety_fwd_output_hook(const CANPacket_t *msg, CANPacket_t *output, bool *replaced) {
-  int destination;
-  if (current_hooks->fwd_output != NULL) {
-    destination = safety_fwd_hook(msg->bus, msg->addr);
-    if ((destination >= 0) && current_hooks->fwd_output(msg, output, replaced)) {
-      destination = -1;
-    }
-  } else {
-    destination = safety_fwd_packet_hook(msg);
+  const int destination = safety_fwd_packet_hook(msg);
+  if ((destination >= 0) && (current_hooks->fwd_output != NULL)) {
+    current_hooks->fwd_output(msg, output, replaced);
   }
   return destination;
 }
@@ -633,13 +629,18 @@ int ROUND(float val) {
   return val + ((val > 0.0) ? 0.5 : -0.5);
 }
 
+void enter_controls(void) {
+  controls_allowed = true;
+  heartbeat_engaged_mismatches = 0U;
+}
+
 void pcm_cruise_check(bool cruise_engaged) {
   // Enter controls on rising edge of stock ACC, exit controls if stock ACC disengages
   if (!cruise_engaged) {
     controls_allowed = false;
   }
   if (cruise_engaged && !cruise_engaged_prev) {
-    controls_allowed = true;
+    enter_controls();
   }
   cruise_engaged_prev = cruise_engaged;
 }
@@ -654,3 +655,5 @@ void speed_mismatch_check(const float speed_2) {
     controls_allowed = false;
   }
 }
+
+#endif  // SAFETY_H

@@ -1,6 +1,7 @@
 import unittest
 
 from opendbc.car import structs
+from opendbc.car.crc import CRC8J1850, mk_crc8_fun
 from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
 from opendbc.safety.tests.libsafety import libsafety_py
 
@@ -48,6 +49,13 @@ class TestHyundaiKonaCcncFeedback(unittest.TestCase):
     self.assertFalse(release.safety_uses_forward_transform(feedback))
     self.assertEqual(release.safety_fwd_packet_hook(feedback), -1)
 
+  def test_output_hook_without_transform_keeps_normal_forwarding_decision(self):
+    self.assertEqual(self.safety.set_safety_hooks(structs.CarParams.SafetyModel.toyota, 0), 0)
+    packet = self.packet(0xEA, 0, bytes(24))
+    self.assertEqual(self.forward(packet)[:2], (2, False))
+    self.safety.set_relay_malfunction(True)
+    self.assertEqual(self.forward(packet)[:2], (-1, False))
+
   def test_eps_feedback_preserves_faults_and_never_changes_vehicle_side_input(self):
     self.debug_mode()
     for warning_byte, toi_byte, modify in ((0, 0, True), (0, 1, True), (0, 3, False),
@@ -71,6 +79,32 @@ class TestHyundaiKonaCcncFeedback(unittest.TestCase):
     self.assertFalse(self.forward(packet)[1])
     self.safety.set_relay_malfunction(True)
     self.assertEqual(self.forward(packet)[:2], (-1, False))
+
+  def test_main_reaches_vehicle_reader_but_not_factory_camera(self):
+    self.debug_mode()
+    checksum = mk_crc8_fun(CRC8J1850, init_crc=0x97, xor_out=0x97)
+    for mask in (0, 0x08, 0x20, 0x28):
+      body = bytearray((0, 0xA0, 0x84 | mask, 0x08, 0, 0, 0, 0))
+      body[0] = checksum(body[1:])
+      packet = libsafety_py.make_CANPacket(0x1CF, 0, body)
+      self.assertTrue(self.safety.safety_uses_forward_transform(packet))
+      self.assertTrue(self.safety.safety_rx_hook(packet))
+      self.assertEqual(bytes(packet[0].data[0:8]), bytes(body))
+      bus, replaced, output = self.forward(packet)
+      self.assertEqual((bus, replaced), (2, bool(mask)))
+      if mask:
+        expected = bytearray(body)
+        expected[2] = 0x84
+        expected[0] = checksum(expected[1:])
+        self.assertEqual(bytes(output[0].data[0:8]), bytes(expected))
+        self.assertFalse(self.safety.safety_tx_hook(libsafety_py.make_CANPacket(0x1CF, 2, expected)))
+    packet[0].data[0] ^= 1
+    self.assertEqual(self.forward(packet)[:2], (-1, False))
+    self.safety.set_relay_malfunction(True)
+    self.assertEqual(self.forward(packet)[:2], (-1, False))
+    self.mode(0x0C0C)
+    self.assertFalse(self.safety.safety_uses_forward_transform(packet))
+    self.assertEqual(self.forward(packet)[:2], (2, False))
 
   def test_host_steering_is_independent_of_camera_counter_and_respects_authority(self):
     self.debug_mode()
@@ -99,14 +133,15 @@ class TestHyundaiKonaCcncFeedback(unittest.TestCase):
     self.assertTrue(self.safety.safety_tx_hook(lfa(0, 254, 5, True)))
     for stamp, count, torque in ((1_010_000, 255, 10), (1_020_000, 0, 15)):
       self.safety.set_timer(stamp)
+      self.safety.safety_rx_hook(lfa(2, 82, 0, False))
       self.assertTrue(self.safety.safety_tx_hook(lfa(0, count, torque, True)))
       self.assertFalse(self.safety.safety_tx_hook(lfa(0, count, torque, True)))
     corrupt = lfa(0, 1, 20, True)
     corrupt[0].data[0] ^= 1
     self.assertFalse(self.safety.safety_tx_hook(corrupt))
     self.assertFalse(self.safety.safety_tx_hook(lfa(0, 1, 500, True)))
-    self.safety.set_timer(1_050_001)
-    self.assertFalse(self.safety.safety_tx_hook(lfa(0, 1, 5, True)))
+    self.safety.set_timer(1_060_001)
+    self.assertFalse(self.safety.safety_tx_hook(lfa(0, 1, 15, True)))
     self.safety.safety_rx_hook(lfa(2, 150, 0, False))
     self.safety.set_controls_allowed(False)
     self.safety.aol_set_host_request(0)

@@ -1,4 +1,5 @@
-#pragma once
+#ifndef SAFETY_DECLARATIONS_H
+#define SAFETY_DECLARATIONS_H
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -233,7 +234,7 @@ typedef bool (*tx_hook)(const CANPacket_t *msg);  // returns true if the message
 typedef bool (*fwd_hook)(int bus_num, int addr);      // returns true if the message should be blocked from forwarding
 
 typedef bool (*fwd_packet_hook)(const CANPacket_t *msg);
-typedef bool (*fwd_output_hook)(const CANPacket_t *msg, CANPacket_t *output, bool *replaced);
+typedef void (*fwd_output_hook)(const CANPacket_t *msg, CANPacket_t *output, bool *replaced);
 
 typedef struct {
   safety_hook_init init;
@@ -264,6 +265,7 @@ bool longitudinal_accel_checks(int desired_accel, const LongitudinalLimits limit
 bool longitudinal_speed_checks(int desired_speed, const LongitudinalLimits limits);
 bool longitudinal_gas_checks(int desired_gas, const LongitudinalLimits limits);
 bool longitudinal_brake_checks(int desired_brake, const LongitudinalLimits limits);
+void enter_controls(void);
 void pcm_cruise_check(bool cruise_engaged);
 void speed_mismatch_check(const float speed_2);
 
@@ -357,6 +359,7 @@ extern CurvatureSteeringState curvature_state;
 #define ALT_EXP_ALLOW_AEB 16
 #define ALT_EXP_TOYOTA_AUTO_HOLD 128
 #define ALT_EXP_TOYOTA_AEB_HOLD 256
+#define ALT_EXP_TOYOTA_ENHANCED_BSM 512
 
 extern int alternative_experience;
 
@@ -412,3 +415,5 @@ extern const safety_hooks leapmotor_hooks;
 extern const safety_hooks volvo_cma_hooks;
 extern const safety_hooks volvo_c1_hooks;
 extern const safety_hooks volvo_dispatch_hooks;
+
+#endif  // SAFETY_DECLARATIONS_H

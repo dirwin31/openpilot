@@ -67,6 +67,17 @@ for (const name of ["layoutDocument", "previewDocument", "withDisplay", "ordered
   assert.equal(layoutModule[name], documentHelpers[name], name)
 
 const data = snapshot()
+for (const width of [50, 65, 100])
+  assert.equal(validDocument({ ...data.document, borderWidth: width }, data.metadata), true)
+for (const width of [0, 49, 51, 102, null, "60"])
+  assert.equal(validDocument({ ...data.document, borderWidth: width }, data.metadata), false)
+const borderEditor = { state: { draft: copy(data.document), notice: "" }, editable: true, projection: false,
+  recordChange: (before, group) => assert.equal(group, "borderWidth") }
+OnroadLayoutPage.methods.setBorderWidth.call(borderEditor, 55)
+assert.equal(previewDocument(borderEditor.state.draft).borderWidth, 55)
+OnroadLayoutPage.methods.setBorderWidth.call(borderEditor, 100)
+assert.deepEqual(borderEditor.state.draft, data.document)
+assert.ok(ONROAD_LAYOUT_TEMPLATE.includes('aria-label="Edit Screen Border"'))
 const restoredCompact = copy(data)
 for (const [id, width, height, x, y] of [["max_speed", 162, 162, 0, 0], ["speed_limit", 118, 132, 330, 20]]) {
   Object.assign(restoredCompact.metadata.profiles.compact.widgets[id], { width, height, default: {x, y, enabled:true} })
@@ -627,7 +638,7 @@ assert.doesNotMatch(OnroadLayoutPage.template, /data-preview-source="cem-hint"/)
 assert.match(OnroadLayoutPage.template, /state\.profile !== 'compact'" class="gx-layout__stage-chip" aria-hidden="true"><i class="bi bi-grid-3x3-gap"><\/i>Tap areas/)
 assert.match(OnroadLayoutPage.template, /state\.profile === 'compact'" class="gx-layout__stage-chip gx-layout__stage-chip--below"/)
 // One scene dropdown, grouped, with every scene exactly once.
-assert.deepEqual(vm.sceneGroups.map(group => group.label), ["Editing", "Driving", "Conditional experimental", "Speed limit"])
+assert.deepEqual(vm.sceneGroups.map(group => group.label), ["Editing", "Driving", "Automatic End to End", "Speed limit"])
 assert.deepEqual(vm.sceneGroups.flatMap(group => group.scenes.map(scene => scene.id)).sort(), vm.scenes.map(scene => scene.id).sort())
 // Compact exposes its pedal and display-only states just like the large screen.
 vm.state.scene = "slc_display"
