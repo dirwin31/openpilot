@@ -128,6 +128,19 @@ class HotspotSettings:
     except FileNotFoundError:
       return {**DEFAULT, 'ssid': ssid}
 
+  def provision(self, config):
+    """Install first-use credentials without overwriting a concurrent Networks page save."""
+    self.path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=self.path.parent, mode='w') as handle:
+      json.dump({**config, 'password': secrets.token_hex(12)}, handle)
+      handle.flush()
+      os.fsync(handle.fileno())
+      try:
+        os.link(handle.name, self.path)
+      except FileExistsError:
+        pass
+    return self.read()
+
   @staticmethod
   def revision(config):
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()

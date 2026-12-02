@@ -270,6 +270,14 @@ class DedicatedLease:
     self.hold_for_phone()
     if self._phone_hold:
       return
+    from openpilot.starpilot.system.phone_projection import settings as phone_settings
+    if home is not None and phone_settings.enabled():
+      from openpilot.common.params import Params
+      if phone_settings.onroad_hotspot(Params()):
+        with self._home_lock:
+          if self.home is home and not self._cancel.is_set():
+            self._arm(HOME_CHECK_S)
+        return
     join = getattr(home, "drive_join", None)
     if home is None or join is None:
       self._release_home()
