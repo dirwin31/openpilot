@@ -461,6 +461,10 @@ export const NavigationPage = {
       if (saved) this.slowdownDraft = null
       refreshRestartNeeds()
     },
+    saveDirectionSource(value) {
+      const patch = value === "phone" ? { phoneNavigation: true } : { routeProvider: value, phoneNavigation: false }
+      return this.reportSave(() => this.client.action('configure', { patch }))
+    },
     async openGpsSetup() {
       this.openSection('setup')
       await this.$nextTick()

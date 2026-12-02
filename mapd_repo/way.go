@@ -132,9 +132,27 @@ func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps 
 	}
 	// Use the loaded tile's representation, even when a prior sticky way has the
 	// same ID. This prevents an old tile's geometry/limit from being republished.
-	way, err := resolveCandidate(currentWay, candidates, location)
-	if err != nil {
-		return CurrentWay{SelectionType: custom.WaySelectionType_fail}, err
+	way := candidates[0]
+	if len(candidates) > 1 {
+		resolved, limit, ok, keep := resolveWay(candidates, location, track, tracking)
+		if keep && !ok {
+			track.unsure = true
+			track.touch(fixMonoTime)
+		}
+		// A road with no history, one that changes the limit, or one after a near tie needs a second fix.
+		if !ok {
+			track.pending = 0
+		}
+		if ok && (!tracking || track.unsure || math.Abs(limit-track.limit) > trackLimitTolerance) && !track.confirmed(resolved.Id(), fixMonoTime) {
+			if tracking {
+				track.touch(fixMonoTime)
+			}
+			ok = false
+		}
+		if !ok {
+			return CurrentWay{SelectionType: custom.WaySelectionType_fail}, ErrAmbiguousWay
+		}
+		way = resolved
 	}
 	onWay, err := way.OnWay(location, 2)
 	if err != nil || !onWay.OnWay {
@@ -153,21 +171,6 @@ func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps 
 			selection = custom.WaySelectionType_current
 			confidence = currentWay.ConfidenceCounter + 1
 			onWay = narrow
-		}
-	}
-	if len(candidates) > 1 && !narrowInterior {
-		return CurrentWay{SelectionType: custom.WaySelectionType_fail}, ErrAmbiguousWay
-	}
-	// A narrow interior match continuing from the prior matched way's forward
-	// endpoint confirms the same road across an OSM way split.
-	if selection == custom.WaySelectionType_fail && narrowInterior &&
-		currentWay.Way.Nodes.Len() > 1 && currentWay.SelectionType != custom.WaySelectionType_extended {
-		wayStart, _ := way.GetStartEnd(narrow.IsForward)
-		if wayStart.Equals(currentWay.EndPosition) {
-			if alignment, err := way.BearingAlignment(location); err == nil && alignment <= 0.5 {
-				selection = custom.WaySelectionType_current
-				onWay = narrow
-			}
 		}
 	}
 	if selection == custom.WaySelectionType_fail && narrowErr == nil && narrow.OnWay {

@@ -39,6 +39,7 @@ export const SETTINGS_SECTIONS = Object.freeze([
   { id: "cameras", label: "Camera Settings", icon: "bi-camera-video", pages: ["pip", "sentry", "vasm"] },
   { id: "sounds", label: "Sounds & Alerts", icon: "bi-volume-up", pages: ["sounds"] },
   { id: "vehicle", label: "Vehicle", icon: "bi-car-front", pages: ["vehicle"] },
+  { id: "phone", label: "Phone", icon: "bi-phone", pages: [] },
   { id: "device", label: "Device & System", icon: "bi-hdd", pages: ["power", "browser_preferences", "localization", "developer"] },
   { id: "connections", label: "Connections", icon: "bi-wifi", pages: ["data", "starport_options"] },
 ])
@@ -486,7 +487,7 @@ export const ControlsSection = {
 
 export const SettingsPage = {
   emits: ["nested"],
-  components: { CamerasPage, ModelsPage, ControlsSection, ControlsRows, SettingsMode, WikiHelp, GxCollapse, AppReminderSettings, GxSaveDialog, GxState, GalaxySettingRow, OnroadLayoutPage, FavoritesPage, SoundPacks, CloudProviderPage, ReverseProxySettings, GxNotice, VehicleControlsPage, SentryNotifications },
+  components: { CamerasPage, ModelsPage, ControlsSection, ControlsRows, SettingsMode, WikiHelp, GxCollapse, AppReminderSettings, GxSaveDialog, GxState, GalaxySettingRow, OnroadLayoutPage, FavoritesPage, SoundPacks, CloudProviderPage, ReverseProxySettings, GxNotice, VehicleControlsPage, SentryNotifications, PhoneNotifications },
   props: {
     mode: { type: String, required: true }, unauthorized: { type: Function, required: true },
     initialPage: { type: String, default: "hub" }, title: { type: String, default: "Settings" },

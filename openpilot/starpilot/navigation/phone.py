@@ -14,7 +14,7 @@ UNMATCHED_STEP_NS = 300_000_000_000   # an iPhone step the map cannot place (ram
 MAX_RETIRED_SESSIONS = 256
 PATH = '/api/companion/navigation'
 FIELDS = {'session', 'sequence', 'active', 'ageMs', 'instruction', 'maneuverType', 'maneuverModifier', 'distanceMeters',
-          'roadName', 'exitNumber', 'destination', 'source', 'remainingMeters', 'remainingSeconds', 'untilPassed'}
+          'roadName', 'exitNumber', 'destination', 'source', 'remainingMeters', 'remainingSeconds', 'untilPassed', 'ancsLink'}
 TOTAL_LIMITS = {'remainingMeters': 20_000_000, 'remainingSeconds': 604_800}
 TYPES = {'', 'turn', 'continue', 'on ramp', 'off ramp', 'fork', 'merge', 'roundabout', 'arrive'}
 MODIFIERS = {'', 'left', 'right', 'straight', 'slightLeft', 'slightRight', 'sharpLeft', 'sharpRight', 'uturn'}
@@ -37,6 +37,16 @@ def handoff_path():
 
 
 VERDICT_NS = 15_000_000_000
+
+
+def iphone_link_alive(phone, now_ns, path=Path('/dev/shm/starpilot_ancs_links.json')):
+  if not phone or not phone.get('ancsLink'):
+    return False
+  try:
+    lease = json.loads(path.read_text())
+    return (0 <= now_ns - lease['stamp'] <= 6_000_000_000 and phone['ancsLink'] in lease['links'])
+  except (OSError, ValueError, TypeError, KeyError):
+    return False
 
 
 def verdict_path():
@@ -85,6 +95,8 @@ def _read(path):
 def validate_payload(payload):
   if not isinstance(payload, dict) or set(payload) - FIELDS:
     raise ValueError('Unexpected navigation fields')
+  if 'ancsLink' in payload and (not isinstance(payload['ancsLink'], str) or not re.fullmatch('[0-9a-f]{32}', payload['ancsLink'])):
+    raise ValueError('Invalid iPhone subscription')
   source = payload.get('source', 'googleMaps')
   if not isinstance(source, str) or re.fullmatch(r'[a-z][a-zA-Z0-9]{0,31}', source) is None:
     raise ValueError('Invalid navigation source')
@@ -246,10 +258,15 @@ class RouteAgreement:
 
 
 def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False, phone_enabled=True,
-                      diagnostics=None, local_map=None, speed=None, agreement=None):
+                      diagnostics=None, local_map=None, speed=None, agreement=None, fix=None):
   def rejected(reason):
     if diagnostics is not None:
       diagnostics['reason'] = reason
+    if (reason == 'passedManeuver' and drive_id > 0 and drive_id <= phone['observed'] and
+        phone.get('source') == 'iphoneGoogleMaps' and iphone_link_alive(phone, now_ns)):
+      return {**mapbox, 'enabled': True, 'sessionId': 'phone:iphoneGoogleMaps:' + phone['session'], 'revision': str(phone['sequence']),
+              'source': 'phone:iphoneGoogleMaps', 'status': 'waitingForPhone', 'frameMonoTime': now_ns, 'startedMonoTime': drive_id,
+              'observationMonoTime': phone['observed'], 'controlValid': False, 'phoneCardState': 'waiting'}
     return mapbox
   # Keep ownership while Mapbox is calculating/rerouting or waiting for GPS.
   if not phone_enabled:
@@ -279,12 +296,17 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
     diagnostics['mapReason'] = resolved.reason
     diagnostics['detail'] = (phone.get('maneuverType', ''), phone.get('maneuverModifier', ''), phone.get('distanceMeters'),
                              resolved.kind, resolved.side, round(resolved.distance))
-  from openpilot.starpilot.navigation.wire import PHONE_CONTROL_AGE_NS, PHONE_SOURCE_PREFIX
+  from openpilot.starpilot.navigation.wire import IPHONE_SOURCE, PHONE_CONTROL_AGE_NS, PHONE_SOURCE_PREFIX
   # Turn speed and turn assist need a fresh observation and a junction the map agrees on; they then run on
   # that junction's distance and fix time, not the notification's rounded one.
   controlled = bool(resolved.control and drive_id > 0 and drive_id <= resolved.anchor_ns <= now_ns and
                     drive_id <= phone['observed'] <= now_ns <= phone['observed'] + (STEP_NS if until_passed else PHONE_CONTROL_AGE_NS))
   observed = phone['observed']
+  exit_distance = None
+  if until_passed and local_map is not None and not controlled and phone.get('maneuverType') == 'off ramp':
+    exit_distance = local_map.exit_display_distance(phone.get('exitNumber'))
+  if exit_distance is not None:
+    instruction = {**instruction, 'distanceMeters': exit_distance}
   if controlled:
     observed = resolved.anchor_ns
     instruction = {**instruction, 'maneuverType': resolved.kind, 'maneuverModifier': resolved.side,
@@ -297,11 +319,13 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
       return rejected('passedManeuver')
     if driven is not None:
       instruction = {**instruction, 'distanceMeters': max(0., instruction['distanceMeters'] - driven)}
+  completed = (phone.get('source') == IPHONE_SOURCE and until_passed and local_map is not None and
+               local_map.street_card_complete(phone, fix))
   source = PHONE_SOURCE_PREFIX + phone.get('source', 'googleMaps')
   return {**mapbox, 'sessionId': source + ':' + phone['session'], 'revision': str(phone['sequence']),
           'enabled': True, 'status': 'guiding', 'source': source, 'frameMonoTime': now_ns,
           'startedMonoTime': drive_id, 'locationMonoTime': observed if controlled else 0, 'observationMonoTime': observed,
-          'distanceKnown': controlled or phone.get('distanceMeters') is not None,
+          'distanceKnown': controlled or exit_distance is not None or phone.get('distanceMeters') is not None,
           'totalsKnown': phone.get('remainingMeters') is not None and phone.get('remainingSeconds') is not None,
           'destinationName': '', 'route': [], 'nextManeuver': {}, 'controlValid': controlled,
-          'instruction': instruction}
+          **({'phoneCardState': 'waiting' if iphone_link_alive(phone, now_ns) else 'completed'} if completed else {}), 'instruction': instruction}
