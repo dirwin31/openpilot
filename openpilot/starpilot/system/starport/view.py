@@ -70,7 +70,7 @@ class ViewSource:
       self.source = UnavailableFrames()
 
   def _consumer(self, path: str) -> FrameConsumer:
-    consumer = FrameConsumer(path)
+    consumer = FrameConsumer(path, borrow_frames=True)
     consumer.configure(self.request)
     consumer.demand(1.0)
     return consumer
