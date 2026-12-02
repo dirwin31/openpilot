@@ -600,7 +600,7 @@ export const OnroadLayoutPage = {
     const state = reactive({
       status: "idle", data: null, draft: null, needsReload: false, error: "", notice: "",
       profile: "large", scene: "general", selected: null, layerDrag: null, drag: null, discard: null, leavePresentation: null, removeConfirm: null, pipUnlocked: {}, pipUnlockConfirm: null, colorError: "", placementError: "",
-      inspectorPanel: ["widgets", "edit", "road", "display"].includes(props.initialPanel) && !props.projection ? props.initialPanel : "widgets", showFavoriteZones: false, showEditingAids: loadAidsPreference(),
+      inspectorPanel: ["widgets", "edit", "road", "display"].includes(props.initialPanel) && !props.projection && !props.split ? props.initialPanel : "widgets", showFavoriteZones: false, showEditingAids: loadAidsPreference(),
       aboutOpen: false, tipsOpen: false, moreOpen: false, widgetsHelpOpen: false, stuck: { leaveBar: false, pinned: false, sections: false }, shrunk: false, touchArmed: null, openColor: null, art: { status: "idle", error: "", denied: false, url: null, sprites: null }, backdrop: { status: "idle", error: "", denied: false, url: null },
       hiddenPreviewWidgets: loadPreviewVisibility(props.projection), sceneHiddenPreviewWidgets: {}, snapEnabled: loadSnapPreference(), snapGuides: [], history: { undo: [], redo: [], group: null }
     })
@@ -732,7 +732,14 @@ export const OnroadLayoutPage = {
     borderWidth() { return this.projection ? 100 : this.state.draft?.borderWidth ?? 100 },
     borderStroke() { return Math.round((this.state.profile === "compact" ? 8 : 30) * this.borderWidth / 100) },
     borderInset() { return this.state.profile === "compact" ? this.borderStroke / 2 : this.borderStroke },
-    expandedRoad() { return !this.projection && this.state.profile === "large" && this.displayValue("DeveloperSidebar") !== "On" },
+    expandedRoad() { return !this.projection && !this.split && this.state.profile === "large" && this.displayValue("DeveloperSidebar") !== "On" },
+    phoneScreen() {
+      const phone = this.split ? this.state.data?.phoneScreen : null
+      return phone && Number.isFinite(phone.width) && phone.width > 0 ? phone : null
+    },
+    stageRatio() { return (this.profile.width + (this.phoneScreen?.width || 0)) / this.profile.height },
+    // Theme-wide choices (colors, clock, speed card options) live in the full-screen comma layout.
+    sharedThemeControls() { return !this.split || this.projection },
     roadBounds() { return this.expandedRoad ? { ...this.profile.bounds, width: this.profile.bounds.width + 300 } : this.profile.bounds },
     favoriteZones() {
       const zones = this.profile?.inputZones || []
