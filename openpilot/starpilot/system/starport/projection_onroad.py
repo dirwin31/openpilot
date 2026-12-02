@@ -364,6 +364,7 @@ class ProjectionOnroad:
     ui = native.ui_state
     text = native.birds_eye_text(self.fonts) if getattr(native, 'birds_eye_text', None) is not None else None
     self.birds_eye = native.birds_eye(text=text, source=lambda: (ui.sm, ui.started_frame))
+    self.birds_eye.road_fill = False
     from openpilot.starpilot.ui.birds_eye_map import new_underlay
     underlay = new_underlay()
     if underlay is not None:
