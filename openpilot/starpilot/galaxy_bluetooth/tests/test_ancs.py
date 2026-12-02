@@ -321,6 +321,16 @@ class WatcherTests(unittest.IsolatedAsyncioTestCase):
     await self.watcher.scan()  # unchanged: no second subscription
     self.assertEqual(len(self.gatt.calls), 2)
 
+  async def test_guidance_carries_only_the_live_subscription_token(self):
+    leases = []
+    self.watcher.link_status = lambda links: leases.append(list(links))
+    await self.watcher.scan()
+    self.watcher.phones[PHONE].client.emit({'app': 'com.google.Maps'})
+    self.assertEqual(leases[-1], [self.emitted[-1]['ancsLink']])
+    self.gatt.objects_value = objects(connected=False)
+    await self.watcher.scan()
+    self.assertEqual(leases[-1], [])
+
   async def test_unbonded_device_with_ancs_uuids_is_ignored(self):
     self.gatt.objects_value = objects(paired=False)
     await self.watcher.scan()

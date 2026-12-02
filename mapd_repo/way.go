@@ -134,19 +134,25 @@ func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps 
 	// same ID. This prevents an old tile's geometry/limit from being republished.
 	way := candidates[0]
 	if len(candidates) > 1 {
-		if currentWay.Way.Nodes.Len() < 2 {
+		resolved, limit, ok, keep := resolveWay(candidates, location, track, tracking)
+		if keep && !ok {
+			track.unsure = true
+			track.touch(fixMonoTime)
+		}
+		// A road with no history, one that changes the limit, or one after a near tie needs a second fix.
+		if !ok {
+			track.pending = 0
+		}
+		if ok && (!tracking || track.unsure || math.Abs(limit-track.limit) > trackLimitTolerance) && !track.confirmed(resolved.Id(), fixMonoTime) {
+			if tracking {
+				track.touch(fixMonoTime)
+			}
+			ok = false
+		}
+		if !ok {
 			return CurrentWay{SelectionType: custom.WaySelectionType_fail}, ErrAmbiguousWay
 		}
-		for _, candidate := range candidates {
-			if candidate.Id() == currentWay.Way.Id() {
-				way = candidate
-				continue
-			}
-			alignment, err := candidate.BearingAlignment(location)
-			if err != nil || !(alignment >= 0.7) {
-				return CurrentWay{SelectionType: custom.WaySelectionType_fail}, ErrAmbiguousWay
-			}
-		}
+		way = resolved
 	}
 	onWay, err := way.OnWay(location, 2)
 	if err != nil || !onWay.OnWay {
@@ -164,12 +170,6 @@ func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps 
 			selection = custom.WaySelectionType_current
 			confidence = currentWay.ConfidenceCounter + 1
 			onWay = narrow
-		}
-	}
-	if len(candidates) > 1 {
-		alignment, err := way.BearingAlignment(location)
-		if selection != custom.WaySelectionType_current || err != nil || !(alignment <= 0.5) {
-			return CurrentWay{SelectionType: custom.WaySelectionType_fail}, ErrAmbiguousWay
 		}
 	}
 	if selection == custom.WaySelectionType_fail && narrowErr == nil && narrow.OnWay {

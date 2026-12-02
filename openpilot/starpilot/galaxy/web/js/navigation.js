@@ -443,6 +443,10 @@ export const NavigationPage = {
       const saved = await this.reportSave(() => this.client.action('configure', { patch: { turnSlowdownPercent: percent } }))
       if (saved) this.slowdownDraft = null
     },
+    saveDirectionSource(value) {
+      const patch = value === "phone" ? { phoneNavigation: true } : { routeProvider: value, phoneNavigation: false }
+      return this.reportSave(() => this.client.action('configure', { patch }))
+    },
     async openGpsSetup() {
       this.selectTab('setup')
       await this.$nextTick()

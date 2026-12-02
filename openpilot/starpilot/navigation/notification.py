@@ -105,6 +105,9 @@ class LocalMapCorroborator:
     self.held = None
     self.step = None    # (session, sequence, junction metres, anchor ns, passed) for an iPhone step
     self.leg = None     # [session, sequence, ramp metres, last ns, last road class, left the named road, passed]
+    self.display_turn = None
+    self.merge_anchor_ns = None
+    self.ramp_entry_ns = None
     self.current_class = ''
     self.drive = 0
     self.speed = 0.
@@ -115,6 +118,7 @@ class LocalMapCorroborator:
   def reset(self):
     self.tracker.reset()
     self.odometer.clear()
+    self.display_turn = None
     self.frame, self.branches, self.last_event_ns, self.held, self.step, self.leg = None, (), 0, None, None, None
     self.map_reason = 'noMapFrame'
 
@@ -170,7 +174,7 @@ class LocalMapCorroborator:
           not 0 <= distance <= 1500 or not -180 <= angle <= 180 or way_id <= 0):
         self.map_reason = 'invalidBranchGeometry'
         return
-      branches.append((junction, distance, angle, str(row.highwayClass), way_id, str(row.roadName)))
+      branches.append((junction, distance, angle, str(row.highwayClass), way_id, str(row.roadName), str(row.exitNumber)))
     self.frame, self.branches, self.navigation_only = frame, tuple(branches), navigation_only
     refs = tuple(ref.strip() for ref in str(road.wayRef).split(';') if ref.strip())
     self.current_roads = tuple(name for name in (str(road.roadName), str(road.wayName), *refs) if name)
@@ -226,7 +230,7 @@ class LocalMapCorroborator:
             since = min(now_ns, since + max(0, now_ns - held.anchor_ns))
           self.held = key, held._replace(distance=left, anchor_ns=now_ns), since
           carried = held._replace(distance=max(0., left), anchor_ns=now_ns)
-          self._note_step(phone, carried, until_passed)
+          self._note_step(phone, self.held[1], until_passed)
           return carried
       self.held = None
     return result
@@ -239,6 +243,8 @@ class LocalMapCorroborator:
     """True once the road itself shows the step done: a ramp driven onto the freeway or off it, or the named road reached."""
     ident = phone.get('session'), phone.get('sequence')
     if self.leg is None or self.leg[:2] != list(ident):
+      self.merge_anchor_ns = None
+      self.ramp_entry_ns = None
       self.leg = [*ident, 0., now_ns, '', False, False]
     leg = self.leg
     if leg[6]:
@@ -247,6 +253,31 @@ class LocalMapCorroborator:
     if leg[4].endswith('Link') and 0 < elapsed <= ODOMETER_GAP_NS:
       leg[2] += self.speed * elapsed * 1e-9
     road_class = self.current_class if self.frame is not None else ''
+    if kind == 'merge':
+      # iOS can announce a merge after mapd already places us on the destination freeway.
+      roads = instruction_roads(phone.get('roadName', ''))
+      if road_class in FREEWAY and any(same_road(name, roads) for name in self.current_roads):
+        moved = self._driven_since(self.merge_anchor_ns) if self.merge_anchor_ns is not None else None
+        if moved is None:
+          self.merge_anchor_ns = now_ns
+        elif moved >= RAMP_LINK_M:
+          leg[6] = True
+          return True
+      else:
+        self.merge_anchor_ns = None
+    if kind == 'on ramp' and phone.get('maneuverModifier') in SIDES:
+      # A sided entry instruction is done on the ramp itself. Require a witnessed transition
+      # and sustained travel on a freeway link; an isolated link fix is insufficient.
+      if road_class in ('motorwayLink', 'trunkLink'):
+        if self.ramp_entry_ns is None and leg[4] and not leg[4].endswith('Link'):
+          self.ramp_entry_ns = now_ns
+        if self.ramp_entry_ns is not None:
+          moved = self._driven_since(self.ramp_entry_ns)
+          if moved is not None and moved >= RAMP_LINK_M:
+            leg[6] = True
+            return True
+      else:
+        self.ramp_entry_ns = None
     if road_class in ('', 'unknown'):
       return False
     leg[4] = road_class
@@ -369,6 +400,59 @@ class LocalMapCorroborator:
     if max(row[1] for row in fits) - min(row[1] for row in fits) > JUNCTION_SPAN_M:
       return Resolution('mapAmbiguous', reason='multipleJunctionsMatch')
     return Resolution(status, kind, side, min(fits, key=lambda row: abs(row[1] - distance))[1], reason=reason)
+
+  def street_card_complete(self, phone, fix):
+    """Display-only turn completion from moving GPS bearings and consecutive fixes on the named road."""
+    side = phone.get('maneuverModifier')
+    if phone.get('maneuverType') != 'turn' or side not in ('left', 'right'):
+      return False
+    identity = phone['session'], phone['sequence']
+    if self.display_turn is None or self.display_turn['id'] != identity:
+      self.display_turn = {'id': identity, 'approach': None, 'entry': None, 'last': 0, 'done': False}
+    turn = self.display_turn
+    if turn['done']:
+      return True
+    if fix is None or self.frame is None or self.navigation_only or not self.current_class or not self.current_roads:
+      turn['entry'] = None
+      return False
+    stamp, _, speed, heading = fix
+    if speed is None or speed < 1.5 or heading is None:
+      turn['entry'] = None
+      return False
+    if stamp <= turn['last']:
+      return False
+    if stamp - turn['last'] > ODOMETER_GAP_NS:
+      turn['entry'] = None
+      turn['approach'] = None
+    turn['last'] = stamp
+    roads = instruction_roads(phone.get('roadName', ''))
+    if not any(same_road(name, roads) for name in self.current_roads):
+      # Freeze the approach bearing close to the junction, before the car starts rotating.
+      if turn['approach'] is None or self.step is None or self.step[:2] != identity or self.step[2] > 45:
+        turn['approach'] = heading
+      turn['entry'] = None
+      return False
+    if turn['approach'] is None:
+      return False
+    delta = (heading - turn['approach'] + 540) % 360 - 180
+    if not 35 <= (delta if side == 'right' else -delta) <= 155:
+      turn['entry'] = None
+      return False
+    if turn['entry'] is None:
+      turn['entry'] = stamp
+    turn['done'] = stamp - turn['entry'] >= 2_000_000_000
+    return turn['done']
+
+  def exit_display_distance(self, number):
+    """Only explicit exit labels on a matched freeway's ramp branches identify an exit by number."""
+    if not number or self.frame is None or self.current_class not in FREEWAY:
+      return None
+    distances = [row[1] for row in self.branches if row[3].endswith('Link') and
+                 (row[6].casefold() == number.casefold() if len(row) > 6 and row[6] else
+                  row[5].strip().casefold() == f'exit {number}'.casefold())]
+    if distances and max(distances) - min(distances) <= JUNCTION_SPAN_M:
+      return min(distances)
+    return None
 
   def _match_named(self, phone, kind, side):
     """An iPhone step names its road but gives no distance: the one junction ahead where that road leaves on that side."""
