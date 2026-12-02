@@ -991,7 +991,8 @@ def _car_mesh(length: float, width: float, fine: bool = True) -> CarMesh:
     normals.append(normal if normal @ (centre - (0.0, 0.0, 0.6)) > 0 else -normal)
     centres.append(centre)
     parts.append(part)
-  return CarMesh(np.array(vertices), tuple(parts), np.array(normals), np.array(centres), np.einsum('ij,ij->i', normals, centres), np.array(index), tuple(starts))
+  return CarMesh(np.array(vertices), tuple(parts), np.array(normals), np.array(centres),
+                 np.einsum('ij,ij->i', normals, centres), np.array(index), tuple(starts))
 
 
 class RoadDraw(NamedTuple):
@@ -1047,6 +1048,7 @@ class BirdsEyeRenderer(Widget):
     self.text = text or _DefaultText()
     # Returns (sm, started_frame); None means the caller ingests data itself.
     self.source = source
+    self.road_fill = True
     self.panel = True
     self.opacity = 1.0
     self.road_style: dict = {}
@@ -1104,6 +1106,10 @@ class BirdsEyeRenderer(Widget):
 
   def close(self) -> None:
     """Release buffers owned by this view while its GL context is current."""
+    if self._route_jobs is not None:
+      self._route_jobs.close()
+      self._route_jobs = None
+    self._route_dense = (None, [])
     if self._map_gpu or self._car_gpu:
       gp = _gpu_pass()
       for _, mesh in self._map_gpu.values():
@@ -1462,7 +1468,7 @@ class BirdsEyeRenderer(Widget):
     style = self.road_style
     arrays = (scene.grid, *scene.lanes, *scene.edges, scene.lane_probs, scene.lane_stds, scene.edge_stds,
               *scene.lane_ystds, *scene.edge_ystds)
-    key = (reference.key, self.opacity, style.get('laneLines'), tuple(map(id, arrays)), reach,
+    key = (reference.key, self.opacity, self.road_fill, style.get('laneLines'), tuple(map(id, arrays)), reach,
            scene.lat_active, scene.lane_centering_direction, self._map_lane_count)
     return self._cached('gpu_road', key, lambda: self._build_gpu_road(scene, reference, reach), keep=arrays)
 
@@ -1620,7 +1626,7 @@ class BirdsEyeRenderer(Widget):
       parts.append(beg.shape_quad(x, y, heading, shadow, (0, 0, 0, int(GPU_SHADOW_ALPHA * a)), beg.SOFT, SHADOW_SOFT,
                                   reach=2 * SHADOW_SOFT))
     parts.append(self._gpu_part('tyres', self._front_tyres(scene.steering_deg), _op_vertices))
-    return gp.stream_upload(beg.join(parts))
+    return gp.stream_upload(parts)
 
   def _gpu_map_tiles(self, gp: beg.GpuPass, tiles) -> None:
     """Each placed map tile's mesh in one call; at most one new tile is uploaded a frame, and tiles the underlay
@@ -1735,12 +1741,14 @@ class BirdsEyeRenderer(Widget):
     style = self.road_style
     arrays = (scene.grid, *scene.lanes, *scene.edges, scene.lane_probs, scene.lane_stds, scene.edge_stds,
               *scene.lane_ystds, *scene.edge_ystds)
-    key = (reference.key, self.opacity, style.get('laneLines'), tuple(map(id, arrays)), reach,
+    key = (reference.key, self.opacity, self.road_fill, style.get('laneLines'), tuple(map(id, arrays)), reach,
            scene.lat_active, scene.lane_centering_direction, self._map_lane_count)
     return self._cached('road', key, lambda: self._build_road(scene, reference, reach), keep=arrays)
 
   def _road_pair(self, scene) -> list:
-    """(offsets, yStd) of the two lines bounding the road fill: the road edges, else the outer lane lines."""
+    """Return the edges or outer lanes bounding the model road fill."""
+    if not self.road_fill:
+      return []
     if len(scene.edges) == 2:
       return list(zip(scene.edges, self._ystds(scene.edge_ystds, 2), strict=True))
     lanes = self._ystds(scene.lane_ystds, 4)
@@ -2564,15 +2572,20 @@ class BirdsEyeRenderer(Widget):
     key = (id(anchor), tuple(id(tile) for tile, _ in tiles))
     if self._route_dense[0] != key:
       lines = tuple(np.asarray(line, dtype=np.float64) for _, line in anchor.lines if len(line) >= 2)
-      parts = tuple(tile.segments + (np.asarray(pose[:2]) - tile_pose[:2]) for tile, tile_pose in tiles if len(tile.segments))
-      if not parts:
+      if not any(len(tile.segments) for tile, _ in tiles):
         self._route_dense = key, bew.route_pieces(lines, (), ROUTE_STEP), anchor
       else:
         # Snapping onto the map's roads runs in the geometry helper; until it is back, the last snapped route stays
         # (or, for a newly cut route, the unsnapped one), so the render thread never waits for it.
         if self._route_jobs is None:
           self._route_jobs = bew.LatestJob('birds-eye-route')
-        self._route_jobs.submit(key, lambda: bew.run('route_pieces', lines, parts, ROUTE_STEP))
+
+        def snap():
+          origin = np.asarray(pose[:2])
+          parts = tuple(tile.segments + (origin - tile_pose[:2]) for tile, tile_pose in tiles if len(tile.segments))
+          return bew.run('route_pieces', lines, parts, ROUTE_STEP)
+
+        self._route_jobs.submit(key, snap)
         done = self._route_jobs.take(key)
         if done is not None:
           self._route_dense = key, done, anchor
