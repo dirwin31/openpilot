@@ -841,3 +841,37 @@ def test_view_releases_each_owned_buffer_once(monkeypatch):
   view.close()
   view.close()
   assert sorted(released) == ['building', 'ego', 'tile']
+
+
+def test_disabling_model_road_fill_preserves_line_geometry():
+  view, _ = _renderer_with_scene()
+  reference = view._reference(RECT.height, view.config.x_max)
+  full = view._road_draw(view.scene, reference)
+  gpu_full = view._gpu_road(view.scene, reference)
+  view.road_fill = False
+  lines = view._road_draw(view.scene, reference)
+  gpu_lines = view._gpu_road(view.scene, reference)
+  assert full.road and not lines.road
+  for before, after in zip(_draw_ops(full.lines), _draw_ops(lines.lines), strict=True):
+    np.testing.assert_array_equal(_op_points(before), _op_points(after))
+  assert 0 < len(gpu_lines) < len(gpu_full)
+  assert gpu_lines.tobytes() == gpu_full[-len(gpu_lines):].tobytes()
+
+
+def test_stream_upload_reuses_storage_and_preserves_strip_bridges():
+  from openpilot.selfdrive.ui.onroad import birds_eye_gpu as gpu
+  gp = object.__new__(gpu.GpuPass)
+  gp.stream = gpu.Mesh(1, 1, 0, 200, gpu.GL_TRIANGLE_STRIP)
+  gp._staging = np.empty((0, gpu.COLUMNS), dtype=np.float32)
+  uploads = []
+  gp.enable_vbo = lambda _: None
+  gp.disable_vbo = lambda: None
+  gp.update_vbo = lambda _, address, size, offset: uploads.append(ctypes.string_at(address, size))
+  a, b = np.split(np.arange(10 * gpu.COLUMNS, dtype=np.float32).reshape(10, -1), 2)
+  gp.stream_upload([a, None, b])
+  staging = gp._staging
+  assert uploads[-1] == np.concatenate((a, a[-1:], b[:1], b)).tobytes()
+  gp.stream_upload([b])
+  assert gp._staging is staging and uploads[-1] == b.tobytes()
+  gp.stream_upload([])
+  assert gp.stream.count == 0 and len(uploads) == 2
