@@ -110,6 +110,7 @@ class CarPlayRunner:
     self.identity = AirPlayIdentity(STATE_DIR / "airplay_identity.json")
     self.pairings = PairingStore(STATE_DIR / "pairings.json")
     self.state, self.message, self.phone = "starting", "", ""
+    self.address = ""
     self.server = None
     self.server_key = None
     self.session = None
@@ -154,6 +155,13 @@ class CarPlayRunner:
     self.close()
 
   def _attempt(self) -> float:
+    held = self.ctx.held_back()
+    if self._session_alive() and self.address in held:
+      session = self.session
+      if session is not None:
+        session.close()
+      self._set("waiting_car", f"{self.phone or 'The iPhone'} connects again once the car is on.")
+      return RETRY_SECONDS
     if self._session_alive() and self.server_key is not None and self.server_key[1] == (self.ctx.settings().audio == "music"):
       return IDLE_SECONDS  # showing already: skip the key, hotspot and Bluetooth lookups
     if self.ctx.showing not in ("", self.kind):
@@ -169,11 +177,15 @@ class CarPlayRunner:
       self._set("waiting_hotspot", "Turn on the Galaxy hotspot so the iPhone can connect.")
       return RETRY_SECONDS
     settings = self.ctx.settings()
-    iphone = pick_iphone(self.ctx.bluez.devices(), settings.iphone)
+    devices = self.ctx.bluez.devices()
+    iphone = pick_iphone([d for d in devices if d["address"] not in held], settings.iphone)
     if iphone is None:
-      self._set("waiting_phone", "Pair your iPhone with the comma over Bluetooth.")
+      if pick_iphone(devices, settings.iphone) is not None:
+        self._set("waiting_car", "Your iPhone connects once the car is on.")
+      else:
+        self._set("waiting_phone", "Pair your iPhone with the comma over Bluetooth.")
       return RETRY_SECONDS
-    self.phone = iphone["name"]
+    self.phone, self.address = iphone["name"], iphone["address"]
     self._ensure_server(spot, settings.audio == "music", mfi)
     if self._session_alive():
       return IDLE_SECONDS
@@ -199,6 +211,10 @@ class CarPlayRunner:
       while (session := self.session) is not None and not self.ctx.stop.is_set():
         if session.closed.wait(0.5):
           break
+        if self.address in self.ctx.held_back():
+          session.close()
+          self._set("waiting_car", f"{self.phone or 'The iPhone'} connects again once the car is on.")
+          return RETRY_SECONDS
     finally:
       self.link = None
       link.close()
@@ -234,6 +250,7 @@ class CarPlayRunner:
         self.trace = self.trace_factory(self.phone)
     self.ctx.audio.request(self.ctx.settings().audio == "music")
     self._set("active", f"{self.phone or 'iPhone'} connected")
+    self.ctx.phone_joined(self.address, str(getattr(session, "peer", "") or ""))
 
   def on_event_ready(self, session) -> None:
     with self.lock:

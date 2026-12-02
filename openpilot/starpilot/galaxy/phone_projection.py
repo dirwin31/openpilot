@@ -6,14 +6,25 @@ from openpilot.starpilot.system.phone_projection.ipc import StatusReader
 
 STATES = {"active", "connecting", "waiting"}
 # Where each phone type is in its setup, so Galaxy can tick off the steps already done
-RUNNER_STATES = {"starting", "unavailable", "waiting_hotspot", "waiting_phone", "waiting_projection", "connecting", "active",
-                 "retrying"}
+RUNNER_STATES = {"starting", "unavailable", "waiting_hotspot", "waiting_phone", "waiting_projection", "waiting_car", "connecting",
+                 "active", "retrying"}
+PHONE_KINDS = {"iphone", "android"}
 
 
 def _runner(value) -> dict:
   value = value if isinstance(value, dict) else {}
   state = value.get("state") if value.get("state") in RUNNER_STATES else ""
   return {"state": state, "message": str(value.get("message") or "")[:200] if state else ""}
+
+
+def _phones(value, car_only) -> list[dict]:
+  phones = []
+  for phone in value if isinstance(value, list) else []:
+    address = projection_settings.parse_address(phone.get("address")) if isinstance(phone, dict) else ""
+    if address and phone.get("kind") in PHONE_KINDS and len(phones) < projection_settings.MAX_CAR_ONLY:
+      phones.append({"address": address, "name": str(phone.get("name") or address)[:64], "kind": phone["kind"],
+                     "carOnly": address in car_only})
+  return phones
 
 
 def snapshot(reader: StatusReader | None = None, root=projection_settings.ROOT) -> dict:
@@ -24,7 +35,8 @@ def snapshot(reader: StatusReader | None = None, root=projection_settings.ROOT) 
           "sides": list(projection_settings.SIDES), "audioRoutes": list(projection_settings.AUDIO_ROUTES),
           "state": state, "kind": str(status.get("kind") or ""), "phone": str(status.get("phone") or "")[:64],
           "message": str(status.get("message") or "")[:200], "carplay": _runner(status.get("carplay")),
-          "android": _runner(status.get("android"))}
+          "android": _runner(status.get("android")), "phones": _phones(status.get("phones"), settings.car_only),
+          "carOn": status.get("carOn") if isinstance(status.get("carOn"), bool) else None}
 
 
 def save(payload, root=projection_settings.ROOT) -> dict:
@@ -43,6 +55,16 @@ def save(payload, root=projection_settings.ROOT) -> dict:
     if payload["audio"] not in projection_settings.AUDIO_ROUTES:
       raise ValueError("Choose where phone audio plays.")
     changes["audio"] = payload["audio"]
+  if "carOnly" in payload:
+    value = payload["carOnly"]
+    address = projection_settings.parse_address(value.get("address")) if isinstance(value, dict) else ""
+    if not address or not isinstance(value.get("on"), bool):
+      raise ValueError("Choose a paired phone and on or off.")
+    car_only = set(projection_settings.load(root).car_only)
+    car_only = car_only | {address} if value["on"] else car_only - {address}
+    if len(car_only) > projection_settings.MAX_CAR_ONLY:
+      raise ValueError("Too many car-only phones.")
+    changes["car_only"] = tuple(sorted(car_only))
   if not changes:
     raise ValueError("Nothing to change.")
   projection_settings.update(root, **changes)

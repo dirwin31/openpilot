@@ -46,3 +46,21 @@ def test_snapshot_passes_each_phone_types_setup_state(tmp_path):
   assert value["android"] == {"state": "", "message": ""}
   off = phone_projection.snapshot(Reader(status), root=tmp_path / "off")
   assert off["carplay"] == {"state": "", "message": ""}
+
+
+def test_car_only_phones_toggle_and_show(tmp_path):
+  phone = "AA:BB:CC:DD:EE:FF"
+  phone_projection.save({"enabled": True, "carOnly": {"address": phone.lower(), "on": True}}, root=tmp_path)
+  assert settings.load(tmp_path).car_only == (phone,)
+  status = {"carOn": False, "phones": [{"address": phone, "name": "iPhone", "kind": "iphone"},
+                                       {"address": "bad", "name": "x", "kind": "iphone"}]}
+  value = phone_projection.snapshot(Reader(status), root=tmp_path)
+  assert value["phones"] == [{"address": phone, "name": "iPhone", "kind": "iphone", "carOnly": True}] and value["carOn"] is False
+  phone_projection.save({"carOnly": {"address": phone, "on": False}}, root=tmp_path)
+  assert settings.load(tmp_path).car_only == ()
+
+
+@pytest.mark.parametrize("value", [{"address": "nope", "on": True}, {"address": "AA:BB:CC:DD:EE:FF"}, "AA:BB:CC:DD:EE:FF"])
+def test_car_only_rejects_bad_values(tmp_path, value):
+  with pytest.raises(ValueError):
+    phone_projection.save({"carOnly": value}, root=tmp_path)
