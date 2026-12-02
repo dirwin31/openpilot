@@ -34,6 +34,12 @@ func (d *trackDrive) fix(lat, lon float64, speed float32) string {
 	sample.Location.SetSpeed(speed)
 	d.s.ProcessGps(sample, true, func(m.Position) (maps.Offline, error) { return d.tile, nil }, time.Unix(0, 0))
 	event, out := decodedOutput(d.t, d.s)
+	if event.Valid() && d.s.limitWithheld() {
+		if out.WayId() == 0 || out.SpeedLimit() != 0 {
+			d.t.Fatalf("withheld fix published way=%d limit=%v", out.WayId(), out.SpeedLimit())
+		}
+		return fmt.Sprintf("%d/withheld", out.WayId())
+	}
 	if !event.Valid() || !d.s.RoadMatched() {
 		if out.WayId() != 0 || out.SpeedLimit() != 0 {
 			d.t.Fatalf("unmatched fix published way=%d limit=%v", out.WayId(), out.SpeedLimit())
@@ -54,7 +60,7 @@ func TestTrackParallelRoadsMatchOnlyWhenLimitsAgree(t *testing.T) {
 	main := syntheticWay{1, 20, 35.1, -97.9, 35.2, -97.9, false, 2}
 	same := newTrackDrive(t, []syntheticWay{main, {2, 20, 35.1, -97.90005, 35.2, -97.90005, false, 2}})
 	same.expect("first fix among several roads waits", "none", same.fix(35.15, -97.9, 20))
-	same.expect("second fix confirms", "1/20", same.fix(35.1502, -97.9, 20))
+	same.expect("second fix confirms the road; the parallel road keeps the limit hidden", "1/withheld", same.fix(35.1502, -97.9, 20))
 
 	differ := newTrackDrive(t, []syntheticWay{main, {2, 30, 35.1, -97.90005, 35.2, -97.90005, false, 2}})
 	for i := range 4 {
@@ -66,7 +72,7 @@ func TestTrackCrossingRoadIgnoredByHeadingOnlyWhileMoving(t *testing.T) {
 	ways := []syntheticWay{{1, 8, 35.1, -97.9, 35.2, -97.9, false, 2}, {2, 30, 35.15, -97.95, 35.15, -97.85, false, 6}}
 	d := newTrackDrive(t, ways)
 	d.expect("first fix waits", "none", d.fix(35.15, -97.9, 20))
-	d.expect("heading picks the road", "1/8", d.fix(35.15003, -97.9, 20))
+	d.expect("heading picks the road; limit waits until it is the current road", "1/withheld", d.fix(35.15003, -97.9, 20))
 	d.expect("stopped keeps the tracked road", "1/8", d.fix(35.15003, -97.9, 0))
 
 	fresh := newTrackDrive(t, ways)
@@ -77,7 +83,7 @@ func TestTrackCrossingRoadIgnoredByHeadingOnlyWhileMoving(t *testing.T) {
 func TestTrackDoesNotJumpToUnconnectedRoadWithAnotherLimit(t *testing.T) {
 	d := newTrackDrive(t, []syntheticWay{{1, 20, 35.1, -97.9, 35.2, -97.9, false, 2}, {2, 30, 35.1, -97.90015, 35.2, -97.90015, false, 2}})
 	d.expect("first fix waits", "none", d.fix(35.15, -97.89995, 20))
-	d.expect("clearly nearest", "1/20", d.fix(35.1502, -97.89995, 20))
+	d.expect("clearly nearest; limit waits until it is the current road", "1/withheld", d.fix(35.1502, -97.89995, 20))
 	for i := range 4 {
 		d.expect("beside the other road", "none", d.fix(35.151+float64(i)*0.0002, -97.90014, 20))
 	}
@@ -92,7 +98,7 @@ func TestTrackForkWithDifferentLimitsWaitsUntilClear(t *testing.T) {
 	d.expect("before the fork", "1/20", d.fix(35.149, -97.9, 20))
 	d.expect("branches still together", "none", d.fix(35.1503, -97.89998, 20))
 	d.expect("first clear fix waits", "none", d.fix(35.152, -97.8998, 20))
-	d.expect("second clear fix takes the branch", "3/13", d.fix(35.1522, -97.89978, 20))
+	d.expect("second clear fix takes the branch; limit waits until it is the current road", "3/withheld", d.fix(35.1522, -97.89978, 20))
 }
 
 func TestTrackHoldIsBoundedAndOnlyWhenSlow(t *testing.T) {
@@ -102,10 +108,10 @@ func TestTrackHoldIsBoundedAndOnlyWhenSlow(t *testing.T) {
 	d.tile = packedRoadTile(t, ways)
 	d.s.Data = d.tile
 	for range 20 {
-		d.expect("held while stopped", "1/8", d.fix(35.15, -97.9, 0))
+		d.expect("held while stopped; the parallel road keeps the limit hidden", "1/withheld", d.fix(35.15, -97.9, 0))
 	}
 	d.s.track.driven = trackMaxDriven - 1
-	d.expect("hold does not refill the distance budget", "1/8", d.fix(35.15, -97.9, 1))
+	d.expect("hold does not refill the distance budget", "1/withheld", d.fix(35.15, -97.9, 1))
 	if d.s.track.driven < trackMaxDriven-1 {
 		t.Fatalf("hold reset driven distance to %v", d.s.track.driven)
 	}
@@ -130,7 +136,7 @@ func TestTrackHoldIsBoundedAndOnlyWhenSlow(t *testing.T) {
 func TestTrackClearedWithRoadEvidence(t *testing.T) {
 	d := newTrackDrive(t, []syntheticWay{{1, 8, 35.1, -97.9, 35.2, -97.9, false, 2}, {2, 30, 35.15, -97.95, 35.15, -97.85, false, 6}})
 	d.fix(35.15, -97.9, 20)
-	d.expect("tracked", "1/8", d.fix(35.15003, -97.9, 20))
+	d.expect("tracked; limit waits until it is the current road", "1/withheld", d.fix(35.15003, -97.9, 20))
 	d.s.ResetRoadEvidence()
 	d.expect("no hold after a reset", "none", d.fix(35.15003, -97.9, 0))
 }
@@ -142,7 +148,7 @@ func TestTrackConfirmationTakesTimeNotFixCount(t *testing.T) {
 		d.expect("fast fixes do not confirm early", "none", d.fix(35.15, -97.9, 20))
 	}
 	d.mono = 10_800_000_000
-	d.expect("confirmed after the wait", "1/20", d.fix(35.15, -97.9, 20))
+	d.expect("confirmed after the wait; the parallel road keeps the limit hidden", "1/withheld", d.fix(35.15, -97.9, 20))
 }
 
 func TestTrackExpiresWithDistanceAndTime(t *testing.T) {
@@ -153,7 +159,7 @@ func TestTrackExpiresWithDistanceAndTime(t *testing.T) {
 	} {
 		d := newTrackDrive(t, ways)
 		d.fix(35.15, -97.9, 20)
-		d.expect("tracked", "1/8", d.fix(35.15003, -97.9, 20))
+		d.expect("tracked; limit waits until it is the current road", "1/withheld", d.fix(35.15003, -97.9, 20))
 		expire(d)
 		d.expect("stale track is not held", "none", d.fix(35.15003, -97.9, 0))
 	}
