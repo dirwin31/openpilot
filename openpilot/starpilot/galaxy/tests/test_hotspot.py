@@ -474,3 +474,28 @@ def test_a_pause_request_expires_on_its_own_and_a_bad_file_never_pauses(tmp_path
   hotspot.clear_pause(path)
   hotspot.clear_pause(path)
   assert not path.exists()
+
+
+def test_backend_turns_away_held_phones_and_lets_them_back(tmp_path):
+  run = Mock(return_value=Mock(returncode=0, stdout='OK\n'))
+  backend = HotspotBackend(tmp_path, run=run, interfaces=Mock())
+  mac = '6a:11:22:33:44:55'
+  backend.deny([mac])
+  assert run.call_args_list[0].args[0][-3:] == ['deny_acl', 'ADD_MAC', mac]
+  assert run.call_args_list[1].args[0][-2:] == ['disassociate', mac]
+  backend.deny([mac])
+  assert run.call_count == 2
+  backend.deny([])
+  assert run.call_args_list[-1].args[0][-3:] == ['deny_acl', 'DEL_MAC', mac] and backend.denied == set()
+  assert 'macaddr_acl=0\n' in hostapd_config(CONFIG, ('a', 149))
+
+
+def test_held_phones_expire_when_projection_stops(tmp_path):
+  from openpilot.starpilot.galaxy.hotspot import held_phones, hold_phones
+  path, now = tmp_path / 'hold.json', [10.0]
+  hold_phones(['6a:11:22:33:44:55'], path, clock=lambda: now[0])
+  assert held_phones(path, clock=lambda: now[0]) == ['6a:11:22:33:44:55']
+  now[0] = 50.0
+  assert held_phones(path, clock=lambda: now[0]) == []
+  with pytest.raises(ValueError):
+    hold_phones(['not a mac'], path)

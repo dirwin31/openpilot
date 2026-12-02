@@ -89,6 +89,10 @@ class Bluez:
         return address
     raise RuntimeError("Bluetooth adapter is not available")
 
+  def set_blocked(self, path: str, blocked: bool) -> None:
+    """Blocked refuses and drops the phone's connections but keeps its pairing."""
+    self._call(path, "org.freedesktop.DBus.Properties", "Set", "ssv", (DEVICE_IFACE, "Blocked", ("b", blocked)))
+
   def connect(self, path: str) -> None:
     """Bring up the phone's Bluetooth link so it sees our Android Auto service."""
     self._call(path, DEVICE_IFACE, "Connect", timeout=20.0)
