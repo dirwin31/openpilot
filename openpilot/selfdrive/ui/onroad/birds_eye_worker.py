@@ -28,6 +28,11 @@ ROUTE_SNAP_EASE_M = 16.0
 ROUTE_SHIFT_SIGMA_M = 8.0  # m: the shift onto the road changes no faster than this, so the line never jogs
 ROUTE_SMOOTH_SIGMA_M = 4.0  # m: smooths the coarse route points and the road's own corners
 ROUTE_DASH = (14.0, 9.0)   # m: dash period and lit length, shown while the GPS placement is approximate
+ROUTE_LOCK_Y = 25.0        # m: a route this far to either side of the car, heading its way, is the road it is on
+ROUTE_LOCK_ANGLE = math.radians(30.0)
+ROUTE_LOCK_HOLD = 30.0     # m ahead: the route runs through the car's lane up to here,
+ROUTE_LOCK_FADE = 150.0    # then eases back to its place on the map by here, so turns ahead stay where they are
+ROUTE_LOCK_TAU = 0.4       # s: how quickly the shift follows when it locks, moves or lets go
 IDLE_EXIT_S = 30.0
 HELPER_NICE = 10
 _HEAD = struct.Struct("<I")
@@ -207,6 +212,39 @@ def route_pieces(lines, parts, step: float) -> list:
     along = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
     pieces.append((points, (along % ROUTE_DASH[0]) < ROUTE_DASH[1]))
   return pieces
+
+
+def route_offset_at_car(lines) -> float | None:
+  """Sideways metres (car frame, right positive) of the route where it passes the car heading the car's way, or None.
+
+  `lines` are car-frame (x forward, y right) polylines; the nearest crossing of x = 0 within ROUTE_LOCK_Y and
+  ROUTE_LOCK_ANGLE counts."""
+  best = None
+  for line in lines:
+    if len(line) < 2:
+      continue
+    p0, p1 = line[:-1], line[1:]
+    dx, dy = p1[:, 0] - p0[:, 0], p1[:, 1] - p0[:, 1]
+    cross = (p0[:, 0] <= 0.0) & (p1[:, 0] > 0.0)
+    if not cross.any():
+      continue
+    t = -p0[cross, 0] / dx[cross]
+    y = p0[cross, 1] + t * dy[cross]
+    ok = (np.abs(y) < ROUTE_LOCK_Y) & (np.abs(np.arctan2(dy[cross], dx[cross])) < ROUTE_LOCK_ANGLE)
+    if ok.any():
+      y = y[ok][np.argmin(np.abs(y[ok]))]
+      if best is None or abs(y) < abs(best):
+        best = float(y)
+  return best
+
+
+def shift_near_car(line: np.ndarray, offset: float) -> np.ndarray:
+  """The car-frame route moved `offset` metres left (so a route at y = offset runs through the car), in full up to
+  ROUTE_LOCK_HOLD ahead and eased out by ROUTE_LOCK_FADE."""
+  u = np.clip((line[:, 0] - ROUTE_LOCK_HOLD) / (ROUTE_LOCK_FADE - ROUTE_LOCK_HOLD), 0.0, 1.0)
+  out = line.copy()
+  out[:, 1] -= offset * (1.0 - u * u * (3.0 - 2.0 * u))
+  return out
 
 
 # ---- the helper process -------------------------------------------------------------------------
