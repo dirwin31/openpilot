@@ -22,6 +22,13 @@ class Settings:
   android: str = ""   # preferred Android phone; empty accepts any paired phone
   car_only: tuple[str, ...] = ()  # phones the comma leaves alone while the car is off
 
+  onroad_disconnect: bool = False
+
+
+def onroad_hotspot(params) -> bool:
+  settings = load()
+  return settings.enabled and settings.onroad_disconnect and params.get("IsOffroad") is False
+
 
 def _address(value) -> str:
   text = str(value or "").strip().upper()
@@ -38,7 +45,7 @@ def validate(values: dict) -> Settings:
   car_only = sorted({a for a in map(_address, car_only) if a})[:MAX_CAR_ONLY] if isinstance(car_only, (list, tuple)) else []
   return Settings(enabled=bool(values.get("enabled", False)), side=side if side in SIDES else "right",
                   audio=audio if audio in AUDIO_ROUTES else "phone", iphone=_address(values.get("iphone")),
-                  android=_address(values.get("android")), car_only=tuple(car_only))
+                  android=_address(values.get("android")), car_only=tuple(car_only), onroad_disconnect=values.get("onroad_disconnect") is True)
 
 
 def load(root: Path = ROOT) -> Settings:
