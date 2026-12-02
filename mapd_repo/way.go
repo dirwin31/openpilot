@@ -23,7 +23,10 @@ type CurrentWay struct {
 	LastChangeTime    time.Time
 	StableDistance    float32
 	SelectionType     custom.WaySelectionType
-	maxSpeed          utils.Curry[float64]
+	// LimitWithheld: the road is matched, but a rival road is too plausible to publish its speed limit
+	// (upstream's crossing rule, 122d1825e9, applied to the limit only).
+	LimitWithheld bool
+	maxSpeed      utils.Curry[float64]
 }
 
 func (w *CurrentWay) _maxSpeed() float64 {
@@ -121,8 +124,20 @@ func GetCurrentWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offline
 	if currentWay.Way.Nodes.Len() > 1 && currentWay.Way.Id() == held.Id() {
 		selection, confidence, lastChange = custom.WaySelectionType_current, currentWay.ConfidenceCounter+1, currentWay.LastChangeTime
 	}
+	// The road is held only because matching failed, so the limit follows the crossing rule here too.
+	candidates := plausibleLoadedWays(offlineMaps, location)
+	limitSelection := custom.WaySelectionType_fail
+	if selection == custom.WaySelectionType_current {
+		// Upstream's "current" also needs the fix inside the road's narrow envelope and short of either end.
+		narrow, err := held.OnWay(location, held.DistanceMultiplier())
+		if err == nil && narrow.OnWay && narrow.Distance.LinePosition.T != 0 && narrow.Distance.LinePosition.T != 1 {
+			limitSelection = selection
+		}
+	}
+	limitWithheld := len(candidates) > 1 && crossingRuleWithholdsLimit(candidates, held, limitSelection, location)
 	return CurrentWay{Way: held, Distance: onWay.Distance, OnWay: onWay, StartPosition: start, EndPosition: end,
-		ConfidenceCounter: confidence, LastChangeTime: lastChange, StableDistance: onWay.Distance.Distance, SelectionType: selection}, nil
+		ConfidenceCounter: confidence, LastChangeTime: lastChange, StableDistance: onWay.Distance.Distance, SelectionType: selection,
+		LimitWithheld: limitWithheld}, nil
 }
 
 func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps *maps.Offline, location log.GpsLocationData, track *roadTrack, tracking bool, fixMonoTime uint64) (CurrentWay, error) {
@@ -173,6 +188,7 @@ func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps 
 			onWay = narrow
 		}
 	}
+	limitWithheld := len(candidates) > 1 && crossingRuleWithholdsLimit(candidates, way, selection, location)
 	if selection == custom.WaySelectionType_fail && narrowErr == nil && narrow.OnWay {
 		for _, next := range nextWays {
 			if next.Way.Nodes.Len() > 1 && next.Way.Id() == way.Id() {
@@ -198,7 +214,27 @@ func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps 
 	return CurrentWay{Way: way, Distance: onWay.Distance, OnWay: onWay,
 		StartPosition: start, EndPosition: end, ConfidenceCounter: confidence,
 		LastChangeTime: lastChange, StableDistance: stableDistance,
-		SelectionType: selection}, nil
+		SelectionType: selection, LimitWithheld: limitWithheld}, nil
+}
+
+// crossingRuleWithholdsLimit is upstream's crossing rule (122d1825e9), applied to the published speed limit only:
+// with several plausible roads, the limit is shown only while the car stays on the road it was already on, heading
+// along it, and every other plausible road crosses it rather than running alongside.
+func crossingRuleWithholdsLimit(candidates []maps.Way, way maps.Way, selection custom.WaySelectionType, location log.GpsLocationData) bool {
+	if selection != custom.WaySelectionType_current {
+		return true
+	}
+	for _, candidate := range candidates {
+		if candidate.Id() == way.Id() {
+			continue
+		}
+		alignment, err := candidate.BearingAlignment(location)
+		if err != nil || !(alignment >= 0.7) {
+			return true
+		}
+	}
+	alignment, err := way.BearingAlignment(location)
+	return err != nil || !(alignment <= 0.5)
 }
 
 func NextWays(location log.GpsLocationData, currentWay CurrentWay, offlineMaps *maps.Offline, isForward bool) ([]maps.NextWayResult, error) {

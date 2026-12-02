@@ -66,13 +66,24 @@ def test_route_keeps_its_shift_through_a_junction_and_eases_it_onto_the_road():
 
 def test_route_beside_the_car_heading_its_way_is_locked_onto_the_car_and_eased_back_ahead():
   x = np.arange(-20.0, 300.0, 2.0)
-  beside = np.column_stack((x, np.full_like(x, 9.0)))   # a divided highway's other line, 9 m to the right
-  assert bew.route_offset_at_car([beside]) == 9.0
-  shifted = bew.shift_near_car(beside, 9.0)
+  beside = np.column_stack((x, np.full_like(x, 5.0)))   # the route on the road's centre line, the car a lane over
+  assert bew.route_offset_at_car([beside]) == 5.0
+  shifted = bew.shift_near_car(beside, 5.0)
   np.testing.assert_allclose(shifted[x <= bew.ROUTE_LOCK_HOLD, 1], 0.0, atol=1e-9)
-  np.testing.assert_allclose(shifted[x >= bew.ROUTE_LOCK_FADE, 1], 9.0)
+  np.testing.assert_allclose(shifted[x >= bew.ROUTE_LOCK_FADE, 1], 5.0)
   assert np.all(np.diff(shifted[:, 1]) >= -1e-9), 'eases back without overshoot'
   across = np.column_stack((np.full(20, 10.0), np.linspace(-40.0, 40.0, 20)))
   assert bew.route_offset_at_car([across]) is None, 'a route crossing in front is not the car\'s road'
-  far = beside + [0.0, 30.0]
-  assert bew.route_offset_at_car([far]) is None
+  assert bew.route_offset_at_car([beside + [0.0, 10.0]]) is None, 'too far to be the car\'s lane'
+  hairpin = [beside + [0.0, -10.0], beside + [0.0, 1.0]]  # two stretches of route heading the car's way, 11 m apart
+  assert bew.route_offset_at_car(hairpin) is None, 'route on both sides: no single lane'
+
+
+def test_route_snaps_onto_a_road_up_to_twenty_metres_away_but_not_between_two():
+  route = np.column_stack((np.arange(0.0, 100.0, 2.0), np.zeros(50)))
+  road = np.array([[[0.0, 14.0], [100.0, 14.0]]])
+  matched, = bew.match_route([route], [road], 2.0)
+  np.testing.assert_allclose(matched[:, 1], 14.0, atol=1e-6)
+  other = np.array([[[0.0, -15.0], [100.0, -15.0]]])
+  tied, = bew.match_route([route], [road, other], 2.0)
+  np.testing.assert_allclose(tied, route)
