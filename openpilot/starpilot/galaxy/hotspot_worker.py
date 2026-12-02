@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from openpilot.starpilot.galaxy.hotspot import ADDRESS, INTERFACE, NETWORK, HotspotSettings, validate_config
+from openpilot.starpilot.galaxy.hotspot import ADDRESS, INTERFACE, NETWORK, HotspotSettings, valid_macs, validate_config
 from openpilot.starpilot.galaxy.hotspot_netlink import WirelessInterfaces
 from openpilot.starpilot.system.pipe_worker import claim, owned, stop_event
 
@@ -104,7 +104,7 @@ def hostapd_config(config, channel):
     raise ValueError('Invalid channel')
   return (f'interface={INTERFACE}\ndriver=nl80211\nssid={config["ssid"]}\nhw_mode={band}\nchannel={number}\n' +
           f'wmm_enabled=1\nauth_algs=1\nwpa=2\nwpa_passphrase={config["password"]}\n' +
-          'wpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nmax_num_sta=4\n')
+          'wpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nmax_num_sta=4\nmacaddr_acl=0\n')
 
 
 class HotspotBackend:
@@ -116,6 +116,7 @@ class HotspotBackend:
     self.owned = False
     self.firewall = shutil.which('iptables-legacy') or shutil.which('iptables')
     self.connected = set()  # channel numbers of the stations that are connected
+    self.denied = set()  # car-only phones hostapd turns away right now
     self.idle = []  # stations that reported no connection; NetworkManager may be about to join one
 
   def command(self, args, check=True):
@@ -150,6 +151,18 @@ class HotspotBackend:
 
   def alive(self):
     return self.owned and len(self.children) == 2 and all(child.poll() is None for child in self.children)
+
+  def cli(self, *args):
+    return self.command([str(HOSTAPD_CLI), '-p', str(self.root / 'control'), '-i', INTERFACE, *args], check=False)
+
+  def deny(self, macs):
+    for mac in sorted(set(macs) - self.denied):
+      if self.cli('deny_acl', 'ADD_MAC', mac).stdout.strip() == 'OK':
+        self.denied.add(mac)
+        self.cli('disassociate', mac)
+    for mac in sorted(self.denied - set(macs)):
+      if self.cli('deny_acl', 'DEL_MAC', mac).stdout.strip() == 'OK':
+        self.denied.discard(mac)
 
   def ap_status(self):
     """Whether the AP is up, and its current channel: the driver moves it by itself to follow a station."""
@@ -198,6 +211,7 @@ class HotspotBackend:
         child.kill()
         child.wait(timeout=2)
     self.children.clear()
+    self.denied = set()
     owned = self.owned or self.stale_owned()
     if owned:
       self._wireless('delete')
@@ -334,7 +348,7 @@ def main():
   backend = HotspotBackend()
   controller = HotspotController(backend)
   stop = stop_event()
-  config, buffer, last = None, b'', time.monotonic()
+  config, deny, buffer, last = None, [], b'', time.monotonic()
   try:
     backend.stop()  # clean an interface explicitly marked as ours after a crash
     while not stop.is_set() and time.monotonic() - last < 10:
@@ -347,10 +361,15 @@ def main():
           raise ValueError('Oversized settings input')
         while b'\n' in buffer:
           line, buffer = buffer.split(b'\n', 1)
-          config = validate_config(json.loads(line))
+          message = json.loads(line)
+          deny = valid_macs(message.pop('deny', [])) if type(message) is dict else []
+          config = validate_config(message)
           last = time.monotonic()
       if config is not None:
-        print(json.dumps({**controller.tick(config), 'revision': HotspotSettings.revision(config)}), flush=True)
+        status = controller.tick(config)
+        if status.get('active'):
+          backend.deny(deny)
+        print(json.dumps({**status, 'revision': HotspotSettings.revision(config)}), flush=True)
   finally:
     backend.stop()
     os.close(fd)
