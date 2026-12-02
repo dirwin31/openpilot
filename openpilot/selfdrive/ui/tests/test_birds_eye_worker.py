@@ -1,3 +1,6 @@
+import threading
+import weakref
+
 import numpy as np
 
 from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
@@ -87,3 +90,49 @@ def test_route_snaps_onto_a_road_up_to_twenty_metres_away_but_not_between_two():
   other = np.array([[[0.0, -15.0], [100.0, -15.0]]])
   tied, = bew.match_route([route], [road, other], 2.0)
   np.testing.assert_allclose(tied, route)
+
+
+def test_closing_active_route_job_drops_queued_work_and_releases_inputs():
+  job = bew.LatestJob('test-route-close')
+  entered, finish, queued = threading.Event(), threading.Event(), threading.Event()
+  points = _bend()
+  ref = weakref.ref(points)
+
+  def snap(data=points):
+    entered.set()
+    finish.wait(2)
+    return data
+
+  job.submit(1, snap)
+  del snap, points
+  try:
+    assert entered.wait(2)
+    job.submit(2, queued.set)
+    job.close()
+  finally:
+    finish.set()
+    job.close()
+  assert not job._thread.is_alive()
+  assert not queued.is_set()
+  assert job.take(1) is None and ref() is None
+
+
+def test_superseded_route_result_is_discarded():
+  job = bew.LatestJob('test-route-replace')
+  started, finish, replacement = threading.Event(), threading.Event(), threading.Event()
+
+  def first():
+    started.set()
+    finish.wait(2)
+    return 'old'
+
+  try:
+    job.submit(1, first)
+    assert started.wait(2)
+    job.submit(2, replacement.set)
+    finish.set()
+    assert replacement.wait(2)
+    assert job.take(1) is None
+  finally:
+    finish.set()
+    job.close()
