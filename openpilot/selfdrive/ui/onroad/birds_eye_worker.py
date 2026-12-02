@@ -1,0 +1,367 @@
+"""Map geometry for the 3D drive render, built in a small helper process.
+
+Building a tile's road ribbons and snapping the route onto the map are long numpy loops. Run on a thread of the
+render process they hold the interpreter lock for up to a second, and the frame being drawn waits that long. This
+module only needs numpy, so the helper process stays small; it exits on its own when it has been idle a while.
+"""
+
+import math
+import os
+import pickle
+import select
+import struct
+import subprocess
+import sys
+import threading
+
+import numpy as np
+
+from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
+
+MAP_CELL = 100.0          # m: map lines are drawn in cells this size, only those in front of the car
+MAP_EDGE_WIDTH = 0.35     # m of curb each side of a map road
+MAP_EDGE_KEY = 10         # layer key offset: road class + this is that class's curb layer
+ROUTE_SNAP_M = 6.0                             # m: the route is moved onto the map road it follows, within this
+ROUTE_SNAP_COS = math.cos(math.radians(35.0))  # and only onto a road heading within this of the route's
+ROUTE_SNAP_HOLD_M = 8.0   # m: a stretch with no road to snap to keeps its neighbours' shift this far, then eases off
+ROUTE_SNAP_EASE_M = 16.0
+ROUTE_SHIFT_SIGMA_M = 8.0  # m: the shift onto the road changes no faster than this, so the line never jogs
+ROUTE_SMOOTH_SIGMA_M = 4.0  # m: smooths the coarse route points and the road's own corners
+ROUTE_DASH = (14.0, 9.0)   # m: dash period and lit length, shown while the GPS placement is approximate
+IDLE_EXIT_S = 30.0
+HELPER_NICE = 10
+_HEAD = struct.Struct("<I")
+
+
+# ---- map cells ----------------------------------------------------------------------------------
+
+def densify(line: np.ndarray, step: float) -> np.ndarray:
+  """The polyline with segments longer than `step` split evenly."""
+  steps = np.linalg.norm(np.diff(line, axis=0), axis=1)
+  if not steps.size or steps.max() <= step:
+    return line
+  dense = [line[:1]]
+  for a, b, d in zip(line[:-1], line[1:], steps, strict=True):
+    n = max(1, math.ceil(d / step))
+    dense.append(a + np.outer(np.arange(1, n + 1) / n, b - a))
+  return np.concatenate(dense)
+
+
+def cuts(line: np.ndarray, length: float) -> list[tuple[int, int]]:
+  """Row ranges [lo, hi) of pieces about `length` long, each sharing its last row with the next one's first."""
+  along = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))))
+  bounds = np.searchsorted(along, np.arange(length, along[-1], length))
+  edges = [0, *sorted(set(bounds.tolist()) - {0, line.shape[0] - 1}), line.shape[0] - 1]
+  return [(lo, hi + 1) for lo, hi in zip(edges[:-1], edges[1:], strict=True) if hi > lo]
+
+
+def ribbon(points: np.ndarray, half: float) -> tuple[np.ndarray, np.ndarray]:
+  prev, nxt = np.vstack((points[:1], points[:-1])), np.vstack((points[1:], points[-1:]))
+  tangent = nxt - prev
+  tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1e-6)
+  normal = np.stack((-tangent[:, 1], tangent[:, 0]), axis=1) * half
+  return points + normal, points - normal
+
+
+def map_cells_data(lines, widths: dict) -> tuple:
+  """(centres, radii, layers) of a tile's lines as ribbons of their class's width, cut into MAP_CELL pieces.
+
+  layers: per road class, curbs first and minor first, [(class key, [(cell index, float32 triangle strip)])]. Each
+  cell's lines of one class are joined by degenerate triangles into one strip, so a cell costs one draw call per class.
+  Plain arrays only, so the result crosses the process boundary; the renderer adds its draw-call pointers."""
+  pieces: dict[tuple[int, int], dict[int, list]] = {}
+  for road_class, line in lines:
+    dense = densify(np.asarray(line, dtype=np.float64), MAP_CELL / 2)
+    # The ribbon is built on the whole line and then cut, so pieces meet edge to edge on curves.
+    half = widths.get(road_class, 4.0) / 2
+    left, right = ribbon(dense, half)
+    edge_left, edge_right = ribbon(dense, half + MAP_EDGE_WIDTH)
+    for lo, hi in cuts(dense, MAP_CELL):
+      cell = tuple(np.floor(dense[lo:hi].mean(axis=0) / MAP_CELL).astype(int).tolist())
+      pieces.setdefault(cell, {}).setdefault(road_class, []).append((dense[lo:hi], left[lo:hi], right[lo:hi]))
+      pieces[cell].setdefault(MAP_EDGE_KEY + road_class, []).append((dense[lo:hi], edge_left[lo:hi], edge_right[lo:hi]))
+  cells = sorted(pieces)
+  centres = (np.array(cells, dtype=np.float64).reshape(-1, 2) + 0.5) * MAP_CELL
+  widest = max(widths.values()) if widths else 4.0
+  radii = np.array([max(float(np.abs(np.concatenate([p[0] for ps in pieces[c].values() for p in ps]) - centre).max()) * math.sqrt(2), 1.0)
+                    for c, centre in zip(cells, centres, strict=True)]) + widest
+  layers = []
+  # Every curb first (minor first), then every asphalt fill, so crossings join cleanly.
+  keys = {c for _, c_lines in pieces.items() for c in c_lines}
+  for road_class in sorted((c for c in keys if c >= MAP_EDGE_KEY), reverse=True) + sorted((c for c in keys if c < MAP_EDGE_KEY), reverse=True):
+    layer = []
+    for i, cell in enumerate(cells):
+      group = pieces[cell].get(road_class)
+      if not group:
+        continue
+      strips = [bem.strip_points(left, right) for _, left, right in group]
+      joined = [strips[0]]
+      for strip in strips[1:]:
+        joined += [joined[-1][-1:], strip[:1], strip]  # zero-area triangles bridge to the next piece
+      layer.append((i, np.ascontiguousarray(np.concatenate(joined), dtype=np.float32)))
+    layers.append((road_class, layer))
+  return centres, radii, layers
+
+
+# ---- the route ----------------------------------------------------------------------------------
+
+def resample(line: np.ndarray, step: float) -> np.ndarray:
+  """The polyline as points evenly `step` apart along it, ends kept."""
+  line = np.asarray(line, dtype=np.float64)
+  along = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))))
+  if along[-1] <= step:
+    return line.copy()
+  s = np.append(np.arange(0.0, along[-1], step), along[-1])
+  if s[-1] - s[-2] < step * 0.25:
+    s = np.delete(s, -2)
+  return np.column_stack((np.interp(s, along, line[:, 0]), np.interp(s, along, line[:, 1])))
+
+
+def _gaussian(values: np.ndarray, sigma: float, ends: str) -> np.ndarray:
+  """Gaussian smoothing along rows (evenly spaced samples). ends='edge' holds the end values; 'line' extends the
+  line straight past its ends (point reflection), so straight ends stay put and the ends never move."""
+  if sigma <= 0 or len(values) < 3:
+    return values
+  half = max(1, min(int(math.ceil(3 * sigma)), len(values) - 1))
+  kernel = np.exp(-0.5 * (np.arange(-half, half + 1) / sigma) ** 2)
+  kernel /= kernel.sum()
+  if ends == 'line':
+    head = 2 * values[:1] - values[half:0:-1]
+    tail = 2 * values[-1:] - values[-2:-half - 2:-1]
+  else:
+    head = np.repeat(values[:1], half, axis=0)
+    tail = np.repeat(values[-1:], half, axis=0)
+  padded = np.concatenate((head, values, tail))
+  out = np.empty_like(values)
+  for c in range(values.shape[1]):
+    out[:, c] = np.convolve(padded[:, c], kernel, mode='valid')
+  return out
+
+
+def match_route(lines, parts, step: float | None = None) -> list:
+  """Each route line moved onto the map road it follows (within ROUTE_SNAP_M, heading within ROUTE_SNAP_COS).
+
+  `step` is the line's point spacing when evenly spaced: the shift is then eased by distance, gaps with no road keep
+  their neighbours' shift for a while, and it changes no faster than ROUTE_SHIFT_SIGMA_M, so the line doesn't jog
+  where the nearest road segment changes."""
+  if not parts:
+    return lines
+  segs = np.concatenate(parts)
+  seg_lo, seg_hi = segs.min(axis=1), segs.max(axis=1)
+  out = []
+  for line in lines:
+    if len(line) < 2:
+      out.append(line)
+      continue
+    d = np.gradient(line, axis=0)
+    d /= np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-6)[:, None]
+    offset = np.zeros_like(line)
+    ok = np.zeros(len(line), dtype=bool)
+    for lo in range(0, len(line), 16):  # short runs, each against only the segments boxed around it
+      p, pd = line[lo:lo + 16], d[lo:lo + 16]
+      inside = np.all((seg_hi > p.min(axis=0) - ROUTE_SNAP_M) & (seg_lo < p.max(axis=0) + ROUTE_SNAP_M), axis=1)
+      if not inside.any():
+        continue
+      a, b = segs[inside, 0], segs[inside, 1]
+      ab = b - a
+      length2 = np.maximum((ab ** 2).sum(axis=1), 1e-9)
+      unit = ab / np.sqrt(length2)[:, None]
+      t = np.clip(((p[:, None, :] - a[None]) * ab[None]).sum(axis=2) / length2[None], 0.0, 1.0)
+      foot = a[None] + t[..., None] * ab[None]
+      dist = np.hypot(*(foot - p[:, None, :]).transpose(2, 0, 1))
+      dist[np.abs(pd @ unit.T) < ROUTE_SNAP_COS] = np.inf  # a road the other way (a cross street) is never picked
+      best = dist.argmin(axis=1)
+      rows = np.arange(len(p))
+      hit = dist[rows, best] < ROUTE_SNAP_M
+      ok[lo:lo + 16] = hit
+      offset[lo:lo + 16][hit] = foot[rows[hit], best[hit]] - p[hit]
+    if not ok.any():
+      out.append(line)
+      continue
+    if step is None:
+      kernel = np.ones(9) / 9
+      for c in (0, 1):
+        offset[:, c] = np.convolve(np.pad(offset[:, c], 4, mode='edge'), kernel, mode='valid')
+      out.append(line + offset)
+      continue
+    s = np.arange(len(line)) * step
+    hits = np.flatnonzero(ok)
+    if len(hits) < len(line):
+      # Corners and junctions have no road heading the route's way: carry the shift across them, not back to zero.
+      for c in (0, 1):
+        offset[:, c] = np.interp(s, s[hits], offset[hits, c])
+      at = np.searchsorted(s[hits], s)
+      near = s[hits]
+      gap = np.minimum(np.abs(s - near[np.clip(at - 1, 0, len(hits) - 1)]), np.abs(s - near[np.clip(at, 0, len(hits) - 1)]))
+      offset *= np.clip(1.0 - (gap - ROUTE_SNAP_HOLD_M) / ROUTE_SNAP_EASE_M, 0.0, 1.0)[:, None]
+    out.append(line + _gaussian(offset, ROUTE_SHIFT_SIGMA_M / step, 'edge'))
+  return out
+
+
+def route_pieces(lines, parts, step: float) -> list:
+  """[(points, dash mask)] of the route lines, evenly resampled, snapped onto the map's roads and smoothed."""
+  dense = [resample(line, step) for line in lines if len(line) >= 2]
+  pieces = []
+  for points in match_route(dense, parts, step):
+    points = _gaussian(points, ROUTE_SMOOTH_SIGMA_M / step, 'line')
+    along = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+    pieces.append((points, (along % ROUTE_DASH[0]) < ROUTE_DASH[1]))
+  return pieces
+
+
+# ---- the helper process -------------------------------------------------------------------------
+
+JOBS = {'map_cells': map_cells_data, 'route_pieces': route_pieces}
+
+
+def _read_exact(fd: int, n: int) -> bytes:
+  out = bytearray()
+  while len(out) < n:
+    chunk = os.read(fd, n - len(out))
+    if not chunk:
+      raise EOFError
+    out += chunk
+  return bytes(out)
+
+
+def _write_all(fd: int, data: bytes) -> None:
+  view = memoryview(data)
+  while view:
+    view = view[os.write(fd, view):]
+
+
+def _send(fd: int, obj) -> None:
+  body = pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
+  _write_all(fd, _HEAD.pack(len(body)) + body)
+
+
+def _receive(fd: int):
+  return pickle.loads(_read_exact(fd, _HEAD.unpack(_read_exact(fd, _HEAD.size))[0]))
+
+
+def serve(rfd: int = 0, wfd: int = 1, idle: float = IDLE_EXIT_S) -> None:
+  while True:
+    ready, _, _ = select.select([rfd], [], [], idle)
+    if not ready:
+      return  # idle: the renderer starts a new helper when it needs one
+    try:
+      name, args = _receive(rfd)
+    except EOFError:
+      return
+    try:
+      reply = (True, JOBS[name](*args))
+    except Exception as error:
+      reply = (False, f"{type(error).__name__}: {error}")
+    _send(wfd, reply)
+
+
+class GeometryHelper:
+  """The helper process, started on first use and again after it exits. call() blocks only the calling thread, and
+  waits on a pipe, so the render thread keeps the interpreter while the helper works."""
+
+  def __init__(self, command: list[str] | None = None):
+    self.command = command or [sys.executable, "-m", __name__]
+    self._lock = threading.Lock()
+    self._process: subprocess.Popen | None = None
+
+  def call(self, name: str, *args):
+    with self._lock:
+      for attempt in range(2):
+        process = self._process
+        if process is None or process.poll() is not None:
+          process = self._process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                     close_fds=True)
+        try:
+          _send(process.stdin.fileno(), (name, args))
+          ok, value = _receive(process.stdout.fileno())
+        except (OSError, EOFError):
+          self._stop()
+          if attempt:
+            raise
+          continue  # it exited idle just as this call came in: start a new one
+        if not ok:
+          raise RuntimeError(value)
+        return value
+
+  def _stop(self) -> None:
+    process, self._process = self._process, None
+    if process is not None:
+      for pipe in (process.stdin, process.stdout):
+        try:
+          pipe.close()
+        except OSError:
+          pass
+      if process.poll() is None:
+        process.kill()
+      process.wait()
+
+  def close(self) -> None:
+    with self._lock:
+      self._stop()
+
+
+_helper: GeometryHelper | None = None
+_helper_lock = threading.Lock()
+
+
+def helper() -> GeometryHelper:
+  global _helper
+  with _helper_lock:
+    if _helper is None:
+      _helper = GeometryHelper()
+    return _helper
+
+
+def run(name: str, *args):
+  """JOBS[name](*args) in the helper process; here, on the calling thread, if the helper can't run it."""
+  try:
+    return helper().call(name, *args)
+  except Exception:
+    return JOBS[name](*args)
+
+
+class LatestJob:
+  """Runs the newest submitted job on a background thread; older ones still waiting are dropped."""
+
+  def __init__(self, name: str):
+    self._cond = threading.Condition()
+    self._pending = None          # (key, fn)
+    self._done: tuple | None = None   # (key, result)
+    self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+    self._thread.start()
+
+  def submit(self, key, fn) -> None:
+    with self._cond:
+      if (self._pending is not None and self._pending[0] == key) or (self._done is not None and self._done[0] == key):
+        return
+      self._pending = key, fn
+      self._cond.notify()
+
+  def take(self, key):
+    """The finished result for `key`, or None."""
+    with self._cond:
+      return self._done[1] if self._done is not None and self._done[0] == key else None
+
+  def _run(self) -> None:
+    while True:
+      with self._cond:
+        while self._pending is None:
+          self._cond.wait()
+        key, fn = self._pending
+      try:
+        result = fn()
+      except Exception:
+        result = None
+      with self._cond:
+        if self._pending is not None and self._pending[0] == key:
+          self._pending = None
+        if result is not None:
+          self._done = key, result
+
+
+if __name__ == "__main__":
+  try:
+    os.nice(HELPER_NICE)  # background work: never ahead of the renderer or the driving processes
+  except OSError:
+    pass
+  serve()
