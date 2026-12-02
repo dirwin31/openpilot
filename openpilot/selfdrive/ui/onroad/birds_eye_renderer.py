@@ -33,6 +33,8 @@ import numpy as np
 
 from openpilot.selfdrive.ui.onroad import birds_eye_gpu as beg
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
+from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
+from openpilot.selfdrive.ui.onroad.birds_eye_worker import MAP_CELL, MAP_EDGE_KEY, MAP_EDGE_WIDTH
 from openpilot.starpilot.ui.raylib import native_library_path, rl
 from openpilot.system.ui.lib.shader_polygon import Gradient
 from openpilot.system.ui.widgets import Widget
@@ -249,8 +251,6 @@ NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
 MAP_FILL = {0: (47, 51, 61), 1: (40, 44, 53), 2: (33, 36, 44), 3: (42, 46, 56), 4: (27, 30, 38)}       # the map's roads: dark asphalt on the black background
 MAP_EDGE = {0: (67, 71, 81), 1: (56, 60, 70), 2: (43, 46, 54), 3: (53, 57, 67), 4: (34, 37, 45)}  # curbs, by class
-MAP_EDGE_WIDTH = 0.35         # m of curb each side of a map road
-MAP_EDGE_KEY = 10             # layer key offset: road class + this is that class's curb layer
 MAP_ALPHA = 255
 BUILDING_UPLOADS_PER_FRAME = 1
 MAP_LOCK_LOST_S = 4.0         # s moving without a match to the model's road before the map hides again
@@ -281,7 +281,6 @@ MAP_MATCH_ANGLE = math.radians(30.0)  # and only onto one heading within this of
 MAP_LANE_OFFSET = 1.8         # m: with no model road, the car is put this far right of the map road's centre line
 MAP_ALIGN_RATE = 0.08
 GPU_MAP_ALIGN_RATE = 0.3      # per frame: the GPU map's road catches up with the car within a few frames
-MAP_CELL = 100.0              # m: map lines are drawn in cells this size, only those in front of the car
 MAP_NEAR, MAP_NEAR_STEP = 80.0, 20.0  # m: segments considered when lining the map up, and how often they're re-picked
 MAP_BEHIND = 25.0             # m of map kept behind the camera
 PREVIEW_S = 2.0           # s: the lead preview's horizon (leadsV3 points are at t = 0, 2 .. 10 s)
@@ -356,8 +355,6 @@ GPU_MAP_STYLE = {c: (fill, MAP_EDGE[c] if c != 4 else None, 1.0) for c, fill in 
 GPU_ROUTE_WIDTH, GPU_ROUTE_ALPHA = 1.3, 150  # m: a thin line like a navigation app's, see-through
 GPU_ROUTE_RGB, GPU_ROUTE_CASING = (130, 185, 255), (80, 130, 215)
 GPU_ROUTE_CASING_WIDTH = 0.35                 # m of darker casing either side
-ROUTE_SNAP_M = 6.0                           # m: the route is moved onto the map road it follows, within this
-ROUTE_SNAP_COS = math.cos(math.radians(35.0))  # and only onto a road heading within this of the route's
 GPU_PATH_ALPHA = 0.8                          # the path, toned down: the map is the context, the path a guide on it
 ROAD_NAME_ALPHA = 200
 TIRE_LENGTH, TIRE_WIDTH = 0.68, 0.26
@@ -603,38 +600,24 @@ class MapCells(NamedTuple):
 
 
 def _map_cells(anchor) -> MapCells:
-  """Every map line as a ribbon of its class's width, cut into MAP_CELL pieces. Each cell's lines of one class are
-  joined by degenerate triangles into one strip, so a cell costs one draw call per class."""
+  """Every map line as a ribbon of its class's width, cut into MAP_CELL pieces (birds_eye_worker.map_cells_data)."""
   from openpilot.starpilot.ui.birds_eye_map import WIDTHS
-  pieces: dict[tuple[int, int], dict[int, list]] = {}
-  for road_class, line in anchor.lines:
-    dense = _densify(np.asarray(line, dtype=np.float64), MAP_CELL / 2)
-    # The ribbon is built on the whole line and then cut, so pieces meet edge to edge on curves.
-    half = WIDTHS.get(road_class, 4.0) / 2
-    left, right = _ribbon(dense, half)
-    edge_left, edge_right = _ribbon(dense, half + MAP_EDGE_WIDTH)
-    for lo, hi in _cuts(dense, MAP_CELL):
-      cell = tuple(np.floor(dense[lo:hi].mean(axis=0) / MAP_CELL).astype(int).tolist())
-      pieces.setdefault(cell, {}).setdefault(road_class, []).append((dense[lo:hi], left[lo:hi], right[lo:hi]))
-      pieces[cell].setdefault(MAP_EDGE_KEY + road_class, []).append((dense[lo:hi], edge_left[lo:hi], edge_right[lo:hi]))
-  cells = sorted(pieces)
-  centres = (np.array(cells, dtype=np.float64).reshape(-1, 2) + 0.5) * MAP_CELL
-  radii = np.array([max(float(np.abs(np.concatenate([p[0] for ps in pieces[c].values() for p in ps]) - centre).max()) * math.sqrt(2), 1.0)
-                    for c, centre in zip(cells, centres, strict=True)]) + max(WIDTHS.values())
+  return _cells_from_data(bew.map_cells_data(anchor.lines, WIDTHS))
+
+
+def _map_cells_off_thread(anchor) -> MapCells:
+  """_map_cells built in the geometry helper process, so the render thread keeps the interpreter meanwhile."""
+  from openpilot.starpilot.ui.birds_eye_map import WIDTHS
+  return _cells_from_data(bew.run('map_cells', tuple((int(c), np.asarray(line)) for c, line in anchor.lines), WIDTHS))
+
+
+def _cells_from_data(data) -> MapCells:
+  centres, radii, layer_data = data
   layers, keep = [], []
-  # Every curb first (minor first), then every asphalt fill, so crossings join cleanly.
-  keys = {c for _, c_lines in pieces.items() for c in c_lines}
-  for road_class in sorted((c for c in keys if c >= MAP_EDGE_KEY), reverse=True) + sorted((c for c in keys if c < MAP_EDGE_KEY), reverse=True):
+  for road_class, items in layer_data:
     layer = []
-    for i, cell in enumerate(cells):
-      group = pieces[cell].get(road_class)
-      if not group:
-        continue
-      strips = [bem.strip_points(left, right) for _, left, right in group]
-      joined = [strips[0]]
-      for strip in strips[1:]:
-        joined += [joined[-1][-1:], strip[:1], strip]  # zero-area triangles bridge to the next piece
-      arr = np.ascontiguousarray(np.concatenate(joined), dtype=np.float32)
+    for i, arr in items:
+      arr = np.ascontiguousarray(arr, dtype=np.float32)
       keep.append(arr)
       layer.append((i, (_raw.DrawTriangleStrip, arr.ctypes.data, arr.shape[0])))
     layers.append((road_class, layer))
@@ -667,32 +650,7 @@ def _map_mesh(anchor) -> MapMesh:
   return MapMesh(beg.join(ordered))
 
 
-def _densify(line: np.ndarray, step: float) -> np.ndarray:
-  """The polyline with segments longer than `step` split evenly."""
-  steps = np.linalg.norm(np.diff(line, axis=0), axis=1)
-  if not steps.size or steps.max() <= step:
-    return line
-  dense = [line[:1]]
-  for a, b, d in zip(line[:-1], line[1:], steps, strict=True):
-    n = max(1, math.ceil(d / step))
-    dense.append(a + np.outer(np.arange(1, n + 1) / n, b - a))
-  return np.concatenate(dense)
-
-
-def _cuts(line: np.ndarray, length: float) -> list[tuple[int, int]]:
-  """Row ranges [lo, hi) of pieces about `length` long, each sharing its last row with the next one's first."""
-  along = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))))
-  bounds = np.searchsorted(along, np.arange(length, along[-1], length))
-  edges = [0, *sorted(set(bounds.tolist()) - {0, line.shape[0] - 1}), line.shape[0] - 1]
-  return [(lo, hi + 1) for lo, hi in zip(edges[:-1], edges[1:], strict=True) if hi > lo]
-
-
-def _ribbon(points: np.ndarray, half: float) -> tuple[np.ndarray, np.ndarray]:
-  prev, nxt = np.vstack((points[:1], points[:-1])), np.vstack((points[1:], points[-1:]))
-  tangent = nxt - prev
-  tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1e-6)
-  normal = np.stack((-tangent[:, 1], tangent[:, 0]), axis=1) * half
-  return points + normal, points - normal
+_densify, _cuts, _ribbon = bew.densify, bew.cuts, bew.ribbon
 
 
 class _DefaultText:
@@ -1117,6 +1075,7 @@ class BirdsEyeRenderer(Widget):
     self._map_retry_at = 0.0
     self._control_masks: dict = {}  # id(BuildingMesh) -> (mesh, when, which of its controls are on the car's road)
     self._route_dense: tuple = (None, [])
+    self._route_jobs: bew.LatestJob | None = None
     self.parent_clip: rl.Rectangle | None = None
     self.clock = time.monotonic
     self.clock_ns = time.monotonic_ns  # the logMonoTime clock lane-centering freshness is judged against
@@ -2473,7 +2432,7 @@ class BirdsEyeRenderer(Widget):
     if underlay is None:
       return []
     if tiles and getattr(underlay, 'decorate', None) is None:
-      underlay.decorate = _map_cells  # each tile's draw data, built once on the tile reader's thread
+      underlay.decorate = _map_cells_off_thread  # each tile's draw data, built once, in the geometry helper process
     placed = underlay.update()
     if placed is None:
       self._map_locked = False
@@ -2595,60 +2554,28 @@ class BirdsEyeRenderer(Widget):
 
   @staticmethod
   def _match_route(lines, parts):
-    if not parts:
-      return lines
-    segs = np.concatenate(parts)
-    seg_lo, seg_hi = segs.min(axis=1), segs.max(axis=1)
-    out = []
-    for line in lines:
-      if len(line) < 2:
-        out.append(line)
-        continue
-      d = np.gradient(line, axis=0)
-      d /= np.maximum(np.hypot(d[:, 0], d[:, 1]), 1e-6)[:, None]
-      offset = np.zeros_like(line)
-      ok = np.zeros(len(line), dtype=bool)
-      for lo in range(0, len(line), 16):  # short runs, each against only the segments boxed around it
-        p, pd = line[lo:lo + 16], d[lo:lo + 16]
-        inside = np.all((seg_hi > p.min(axis=0) - ROUTE_SNAP_M) & (seg_lo < p.max(axis=0) + ROUTE_SNAP_M), axis=1)
-        if not inside.any():
-          continue
-        a, b = segs[inside, 0], segs[inside, 1]
-        ab = b - a
-        length2 = np.maximum((ab ** 2).sum(axis=1), 1e-9)
-        unit = ab / np.sqrt(length2)[:, None]
-        t = np.clip(((p[:, None, :] - a[None]) * ab[None]).sum(axis=2) / length2[None], 0.0, 1.0)
-        foot = a[None] + t[..., None] * ab[None]
-        dist = np.hypot(*(foot - p[:, None, :]).transpose(2, 0, 1))
-        dist[np.abs(pd @ unit.T) < ROUTE_SNAP_COS] = np.inf  # a road the other way (a cross street) is never picked
-        best = dist.argmin(axis=1)
-        rows = np.arange(len(p))
-        hit = dist[rows, best] < ROUTE_SNAP_M
-        ok[lo:lo + 16] = hit
-        offset[lo:lo + 16][hit] = foot[rows[hit], best[hit]] - p[hit]
-      if ok.any():
-        kernel = np.ones(9) / 9  # eased, so the line doesn't jog where the nearest road changes
-        for c in (0, 1):
-          offset[:, c] = np.convolve(np.pad(offset[:, c], 4, mode='edge'), kernel, mode='valid')
-        out.append(line + offset)
-      else:
-        out.append(line)
-    return out
+    return bew.match_route(lines, parts)
 
   def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float, tiles=()) -> list:
     """Blue route shoulders around the model path; dashed amber when GPS placement is approximate."""
     from openpilot.starpilot.ui.birds_eye_map import to_car
     key = (id(anchor), tuple(id(tile) for tile, _ in tiles))
     if self._route_dense[0] != key:
-      lines = [_densify(np.asarray(line, dtype=np.float64), ROUTE_STEP).copy() for _, line in anchor.lines if len(line) >= 2]
-      parts = [tile.segments + (np.asarray(pose[:2]) - tile_pose[:2]) for tile, tile_pose in tiles if len(tile.segments)]
-      pieces = []
-      for points in self._match_route(lines, parts):
-        if len(points) > 2:
-          points[1:-1] = 0.75 * points[1:-1] + 0.125 * (points[:-2] + points[2:])
-        along = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
-        pieces.append((points, (along % 14.0) < 9.0))
-      self._route_dense = key, pieces, anchor, tuple(tile for tile, _ in tiles)
+      lines = tuple(np.asarray(line, dtype=np.float64) for _, line in anchor.lines if len(line) >= 2)
+      parts = tuple(tile.segments + (np.asarray(pose[:2]) - tile_pose[:2]) for tile, tile_pose in tiles if len(tile.segments))
+      if not parts:
+        self._route_dense = key, bew.route_pieces(lines, (), ROUTE_STEP), anchor
+      else:
+        # Snapping onto the map's roads runs in the geometry helper; until it is back, the last snapped route stays
+        # (or, for a newly cut route, the unsnapped one), so the render thread never waits for it.
+        if self._route_jobs is None:
+          self._route_jobs = bew.LatestJob('birds-eye-route')
+        self._route_jobs.submit(key, lambda: bew.run('route_pieces', lines, parts, ROUTE_STEP))
+        done = self._route_jobs.take(key)
+        if done is not None:
+          self._route_dense = key, done, anchor
+        elif len(self._route_dense) < 3 or self._route_dense[2] is not anchor:
+          self._route_dense = ('unsnapped', key), bew.route_pieces(lines, (), ROUTE_STEP), anchor
     placed = [(to_car(points, *pose, lateral, turn), dash) for points, dash in self._route_dense[1]]
     aligned = self._map_locked and any(np.any((np.abs(car[:, 0]) < 4) & (np.abs(car[:, 1]) < 6)) for car, _ in placed)
     rgb = GPU_ROUTE_RGB if aligned else (245, 185, 91)
