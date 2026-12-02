@@ -65,6 +65,7 @@ class TestProjectionBirdsEye(unittest.TestCase):
     view = self.view(native, layout)
     self.assertEqual(view.onroad.birds_eye_layer, view._birds_eye_layer)
     renderer = FakeBirdsEye.instances[0]
+    self.assertFalse(renderer.road_fill)
     self.assertEqual(renderer.text[0], 'text')
     self.assertEqual(renderer.source(), (native.ui_state.sm, native.ui_state.started_frame))
     placed = layout['widgets']['birds_eye']

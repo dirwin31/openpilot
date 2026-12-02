@@ -369,6 +369,7 @@ class LatestJob:
   """Runs the newest submitted job on a background thread; older ones still waiting are dropped."""
 
   def __init__(self, name: str):
+    self._stop = threading.Event()
     self._cond = threading.Condition()
     self._pending = None          # (key, fn)
     self._done: tuple | None = None   # (key, result)
@@ -377,10 +378,17 @@ class LatestJob:
 
   def submit(self, key, fn) -> None:
     with self._cond:
-      if (self._pending is not None and self._pending[0] == key) or (self._done is not None and self._done[0] == key):
+      if self._stop.is_set() or (self._pending is not None and self._pending[0] == key) or (self._done is not None and self._done[0] == key):
         return
       self._pending = key, fn
       self._cond.notify()
+
+  def close(self) -> None:
+    with self._cond:
+      self._stop.set()
+      self._pending = self._done = None
+      self._cond.notify()
+    self._thread.join(timeout=0.1)
 
   def take(self, key):
     """The finished result for `key`, or None."""
@@ -391,17 +399,20 @@ class LatestJob:
     while True:
       with self._cond:
         while self._pending is None:
+          if self._stop.is_set():
+            return
           self._cond.wait()
-        key, fn = self._pending
+        job = self._pending
       try:
-        result = fn()
+        result = job[1]()
       except Exception:
         result = None
       with self._cond:
-        if self._pending is not None and self._pending[0] == key:
+        if self._pending is job:
           self._pending = None
-        if result is not None:
-          self._done = key, result
+          if result is not None:
+            self._done = job[0], result
+      del job, result
 
 
 if __name__ == "__main__":

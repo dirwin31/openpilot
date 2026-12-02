@@ -235,16 +235,20 @@ def shape_quad(x: float, y: float, heading: float, size: tuple[float, float, flo
   return v
 
 
-def join(parts) -> np.ndarray:
-  """One triangle strip from many: each piece is bridged to the next by repeating its last and the next one's
-  first vertex (zero-area triangles)."""
+def _strip_pieces(parts) -> list:
+  """Bridge adjacent strips with repeated vertices for zero-area triangles."""
   parts = [p for p in parts if p is not None and len(p)]
   if not parts:
-    return _vertices(0)
+    return []
   pieces = [parts[0]]
   for part in parts[1:]:
     pieces += [pieces[-1][-1:], part[:1], part]
-  return np.concatenate(pieces)
+  return pieces
+
+
+def join(parts) -> np.ndarray:
+  pieces = _strip_pieces(parts)
+  return np.concatenate(pieces) if pieces else _vertices(0)
 
 
 def car_vertices(mesh) -> np.ndarray:
@@ -347,6 +351,7 @@ class GpuPass:
       raise OSError("3D drive render shader did not compile")
     self.loc = {name: self.location(self.program, name.encode()) for name in
                 ('mvp', 'model', 'tint', 'params', 'eye', 'fogCentre', 'shape', 'carBody', 'carGlass', 'carLight')}
+    self._staging = _vertices(0)
     self.stream: Mesh | None = None
     self._eye = (0.0, 0.0, 10.0)
 
@@ -380,13 +385,18 @@ class GpuPass:
       self.unload_vao(mesh.vao)
       self.unload_vbo(mesh.vbo)
 
-  def stream_upload(self, vertices: np.ndarray) -> Mesh | None:
+  def stream_upload(self, parts) -> Mesh | None:
     """The frame's ground strip in the one dynamic buffer."""
-    if not len(vertices):
+    pieces = _strip_pieces(parts)
+    count = sum(map(len, pieces))
+    if not count:
       if self.stream is not None:
         self.stream.count = 0
       return self.stream
-    data = np.ascontiguousarray(vertices, dtype=np.float32)
+    if count > len(self._staging):
+      self._staging = np.empty((count + count // 2, COLUMNS), dtype=np.float32)
+    data = self._staging[:count]
+    np.concatenate(pieces, out=data)
     if self.stream is None or len(data) > self.stream.capacity:
       self.release(self.stream)
       self.stream = self.upload(data, dynamic=True, capacity=max(4096, int(len(data) * 1.5)))
