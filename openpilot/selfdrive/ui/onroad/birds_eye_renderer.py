@@ -1076,6 +1076,8 @@ class BirdsEyeRenderer(Widget):
     self._control_masks: dict = {}  # id(BuildingMesh) -> (mesh, when, which of its controls are on the car's road)
     self._route_dense: tuple = (None, [])
     self._route_jobs: bew.LatestJob | None = None
+    self._route_lock = 0.0          # m: the route shifted sideways near the car onto the car's lane
+    self._route_lock_at: float | None = None
     self.parent_clip: rl.Rectangle | None = None
     self.clock = time.monotonic
     self.clock_ns = time.monotonic_ns  # the logMonoTime clock lane-centering freshness is judged against
@@ -2577,6 +2579,22 @@ class BirdsEyeRenderer(Widget):
         elif len(self._route_dense) < 3 or self._route_dense[2] is not anchor:
           self._route_dense = ('unsnapped', key), bew.route_pieces(lines, (), ROUTE_STEP), anchor
     placed = [(to_car(points, *pose, lateral, turn), dash) for points, dash in self._route_dense[1]]
+    # While the car follows the route, the route near it runs through the car's lane: the route and the map's roads
+    # can be metres apart (a divided highway is two lines), and that is not the car being off the route.
+    target = bew.route_offset_at_car([car for car, _ in placed])
+    now = self.clock()
+    fresh = self._route_lock_at is None or now - self._route_lock_at > 1.0
+    dt = 0.0 if fresh else max(now - self._route_lock_at, 0.0)
+    self._route_lock_at = now
+    goal = 0.0 if target is None else target
+    if fresh:
+      self._route_lock = goal  # a route just shown starts locked; later moves ease
+    else:
+      self._route_lock += (goal - self._route_lock) * -math.expm1(-dt / bew.ROUTE_LOCK_TAU)
+      if target is None and abs(self._route_lock) < 0.05:
+        self._route_lock = 0.0
+    if self._route_lock:
+      placed = [(bew.shift_near_car(car, self._route_lock), dash) for car, dash in placed]
     aligned = self._map_locked and any(np.any((np.abs(car[:, 0]) < 4) & (np.abs(car[:, 1]) < 6)) for car, _ in placed)
     rgb = GPU_ROUTE_RGB if aligned else (245, 185, 91)
     rgba = _rgba(rgb, 200 * self.opacity)
