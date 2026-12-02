@@ -547,7 +547,7 @@ def test_lane_arrows_spread_across_the_road_before_the_maneuver():
   assert view._nav_arrows(view.scene, reference) == [], 'one lane is no guidance'
 
 
-def test_route_remains_visible_on_the_road_and_dashes_without_alignment():
+def test_route_remains_visible_on_the_road_and_stays_continuous_without_alignment():
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   from openpilot.starpilot.ui import birds_eye_map as bm
   view, _ = _nav_view()
@@ -565,7 +565,7 @@ def test_route_remains_visible_on_the_road_and_dashes_without_alignment():
   assert centre[:, 1].min() == pytest.approx(0), 'route continues through the model road'
   assert (centre[:, 1] > 20.0).any(), 'the ramp beyond the edge is lit'
   view._map_locked = False
-  assert len(view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 120.0)) > 1
+  assert len(view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 120.0)) == 1
   assert view._route_approximate
 
 
@@ -586,7 +586,19 @@ def test_exit_sign_uses_navigation_range_and_accepts_unnumbered_off_ramps(monkey
   drawn.clear()
   view._exit_sign(view.scene, RECT, reference.view)
   assert drawn == ['EXIT']
-  for nav in (_nav(50.0, 'right', 'turn'), replace(_nav(5.0), exit='42'), replace(_nav(50.0, arrived=True), exit='42')):
+  view.scene.v_ego = 30.0
+  view.navigation = replace(_nav(320.0, 'right', 'off ramp'), exit='42')
+  drawn.clear()
+  view._exit_sign(view.scene, RECT, reference.view)
+  assert drawn == ['EXIT 42  320 m']
+  view.scene.v_ego = 5.0
+  drawn.clear()
+  view._exit_sign(view.scene, RECT, reference.view)
+  assert drawn == []
+  view.navigation = _nav(50.0, 'right', 'turn')
+  view._exit_sign(view.scene, RECT, reference.view)
+  assert drawn == ['RIGHT  50 m']
+  for nav in (replace(_nav(5.0), exit='42'), replace(_nav(50.0, arrived=True), exit='42')):
     drawn.clear()
     view.navigation = nav
     view._exit_sign(view.scene, RECT, reference.view)
@@ -643,3 +655,36 @@ def test_route_matches_offset_road_and_ignores_cross_street():
   np.testing.assert_allclose(matched, route + [0., 3.])
   unmatched, = BirdsEyeRenderer._match_route([route], [crossing])
   np.testing.assert_array_equal(unmatched, route)
+
+
+def test_route_uses_detected_ego_lane_and_releases_at_exit():
+  view, _ = _nav_view()
+  scene = view.scene
+  scene.lanes = [np.full_like(scene.grid, y) for y in (-5.4, -1.8, 1.8, 5.4)]
+  scene.lane_probs = np.ones(4)
+  x = np.arange(81.0)
+  route = np.column_stack((x, 3.6 + np.maximum(x - 30.0, 0.0) * 0.55))
+  result = view._lane_route(scene, route.copy())
+  assert np.allclose(result[:25, 1], 0.0)
+  np.testing.assert_array_equal(result[45:], route[45:])
+  scene.lane_probs[2] = 0.1
+  np.testing.assert_array_equal(view._lane_route(scene, route.copy()), route)
+  scene.lane_probs = np.array([0.1, 0.9, 0.9, 0.1])
+  assert [line is scene.lanes[i] for (line, _), i in zip(view._road_pair(scene), (1, 2), strict=True)] == [True, True]
+
+def test_navigation_distance_bridges_one_second_and_holds_when_stopped():
+  view, _ = _nav_view()
+  now = [0.0]
+  view.clock = lambda: now[0]
+  nav = _nav(200.0)
+  view.scene.v_ego = 20
+  assert view._maneuver_distance(view.scene, nav) == 200
+  now[0] = 0.5
+  assert view._maneuver_distance(view.scene, nav) == 190
+  view.scene.v_ego = 0
+  now[0] = 0.75
+  assert view._maneuver_distance(view.scene, nav) == 190
+  view.scene.v_ego = 20
+  now[0] = 3
+  assert view._maneuver_distance(view.scene, nav) == 185
+  assert view._maneuver_distance(view.scene, _nav(160.0)) == 160

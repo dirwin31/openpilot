@@ -273,18 +273,28 @@ def test_mapd_lanes_beyond_the_models_are_added_on_the_side_with_room():
   assert ber.BirdsEyeRenderer._map_lane_lines(scene, 5) == [], 'no edges: nowhere to put them'
 
 
-def test_light_state_follows_the_models_stop_decision():
+def test_mapped_signal_stays_red_when_the_model_would_drive(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
-  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
-  view, _ = _renderer_with_scene()
-  scene = view.scene
-  scene.should_stop, scene.stop_d, scene.lead_one_d = False, None, None
-  assert ber.BirdsEyeRenderer.light_state(scene, 40.0) == 'green'
-  assert ber.BirdsEyeRenderer.light_state(scene, 90.0) is None, 'too far to say'
-  scene.lead_one_d = 15.0
-  assert ber.BirdsEyeRenderer.light_state(scene, 40.0) is None, 'behind a car: the car is why it slows'
-  scene.should_stop = True
-  assert ber.BirdsEyeRenderer.light_state(scene, 40.0) == 'red'
+  from openpilot.selfdrive.ui.tests.test_birds_eye_data import _nav_view
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import RECT
+  from openpilot.starpilot.navigation.building_tiles import TRAFFIC_SIGNALS
+  renderer, reference = _nav_view()
+  renderer.scene.should_stop = False
+  renderer._map_vis = 1.0
+  monkeypatch.setattr(renderer, '_control_places', lambda *_: [(TRAFFIC_SIGNALS, 25.0, 3.0, 1)])
+  for name in ('draw_rectangle', 'draw_rectangle_rounded'):
+    monkeypatch.setattr(ber.rl, name, lambda *args: None)
+  lamps = []
+  monkeypatch.setattr(ber.rl, 'draw_circle_v', lambda pos, r, color: lamps.append((color.r, color.g, color.b)))
+  renderer._traffic_controls(renderer.scene, RECT, reference.view)
+  assert len(lamps) == 3 and lamps[0][0] == 255 and max(lamps[2]) < 64
+  renderer.clock_ns = lambda: 100
+  renderer._green_notice_until_ns = 101
+  renderer._traffic_controls(renderer.scene, RECT, reference.view)
+  assert lamps[-1][1] == 220
+  renderer.clock_ns = lambda: 101
+  renderer._traffic_controls(renderer.scene, RECT, reference.view)
+  assert max(lamps[-1]) < 64
 
 
 def test_sparse_navigation_route_crossing_the_car_is_preserved():

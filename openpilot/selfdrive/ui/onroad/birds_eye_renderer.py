@@ -270,12 +270,11 @@ CONTROL_MERGE = 25.0          # m: points of one kind this close are one interse
 CONTROL_MAX = 2               # at most this many, nearest first
 CONTROL_RECHECK_S = 0.5       # s: which controls are on the car's road is worked out again this often (it barely changes)
 CONTROL_STOP_SNAP = 20.0      # m: a stop sign or light this near the planned stop is drawn at the stop line
-LIGHT_STATE_RANGE = 60.0      # m: within this the light shows what the driving model reads it as (red: it would stop)
 CONTROL_SIGN_M = 2.2          # m: a marker's width on the ground scale, kept between the pixel limits below
 STOP_SIGN_RED = (200, 24, 32)
 YIELD_RED = (210, 30, 40)
 LIGHT_HOUSING = (34, 36, 40)
-LIGHT_LAMPS = ((255, 52, 40), (255, 182, 30), (40, 220, 110))
+LIGHT_LAMPS = ((255, 52, 40), (48, 40, 28), (27, 43, 34))
 MAP_MATCH_Y = 25.0            # m: the car is snapped onto a map road at most this far to either side (GPS error)
 MAP_MATCH_ANGLE = math.radians(30.0)  # and only onto one heading within this of the car's
 MAP_LANE_OFFSET = 1.8         # m: with no model road, the car is put this far right of the map road's centre line
@@ -1112,6 +1111,8 @@ class BirdsEyeRenderer(Widget):
     self._map_gpu: dict = {}      # id(Anchor) -> (anchor, its uploaded MapMesh)
     self._car_gpu: dict = {}      # 'ego' / 'lead' -> uploaded car mesh
     self._gpu_route: list = []    # this frame's route ops, for the GPU pass's ground strip
+    self._green_notice_until_ns = 0
+    self._nav_sample = None
     self._sign_positions: dict = {}
     self._route_approximate = False
     self._map_retry_at = 0.0
@@ -1279,6 +1280,13 @@ class BirdsEyeRenderer(Widget):
     car = sm['carState'] if fresh('carState') else None
     self._car_fresh = car is not None
     engaged = experimental = allow = None
+    self._green_notice_until_ns = 0
+    if getattr(car, 'standstill', False):
+      from openpilot.starpilot.audio.departure_alert import DURATION_NS, departure_observation
+      now = self.clock_ns()
+      observation = departure_observation(sm, car, now_ns=now, car_ns=sm.logMonoTime['carState'], car_valid=True)
+      if observation is not None and observation[0] == 1:
+        self._green_notice_until_ns = min(now + 150_000_000, observation[1] + DURATION_NS)
     if fresh('selfdriveState'):
       engaged = sm['selfdriveState'].enabled
       experimental = sm['selfdriveState'].experimentalMode
@@ -1779,11 +1787,12 @@ class BirdsEyeRenderer(Widget):
     return self._cached('road', key, lambda: self._build_road(scene, reference, reach), keep=arrays)
 
   def _road_pair(self, scene) -> list:
-    """(offsets, yStd) of the two lines bounding the road fill: the road edges, else the outer lane lines."""
-    if len(scene.edges) == 2:
-      return list(zip(scene.edges, self._ystds(scene.edge_ystds, 2), strict=True))
-    lanes = self._ystds(scene.lane_ystds, 4)
-    return [(scene.lanes[0], lanes[0]), (scene.lanes[3], lanes[3])] if len(scene.lanes) == 4 else []
+    """Fill the span between the outermost confident lane markings."""
+    visible = [i for i, prob in enumerate(scene.lane_probs[:len(scene.lanes)]) if prob >= LANE_HEADING_PROB]
+    if len(visible) < 2:
+      return []
+    stds = self._ystds(scene.lane_ystds, len(scene.lanes))
+    return [(scene.lanes[i], stds[i]) for i in (visible[0], visible[-1])]
 
   @staticmethod
   def _ystds(ystds, n) -> list:
@@ -2183,6 +2192,24 @@ class BirdsEyeRenderer(Widget):
                            _rgba(rgb, 225 * a)))
     return ops
 
+  def _maneuver_distance(self, scene, nav):
+    distance = getattr(nav, 'distance_m', math.nan)
+    if not math.isfinite(distance):
+      return math.nan
+    key = (getattr(nav, 'key', None), nav.maneuver_type, nav.modifier, getattr(nav, 'exit', ''), distance)
+    now = self.clock()
+    if self._nav_sample is None or self._nav_sample[0] != key:
+      self._nav_sample = key, now, now, distance
+    _, received, previous, estimate = self._nav_sample
+    dt = max(0.0, min(now, received + 1.0) - previous)
+    estimate = max(0.0, estimate - dt * max(0.0, scene.v_ego or 0.0))
+    self._nav_sample = key, received, now, estimate
+    return estimate
+
+  @staticmethod
+  def _cue_range(scene, seconds, minimum, maximum):
+    return min(maximum, max(minimum, (scene.v_ego or 0.0) * seconds))
+
   def _nav_arrows(self, scene, reference: Reference) -> list:
     """Ground ops from navigation: a turn arrow on the path at the maneuver, and before it one arrow per lane
     spread across the road, the lanes to be in bright."""
@@ -2192,7 +2219,7 @@ class BirdsEyeRenderer(Widget):
     a = self.opacity
     far = min(scene.draw_distance, reference.view.x_max) - NAV_ARROW_LENGTH
     ops = []
-    x = nav.distance_m + EGO_FRONT
+    x = self._maneuver_distance(scene, nav) + EGO_FRONT
     bend = nav_bend(nav.modifier)
     if nav.maneuver_type not in NAV_NO_ARROW and bend is not None and bend != 0.0 and NAV_ARROW_MIN < x < far:
       ops += _arrow(x - NAV_ARROW_LENGTH / 2, self._lateral_at(scene, x), self._road_heading(scene, x), bend,
@@ -2248,25 +2275,37 @@ class BirdsEyeRenderer(Widget):
       return
     number = getattr(nav, 'exit', '')
     maneuver = getattr(nav, 'maneuver_type', '').lower().replace('_', ' ').replace('-', ' ')
-    if not number and maneuver != 'off ramp':
+    is_exit = bool(number) or maneuver == 'off ramp'
+    bend = nav_bend(getattr(nav, 'modifier', None))
+    if not is_exit and (maneuver in NAV_NO_ARROW or not bend):
       return
-    x = nav.distance_m + EGO_FRONT
-    if not (EXIT_SIGN_RANGE[0] < x < min(EXIT_SIGN_RANGE[1], view.x_max)):
+    distance = self._maneuver_distance(scene, nav)
+    pin = min(65.0, view.x_max * 0.65)
+    reach = self._cue_range(scene, 12.0 if is_exit else 8.0, max(85.0, pin), EXIT_SIGN_RANGE[1])
+    x = distance + EGO_FRONT
+    if not EXIT_SIGN_RANGE[0] < x <= reach + EGO_FRONT:
       return
-    side = -1 if (nav_bend(nav.modifier) or 1.0) < 0 else 1
+    if not is_exit:
+      arrow_reach = min(scene.draw_distance, view.x_max) - NAV_ARROW_LENGTH
+      if scene.valid and x < arrow_reach:
+        return
+    side = -1 if (bend or 1.0) < 0 else 1
+    preview = x > pin or not is_exit
+    x = min(x, pin)
     edge = scene.edges[0 if side < 0 else 1] if len(scene.edges) == 2 else None
     y = bem.lateral_at(scene.grid, edge, x, math.nan) if edge is not None else math.nan
     if not math.isfinite(y):
       y = self._lateral_at(scene, x) + side * 6.0
     foot = bem.car_to_widget(np.array([[x, y + side * 1.0, 0.0]]), rect, view=view)[0]
     foot[0] = self._sign_x(('exit', number, side), float(foot[0]))
-    text = f"EXIT {number}" if number else "EXIT"
+    text = (f"EXIT {number}" if number else "EXIT") if is_exit else ("LEFT" if side < 0 else "RIGHT")
+    if preview:
+      text += "  " + bem.distance_label(distance, self.metric)
     size = self._font_size(rect) * SUBLABEL_SCALE
     w, h = self.text.measure(text, size)
     pad, post = 0.35 * h, 0.9 * h
     box = rl.Rectangle(float(foot[0]) - w / 2 - pad, float(foot[1]) - post - h - 2 * pad, w + 2 * pad, h + 2 * pad)
-    if box.x < rect.x or box.x + box.width > rect.x + rect.width:
-      return
+    box.x = max(rect.x + 3, min(box.x, rect.x + rect.width - box.width - 3))
     box.y = max(box.y, rect.y + 6)
     a = self.opacity
     rl.draw_rectangle(int(foot[0]) - 1, int(box.y + box.height), 3, int(post), _color((200, 204, 212), 230 * a))
@@ -2298,7 +2337,7 @@ class BirdsEyeRenderer(Widget):
     live = {id(mesh) for mesh, _ in tiles}
     self._control_masks = {key: value for key, value in self._control_masks.items() if key in live}
     found = []
-    far = min(CONTROL_RANGE[1], view.x_max)
+    far = self._cue_range(scene, 7.0, min(CONTROL_RANGE[1], max(60.0, view.x_max)), 160.0)
     for mesh, pose in tiles:
       controls = getattr(mesh, 'controls', None)
       if pose is None or controls is None or not len(controls):
@@ -2331,34 +2370,31 @@ class BirdsEyeRenderer(Widget):
     self._sign_positions[key] = (x, now)
     return x
 
-  @staticmethod
-  def light_state(scene, x: float) -> str | None:
-    """'red' while the model says it should stop (action.shouldStop) or plans its stop at the light, 'green' when it
-    would drive on with no lead between it and the light, None (unknown) when far or behind a lead."""
-    if not scene.valid or x > LIGHT_STATE_RANGE + EGO_FRONT:
-      return None
-    if scene.should_stop or (scene.stop_d is not None and abs(x - scene.stop_d) < 1.0):
-      return 'red'
-    if scene.lead_one_d is not None and scene.lead_one_d < x:
-      return None  # stopped or slowing behind a car: that, not the light, is what the model reacts to
-    return 'green'
-
   def _traffic_controls(self, scene, rect, view) -> None:
-    """A stop sign, traffic light or yield sign on a post at the right road edge where the map has one on the car's
-    road. Nothing reports a light's colour, so within LIGHT_STATE_RANGE the light shows what the driving model does
-    about it (light_state); beyond, or behind a lead, its lamps stay dim."""
+    """Draw mapped controls. The nearest signal can reflect the active green-light departure notice."""
     from openpilot.starpilot.navigation.building_tiles import STOP_SIGN, TRAFFIC_SIGNALS
     a = self.opacity * self._map_vis
     font = self._font_size(rect)
-    for cls, x, y, key in reversed(self._control_places(scene, view)):
-      foot = bem.car_to_widget(np.array([[x, y, 0.0]]), rect, view=view)[0]
+    places = self._control_places(scene, view)
+    pin = min(55.0, view.x_max * 0.60)
+    for cls, x, y, key in reversed(places):
+      if x > pin and key != places[0][3]:
+        continue
+      display_x = min(x, pin)
+      display_y = y if x <= pin else self._lateral_at(scene, display_x) + (y - self._lateral_at(scene, x))
+      foot = bem.car_to_widget(np.array([[display_x, display_y, 0.0]]), rect, view=view)[0]
       foot[0] = self._sign_x(('control', key), float(foot[0]))
-      px = float(np.clip(CONTROL_SIGN_M / float(bem.meters_per_pixel(x, view)), 1.0 * font, 1.8 * font))
+      px = float(np.clip(CONTROL_SIGN_M / float(bem.meters_per_pixel(display_x, view)), 1.0 * font, 1.8 * font))
       post = 0.9 * px
       cx, cy = float(foot[0]), float(foot[1]) - post - px / 2
       if not (rect.x + px / 2 < cx < rect.x + rect.width - px / 2) or cy - px / 2 < rect.y:
         continue
       rl.draw_rectangle(int(cx) - 1, int(cy + px / 2), 3, int(post), _color((200, 204, 212), 230 * a))
+      if x > pin:
+        label = bem.distance_label(x - EGO_FRONT, self.metric)
+        size = font * SUBLABEL_SCALE
+        width, _ = self.text.measure(label, size)
+        self._outlined(label, size, cx - width / 2, cy + px * 0.6, (230, 233, 238))
       centre = rl.Vector2(cx, cy)
       if cls == STOP_SIGN:
         rl.draw_poly(centre, 8, px / 2, 22.5, _color((255, 255, 255), 255 * a))
@@ -2367,15 +2403,15 @@ class BirdsEyeRenderer(Widget):
         w, h = self.text.measure("STOP", size)
         self.text.draw("STOP", size, round(cx - w / 2), round(cy - h / 2), _color((255, 255, 255), 255 * a))
       elif cls == TRAFFIC_SIGNALS:
-        state = self.light_state(scene, x)
         w, h = px * 0.46, px * 1.1
         box = rl.Rectangle(cx - w / 2, cy - h / 2, w, h)
         rl.draw_rectangle_rounded(rl.Rectangle(box.x - 2, box.y - 2, w + 4, h + 4), 0.4, 6, _color((200, 204, 212), 230 * a))
         rl.draw_rectangle_rounded(box, 0.4, 6, _color(LIGHT_HOUSING, 255 * a))
-        for i, rgb in enumerate(LIGHT_LAMPS):
-          lit = (state == 'red' and i == 0) or (state == 'green' and i == 2)
-          shade = np.array(rgb) * (1.0 if lit else 0.38)
-          rl.draw_circle_v(rl.Vector2(cx, box.y + h * (0.2 + 0.3 * i)), w * 0.32, _color(tuple(int(v) for v in shade), 255 * a))
+        lamps = LIGHT_LAMPS
+        if key == places[0][3] and x - EGO_FRONT <= 45.0 and self.clock_ns() < self._green_notice_until_ns:
+          lamps = ((45, 29, 30), LIGHT_LAMPS[1], (40, 220, 110))
+        for i, rgb in enumerate(lamps):
+          rl.draw_circle_v(rl.Vector2(cx, box.y + h * (0.2 + 0.3 * i)), w * 0.32, _color(rgb, 255 * a))
       else:  # yield: a red-rimmed triangle, point down
         r = px * 0.6
         top, left, right = (cx - r, cy - r * 0.5), (cx + r, cy - r * 0.5), (cx, cy + r * 0.9)
@@ -2633,8 +2669,32 @@ class BirdsEyeRenderer(Widget):
         out.append(line)
     return out
 
+  @staticmethod
+  def _lane_route(scene, car):
+    if len(car) < 2 or len(scene.lanes) < 3 or len(scene.lane_probs) < 3 or not np.all(scene.lane_probs[1:3] >= 0.5):
+      return car
+    x, y = car.T
+    left, right = (np.interp(x, scene.grid, line, left=np.nan, right=np.nan) for line in scene.lanes[1:3])
+    width = np.abs(right - left)
+    centre = (left + right) * 0.5
+    delta = centre - y
+    near = np.flatnonzero((np.abs(x) <= 12) & (width >= 2.4) & (width <= 5.0) & (np.abs(delta) <= 9))
+    if not len(near):
+      return car
+    at = near[np.argmin(x[near] ** 2 + y[near] ** 2)]
+    dx, dy = car[min(at + 1, len(car) - 1)] - car[max(0, at - 1)]
+    if dx <= abs(dy):
+      return car
+    end = min(scene.draw_distance, 65.0)
+    weight = np.clip((end - x) / 20.0, 0, 1) * np.clip((x + 18.0) / 12.0, 0, 1)
+    # Release the lane offset as the mapped route branches away from the detected lane.
+    weight *= np.clip(1.0 - np.abs(delta - delta[at]) / 3.5, 0, 1)
+    valid = (width >= 2.4) & (width <= 5.0) & np.isfinite(delta)
+    car[:, 1] += np.where(valid, delta * weight, 0.0)
+    return car
+
   def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float, tiles=()) -> list:
-    """Blue route shoulders around the model path; dashed amber when GPS placement is approximate."""
+    """Draw a continuous route and indicate approximate placement in amber."""
     from openpilot.starpilot.ui.birds_eye_map import to_car
     key = (id(anchor), tuple(id(tile) for tile, _ in tiles))
     if self._route_dense[0] != key:
@@ -2643,22 +2703,27 @@ class BirdsEyeRenderer(Widget):
       pieces = []
       for points in self._match_route(lines, parts):
         if len(points) > 2:
-          points[1:-1] = 0.75 * points[1:-1] + 0.125 * (points[:-2] + points[2:])
-        along = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
-        pieces.append((points, (along % 14.0) < 9.0))
+          original = points.copy()
+          for _ in range(3):
+            mid = (points[:-2] + points[2:]) * 0.5
+            points[1:-1] += 0.5 * (mid - points[1:-1])
+          shift = points - original
+          points = original + shift / np.maximum(1.0, np.linalg.norm(shift, axis=1, keepdims=True) / 0.7)
+        pieces.append(points)
       self._route_dense = key, pieces, anchor, tuple(tile for tile, _ in tiles)
-    placed = [(to_car(points, *pose, lateral, turn), dash) for points, dash in self._route_dense[1]]
-    aligned = self._map_locked and any(np.any((np.abs(car[:, 0]) < 4) & (np.abs(car[:, 1]) < 6)) for car, _ in placed)
+    aligned = self._map_locked
     rgb = GPU_ROUTE_RGB if aligned else (245, 185, 91)
     rgba = _rgba(rgb, 200 * self.opacity)
     ops = []
-    for car, dash in placed:
+    for points in self._route_dense[1]:
+      car = to_car(points, *pose, lateral, turn)
       shown = (car[:, 0] > -MAP_BEHIND) & (car[:, 0] < x_max)
-      if not aligned:
-        shown &= dash
       for lo, hi in bem.valid_runs(shown):
         if hi - lo >= 2:
-          ops.append(_strip(bem.strip_points(*_ribbon(car[lo:hi], 1.35)), rgba))
+          run = car[lo:hi]
+          if aligned:
+            run = self._lane_route(scene, run)
+          ops.append(_strip(bem.strip_points(*_ribbon(run, 1.35)), rgba))
     self._route_approximate = bool(ops) and not aligned
     return ops
 
