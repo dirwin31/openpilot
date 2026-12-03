@@ -200,8 +200,21 @@ def match_route(lines, parts, step: float | None = None) -> list:
       # Corners and junctions have no road heading the route's way: carry the shift across them, not back to zero.
       for c in (0, 1):
         offset[:, c] = np.interp(s, s[hits], offset[hits, c])
-      at = np.searchsorted(s[hits], s)
+    # A straight navigation leg gets one lateral correction across parallel streets and lane splits.
+    heading = np.unwrap(np.arctan2(d[:, 1], d[:, 0]))
+    start = 0
+    while start < len(line):
+      end = start + 1
+      while end < len(line) and abs(heading[end] - heading[start]) < math.radians(4):
+        end += 1
+      if (end - start) * step >= 40 and ok[start:end].any():
+        normal = np.array((-d[start, 1], d[start, 0]))
+        shifts = offset[start:end] @ normal
+        offset[start:end] = np.median(shifts[ok[start:end]]) * normal
+      start = end
+    if len(hits) < len(line):
       near = s[hits]
+      at = np.searchsorted(near, s)
       gap = np.minimum(np.abs(s - near[np.clip(at - 1, 0, len(hits) - 1)]), np.abs(s - near[np.clip(at, 0, len(hits) - 1)]))
       offset *= np.clip(1.0 - (gap - ROUTE_SNAP_HOLD_M) / ROUTE_SNAP_EASE_M, 0.0, 1.0)[:, None]
     out.append(line + _gaussian(offset, ROUTE_SHIFT_SIGMA_M / step, 'edge'))
@@ -248,10 +261,36 @@ def route_offset_at_car(lines) -> float | None:
 def shift_near_car(line: np.ndarray, offset: float) -> np.ndarray:
   """The car-frame route moved `offset` metres left (so a route at y = offset runs through the car), in full up to
   ROUTE_LOCK_HOLD ahead and eased out by ROUTE_LOCK_FADE."""
-  u = np.clip((line[:, 0] - ROUTE_LOCK_HOLD) / (ROUTE_LOCK_FADE - ROUTE_LOCK_HOLD), 0.0, 1.0)
-  out = line.copy()
-  out[:, 1] -= offset * (1.0 - u * u * (3.0 - 2.0 * u))
-  return out
+  delta = np.diff(line, axis=0)
+  along = np.r_[0., np.cumsum(np.linalg.norm(delta, axis=1))]
+  closest = int(np.argmin(np.hypot(line[:, 0], line[:, 1])))
+  u = np.clip((np.abs(along - along[closest]) - ROUTE_LOCK_HOLD) / (ROUTE_LOCK_FADE - ROUTE_LOCK_HOLD), 0., 1.)
+  tangent = np.gradient(line, axis=0)
+  tangent /= np.maximum(np.linalg.norm(tangent, axis=1), 1e-6)[:, None]
+  normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+  return line - normal * (offset * (1. - u * u * (3. - 2. * u)))[:, None]
+
+
+def maneuver_point(lines, distance):
+  """Locate a maneuver by distance along the route from the car's nearest forward segment."""
+  best = ROUTE_LOCK_Y ** 2
+  point = None
+  for line in lines:
+    delta = np.diff(line, axis=0)
+    length = np.linalg.norm(delta, axis=1)
+    if not len(length):
+      continue
+    t = np.clip(-np.sum(line[:-1] * delta, axis=1) / np.maximum(length ** 2, 1e-9), 0., 1.)
+    feet = line[:-1] + delta * t[:, None]
+    d2 = np.where(delta[:, 0] > 0.35 * length, np.sum(feet ** 2, axis=1), np.inf)
+    i = int(d2.argmin())
+    if d2[i] >= best:
+      continue
+    along = np.r_[0., np.cumsum(length)]
+    target = along[i] + t[i] * length[i] + distance
+    best = d2[i]
+    point = np.array([np.interp(target, along, coord) for coord in line.T]) if target <= along[-1] else None
+  return point
 
 
 # ---- the helper process -------------------------------------------------------------------------
