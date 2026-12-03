@@ -13,10 +13,16 @@ from openpilot.starpilot.system.phone_projection import settings as projection_s
 from openpilot.starpilot.system.pipe_worker import spawn
 
 
+REJOIN_EVERY_S = 30.0
+REJOIN_ATTEMPTS = 20
+
+
 def disconnect_home(cli):
+  """Take the home network off wlan0 for the drive hotspot; returns the UUIDs taken down so rejoin_home can bring them back."""
   # Target the active connection itself. A StarPort takeover between lookup and
   # deactivation must never cause us to disconnect the whole wlan0 device.
   active = cli.call('-t', '-f', 'DEVICE,TYPE,UUID,NAME', 'connection', 'show', '--active')
+  down = []
   for line in active.splitlines():
     fields = split_terse(line, 4)
     if len(fields) != 4:
@@ -26,6 +32,22 @@ def disconnect_home(cli):
       mode = cli.call('-g', '802-11-wireless.mode', 'connection', 'show', 'uuid', uuid).strip()
       if mode == 'infrastructure':
         cli.call('connection', 'down', 'uuid', uuid)
+        down.append(uuid)
+  return down
+
+
+def rejoin_home(cli, parked):
+  """Bring back networks disconnect_home took down. NetworkManager blocks autoconnect on a connection the user
+  deactivated, so without this the comma stays off home Wi-Fi until reboot. parked maps UUID -> attempts so far."""
+  for uuid in list(parked):
+    try:
+      cli.call('connection', 'up', 'uuid', uuid, '--wait', '20', timeout=30)
+    except OSError:
+      parked[uuid] += 1
+      if parked[uuid] >= REJOIN_ATTEMPTS:
+        del parked[uuid]
+    else:
+      del parked[uuid]
 
 
 def main():
@@ -40,6 +62,7 @@ def main():
   signal.signal(signal.SIGTERM, lambda *_: stop.set())
   child, revision, buffer, last_reply = None, None, b'', 0.0
   runtime = {'active': False, 'state': 'disabled', 'reason': ''}
+  parked, next_rejoin = {}, 0.0
   try:
     while not stop.is_set():
       try:
@@ -51,7 +74,7 @@ def main():
           revision = settings.revision(config)
         if drive_hotspot:
           try:
-            disconnect_home(cli)
+            parked.update(dict.fromkeys(disconnect_home(cli), 0))
           except OSError:
             pass  # An association may already have ended. Retry without stopping the hotspot.
         hotspot_enabled = config['enabled'] if drive_hotspot is None else drive_hotspot
@@ -62,7 +85,10 @@ def main():
             child.stdout.close()
             child = None
           runtime = {'active': False, 'state': 'disabled', 'reason': ''}
-        else:
+        if not drive_hotspot and parked and time.monotonic() >= next_rejoin:
+          next_rejoin = time.monotonic() + REJOIN_EVERY_S
+          rejoin_home(cli, parked)
+        if hotspot_enabled:
           if child is None:
             child = spawn('starpilot-galaxy-hotspot', 'openpilot.starpilot.galaxy.hotspot_worker')
             buffer = b''
