@@ -1,14 +1,8 @@
-"""Map geometry for the 3D drive render, built in a small helper process.
-
-Building a tile's road ribbons and snapping the route onto the map are long numpy loops. Run on a thread of the
-render process they hold the interpreter lock for up to a second, and the frame being drawn waits that long. This
-module only needs numpy, so the helper process stays small; it exits on its own when it has been idle a while.
-"""
+"""Build map geometry in a helper process that stays available until its parent closes the request pipe."""
 
 import math
 import os
 import pickle
-import select
 import struct
 import subprocess
 import sys
@@ -34,7 +28,6 @@ ROUTE_LOCK_ANGLE = math.radians(30.0)
 ROUTE_LOCK_HOLD = 30.0     # m ahead: the route runs through the car's lane up to here,
 ROUTE_LOCK_FADE = 150.0    # then eases back to its place on the map by here, so turns ahead stay where they are
 ROUTE_LOCK_TAU = 0.4       # s: how quickly the shift follows when it locks, moves or lets go
-IDLE_EXIT_S = 30.0
 HELPER_NICE = 10
 _HEAD = struct.Struct("<I")
 
@@ -323,11 +316,9 @@ def _receive(fd: int):
   return pickle.loads(_read_exact(fd, _HEAD.unpack(_read_exact(fd, _HEAD.size))[0]))
 
 
-def serve(rfd: int = 0, wfd: int = 1, idle: float = IDLE_EXIT_S) -> None:
+def serve(rfd: int = 0, wfd: int = 1) -> None:
   while True:
-    ready, _, _ = select.select([rfd], [], [], idle)
-    if not ready:
-      return  # idle: the renderer starts a new helper when it needs one
+    # Wait between cached geometry updates until the next request or parent EOF.
     try:
       name, args = _receive(rfd)
     except EOFError:
@@ -362,7 +353,7 @@ class GeometryHelper:
           self._stop()
           if attempt:
             raise
-          continue  # it exited idle just as this call came in: start a new one
+          continue  # the helper exited while handling this call: retry with a new one
         if not ok:
           raise RuntimeError(value)
         return value
