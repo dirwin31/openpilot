@@ -182,3 +182,47 @@ def test_keep_alive_renews_the_lease_without_a_new_observation(unit):
   after = read_phone_navigation(time.monotonic_ns(), path)
   assert after['sequence'] == before['sequence'] and after['observed'] == before['observed']
   assert after['received'] >= before['received'] and len(Timer.started) == 2
+
+
+def test_drive_log_records_what_the_phone_sends(unit, tmp_path):
+  import json
+  from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog
+  guidance, _ = unit
+  guidance.trace = GuidanceLog("Pixel", directory=tmp_path / "logs", prefix="android", first_rx_event="nav_first_rx",
+                               guidance_messages=("0x8004", "0x8006"))
+  png = b"\x89PNG\r\n\x1a\n" + bytes(40)
+  guidance.handle(g.NAV_STATUS, field(1, g.STATUS_ACTIVE))
+  guidance.handle(g.NAV_TURN, field(1, 'Elm Street') + field(2, 4) + field(3, 1) + field(4, png))
+  guidance.handle(g.NAV_STATE, state(7, 'Main Street'))
+  guidance.handle(g.NAV_STATE, state(7, 'Main Street'))  # a repeat is not logged again
+  guidance.handle(g.NAV_STATE, state(99, 'Oak Avenue'))
+  guidance.handle(g.NAV_POSITION, position(250))
+  guidance.trace.close("done", **guidance.summary())
+  path = next((tmp_path / "logs").glob("android-*.jsonl"))
+  events = [json.loads(line) for line in path.read_text().splitlines()]
+  names = [e["event"] for e in events]
+  assert names.count("raw") == 5 and names.count("state") == 2
+  assert {"nav_first_rx", "status", "turn", "navigation", "distance", "image", "session_end"} <= set(names)
+  turn = next(e for e in events if e["event"] == "turn")
+  assert (turn["road"], turn["f2"], turn["f3"], turn["image"]) == ("Elm Street", 4, 1, len(png))
+  first = next(e for e in events if e["event"] == "state")
+  assert (first["androidType"], first["maneuverType"], first["modifier"], first["road"]) == (7, "turn", "left", "Main Street")
+  raw_turn = next(e for e in events if e["event"] == "raw" and e["message"] == "0x8004")
+  assert raw_turn["fields"]["1"] == ["Elm Street"] and raw_turn["fields"]["4"] == [{"png": len(png)}]
+  image = next(e for e in events if e["event"] == "image")
+  assert (tmp_path / "logs" / image["file"]).read_bytes() == png
+  end = events[-1]
+  assert end["guidance"] and end["modern"] and end["unmapped"] == [99] and end["published"] == 1
+
+
+def test_android_log_files_do_not_prune_carplay_logs(tmp_path):
+  from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog
+  for i in range(3):
+    (tmp_path / f"carplay-2026010{i}-000000.jsonl").write_text("{}\n")
+    (tmp_path / f"android-2026010{i}-000000.jsonl").write_text("{}\n")
+    (tmp_path / f"android-2026010{i}-000000-01-0x8004.png").write_bytes(b"x")
+  log = GuidanceLog("Pixel", directory=tmp_path, keep=2, prefix="android")
+  log.close("done")
+  assert len(list(tmp_path.glob("carplay-*.jsonl"))) == 3
+  assert len(list(tmp_path.glob("android-*.jsonl"))) == 2
+  assert [p.name for p in tmp_path.glob("android-*.png")] == ["android-20260102-000000-01-0x8004.png"]

@@ -105,7 +105,9 @@ def test_android_phone_connects_over_bluetooth_and_wifi(tmp_path, monkeypatch):
   port = probe.getsockname()[1]
   probe.close()
   runner = runner_module.AndroidAutoRunner(ctx, hotspot_source=lambda: SPOT, listen_address="127.0.0.1", port=port,
-                                           session_factory=factory).start()
+                                           session_factory=factory)
+  runner.trace_factory = lambda phone: runner_module.GuidanceLog(phone, directory=tmp_path / "logs", prefix="android")
+  runner.start()
   try:
     assert bluez.registered.wait(3)
     phone_bt, comma_bt = socket.socketpair()
@@ -144,6 +146,11 @@ def test_android_phone_connects_over_bluetooth_and_wifi(tmp_path, monkeypatch):
     while runner.active and time.monotonic() < deadline:
       time.sleep(0.05)
     assert not runner.active
+    import json
+    events = [json.loads(line) for line in next((tmp_path / "logs").glob("android-*.jsonl")).read_text().splitlines()]
+    names = [e["event"] for e in events]
+    assert names[0] == "session_start" and "phone" in names and names[-1] == "session_end"
+    assert next(e for e in events if e["event"] == "phone")["phone"] == "Pixel"
   finally:
     ctx.stop.set()
     runner.close()

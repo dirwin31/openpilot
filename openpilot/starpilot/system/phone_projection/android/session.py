@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from openpilot.starpilot.system.phone_projection import guidance
+from openpilot.starpilot.system.phone_projection.guidance_log import proto_tree
 from openpilot.starpilot.system.starport.wire import field, one, parse_fields, signed, text
 
 HERE = Path(__file__).parent
@@ -264,6 +265,7 @@ class HeadUnitSession:
       self.send(channel, CHANNEL_OPEN_RESPONSE, field(1, 0), control=True)
       if channel == self.ch.navigation:
         self.send(channel, guidance.NAV_START)  # ask for turn-by-turn, as a car's cluster does
+        self._note("nav_channel_open", channel=channel)
       return
     if channel == 0:
       self._control(kind, data)
@@ -289,6 +291,7 @@ class HeadUnitSession:
       self.phone_name = text(fields, 4) or text(fields, 5) or "Android phone"
       self.send(0, SERVICE_DISCOVERY_RESPONSE, service_discovery_response(self.cfg, self.ch))
       self.log(f"android auto: {self.phone_name} discovered our services")
+      self._note("phone", phone=self.phone_name, request=proto_tree(data))
     elif kind == PING_REQUEST:
       self.send(0, PING_RESPONSE, field(1, one(parse_fields(data), 1, 0) or 0))
     elif kind == AUDIO_FOCUS_REQUEST:
@@ -296,9 +299,18 @@ class HeadUnitSession:
       self.send(0, AUDIO_FOCUS_NOTIFICATION, field(1, FOCUS_STATES.get(request, 1)) + field(2, 0))
     elif kind == NAV_FOCUS_REQUEST:
       self.send(0, NAV_FOCUS_NOTIFICATION, field(1, 2))
+      self._note("nav_focus", requested=one(parse_fields(data), 1))
     elif kind == BYEBYE_REQUEST:
       self.send(0, BYEBYE_RESPONSE)
       self.closed.set()
+
+  def _note(self, event: str, /, **fields) -> None:
+    handler = getattr(self.sink, "on_session_note", None)
+    if handler is not None:
+      try:
+        handler(self, event, **fields)
+      except Exception as error:  # the drive log never costs the session
+        self.log(f"android auto: note {event} failed: {error}")
 
   def _ack(self, channel: int) -> None:
     self.send(channel, MEDIA_ACK, field(1, self.media_sessions.get(channel, 0)) + field(2, 1))
