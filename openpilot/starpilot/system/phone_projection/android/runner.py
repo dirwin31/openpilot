@@ -10,6 +10,7 @@ from openpilot.starpilot.system.phone_projection.android.session import (
 from openpilot.starpilot.system.phone_projection.android.wireless import WirelessSetup
 from openpilot.starpilot.system.phone_projection.bluez import android_candidates
 from openpilot.starpilot.system.phone_projection.guidance import HeadUnitGuidance
+from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog
 from openpilot.starpilot.system.phone_projection.ipc import Touch
 from openpilot.starpilot.system.phone_projection.layout import android_crop, android_density, android_margins, android_mode
 from openpilot.starpilot.system.phone_projection.runtime import HOTSPOT_ADDRESS, Context, TouchTracker, hotspot
@@ -30,6 +31,9 @@ class AndroidAutoRunner:
     self.session_factory = session_factory
     self.guidance_factory = guidance_factory or (lambda: HeadUnitGuidance(log=self.ctx.log))
     self.guidance: HeadUnitGuidance | None = None
+    self.trace: GuidanceLog | None = None
+    self.trace_factory = lambda phone: GuidanceLog(phone, prefix="android", first_rx_event="nav_first_rx",
+                                                   guidance_messages=("0x8004", "0x8005", "0x8006", "0x8007"))
     self.state, self.message, self.phone = "starting", "", ""
     self.address = ""
     self.session: HeadUnitSession | None = None
@@ -164,8 +168,16 @@ class AndroidAutoRunner:
                          margin_height=margin_h, density=android_density(self.ctx.panel), audio=self.ctx.settings().audio == "music",
                          bluetooth_address=self.ctx.bluez.adapter_address())
     session = self.session_factory(conn, cfg, self, log=self.ctx.log)
+    try:
+      trace = self.trace_factory(self.phone)
+    except Exception as error:  # the drive log never costs the session
+      self.ctx.log(f"android: no guidance log: {error}")
+      trace = None
     with self.lock:
       self.session = session
+      old, self.trace = self.trace, trace
+    if old is not None:
+      old.close("replaced")
     try:
       session.handshake()
     except Exception as error:
@@ -206,8 +218,15 @@ class AndroidAutoRunner:
         return
       if self.guidance is None:
         self.guidance = self.guidance_factory()
+        self.guidance.trace = self.trace
       guidance = self.guidance
     guidance.handle(kind, data)
+
+  def on_session_note(self, session, event: str, /, **fields) -> None:
+    """Session events worth having in the drive log: the phone's name, the navigation channel, navigation focus."""
+    trace = self.trace
+    if trace is not None and self.session is session:
+      trace.event(event, **fields)
 
   def on_session_closed(self, session) -> None:
     with self.lock:
@@ -215,8 +234,11 @@ class AndroidAutoRunner:
         return
       pipe, self.pipe, self.session = self.pipe, None, None
       guidance, self.guidance = self.guidance, None
+      trace, self.trace = self.trace, None
     if guidance is not None:
       guidance.close()
+    if trace is not None:
+      trace.close("Android Auto disconnected", **(guidance.summary() if guidance is not None else {}))
     if pipe is not None:
       threading.Thread(target=pipe.close, daemon=True).start()
     self.ctx.audio.stop_all()
