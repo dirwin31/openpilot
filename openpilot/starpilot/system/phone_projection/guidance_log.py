@@ -12,6 +12,8 @@ from openpilot.starpilot.system.phone_projection.settings import ROOT
 LOG_DIR = ROOT / "logs"
 KEEP_FILES = 40
 DISTANCE_EVERY_S = 15.0
+RAW_LIMIT = 4000  # raw iAP2 frames kept per connection
+RAW_HEX = 2048  # hex characters kept per parameter
 
 
 def nav_app(source: str) -> str:
@@ -51,12 +53,16 @@ class GuidanceLog:
     self.published = 0
     self.steps = 0
     self.last_distance = 0.0
+    self.raw_count = 0
+    self.raw_last: dict[int, bytes] = {}
     self.closed = False
     self.event("session_start", phone=phone)
 
   def event(self, name: str, **fields) -> None:
-    line = {"t": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "s": round(time.monotonic() - self.started, 2), "event": name,
-            **{k: _plain(v) for k, v in fields.items()}}
+    self._write(name, {k: _plain(v) for k, v in fields.items()})
+
+  def _write(self, name: str, fields: dict) -> None:
+    line = {"t": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "s": round(time.monotonic() - self.started, 2), "event": name, **fields}
     with self.lock:
       if self.closed:
         return
@@ -80,6 +86,21 @@ class GuidanceLog:
     self.received[key] += 1
     if self.received[key] == 1:
       self.event("iap2_first_rx", message=key)
+
+  def raw(self, message_id: int, payload: bytes) -> None:
+    """Every parameter of an iAP2 frame the phone sent, skipping repeats, to learn what an app such as Waze puts on the wire."""
+    with self.lock:
+      if self.raw_count >= RAW_LIMIT or self.raw_last.get(message_id) == payload:
+        return
+      self.raw_last[message_id] = payload
+      self.raw_count += 1
+    try:
+      from openpilot.starpilot.system.carplay.iap2.wire import parse_params
+      params = [[pid, value.hex()[:RAW_HEX]] for pid, value in parse_params(payload)]
+    except Exception:
+      params = None
+    self._write("raw", {"message": f"0x{message_id:04x}", "bytes": len(payload), "params": params,
+                        **({} if params is not None else {"payload": payload.hex()[:RAW_HEX]})})
 
   def source(self, name: str) -> None:
     app = nav_app(name)
