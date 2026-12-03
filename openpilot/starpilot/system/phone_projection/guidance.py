@@ -297,7 +297,7 @@ class HeadUnitGuidance:
 
 
 CARPLAY_SOURCE = 'carPlay'
-ROUTE_GUIDANCE_UPDATE, ROUTE_GUIDANCE_MANEUVER_UPDATE = 0x5201, 0x5202
+ROUTE_GUIDANCE_UPDATE, ROUTE_GUIDANCE_MANEUVER_UPDATE, LANE_GUIDANCE = 0x5201, 0x5202, 0x5204
 ROUTE_NONE, ROUTE_ARRIVED, ROUTE_REROUTING = 0, 2, 5
 
 
@@ -333,6 +333,30 @@ def _iap_uint(value: bytes | None) -> int | None:
   return int.from_bytes(value, 'big') if value else None
 
 
+def _lane_direction(angle: bytes) -> str:
+  degrees = int.from_bytes(angle, 'big', signed=True)
+  if len(angle) != 2 or abs(degrees) > 180:
+    return ''
+  return ('straight', 'slightRight', 'right', 'sharpRight', 'uturn', 'sharpLeft', 'left', 'slightLeft')[round(degrees / 45) % 8]
+
+
+def _carplay_lanes(payload: bytes) -> list:
+  from openpilot.starpilot.system.carplay.iap2.wire import parse_params
+  lanes = {}
+  for pid, group in parse_params(payload):
+    if pid != 2:
+      continue
+    fields = _iap_params(group)
+    index = _iap_uint(fields.get(0))
+    if index is None:
+      continue
+    directions = [direction for key, value in parse_params(group) if key == 2
+                  for offset in range(0, len(value), 2) if (direction := _lane_direction(value[offset:offset + 2]))]
+    lanes[index] = {'active': _iap_uint(fields.get(1)) in (1, 2), 'directions': directions[:4],
+                    'activeDirection': _lane_direction(fields.get(3, b''))}
+  return [lanes[i] for i in sorted(lanes)] if len(lanes) <= 8 else []
+
+
 class CarPlayGuidance(HeadUnitGuidance):
   """CarPlay route guidance (iAP2 0x5201 route and 0x5202 maneuver updates) as phone guidance."""
   def __init__(self, publisher=None, log: Callable[[str], None] = print, trace=None, **kwargs):
@@ -341,6 +365,32 @@ class CarPlayGuidance(HeadUnitGuidance):
     self.current: int | None = None
     self.trace = trace  # GuidanceLog: what the iPhone sent, kept for after the drive
     self.route_state: int | None = None
+    self.app = ''
+    self.supported: bool | None = None
+    self.lane_sets: dict[int, list] = {}
+    self.lane_index: int | None = None
+    self.show_lanes = False
+
+  def _clear_route(self) -> None:
+    self.maneuvers.clear()
+    self.lane_sets.clear()
+    self.current = self.lane_index = None
+    self.show_lanes = False
+    self.step, self.position = {}, {}
+    self._end()
+
+  def payload(self) -> dict:
+    fields = super().payload()
+    if exit_label := self.step.get('exitNumber'):
+      fields['exitNumber'] = exit_label
+      label = exit_label if exit_label.lower().startswith('exit ') else f'Exit {exit_label}'
+      fields['instruction'] = ' · '.join(filter(None, (label, self.step.get('roadName'))))[:500]
+    lane_index = self.step.get('laneIndex')
+    if self.show_lanes and (lane_index is None or lane_index == self.lane_index or self.lane_index is None):
+      lanes = self.lane_sets.get(lane_index if lane_index is not None else self.lane_index)
+      if lanes:
+        fields['lanes'] = lanes
+    return fields
 
   def _note(self, name: str, **fields) -> None:
     if self.trace is not None:
@@ -352,27 +402,52 @@ class CarPlayGuidance(HeadUnitGuidance):
       with self.lock:
         if self.closed:
           return
-        if message_id == ROUTE_GUIDANCE_MANEUVER_UPDATE:
+        if message_id == ROUTE_GUIDANCE_UPDATE:
+          app = _iap_text(params[19]) if 19 in params else self.app
+          if app != self.app:
+            if self.app:
+              self._clear_route()
+            self.app, self.supported = app, None
+            self._note('source_support', source=app, supported=None)
+          if params.get(20) in (b'\x00', b'\x01'):
+            supported = bool(params[20][0])
+            if supported != self.supported:
+              self.supported = supported
+              self._note('source_support', source=app, supported=supported)
+              if not supported:
+                self._clear_route()
+          if 19 in params and self.trace is not None:
+            self.trace.source(app)
+        if self.supported is False:
+          return
+        if message_id == LANE_GUIDANCE:
+          index = _iap_uint(params.get(1))
+          if index is None:
+            return
+          self.lane_sets[index] = _carplay_lanes(payload)
+        elif message_id == ROUTE_GUIDANCE_MANEUVER_UPDATE:
           index, kind = _iap_uint(params.get(1)), _iap_uint(params.get(3))
           if index is None or kind is None:
             return
           maneuver_type, modifier = CARPLAY_MANEUVERS.get(kind, ('', ''))
           self.maneuvers[index] = {'maneuverType': maneuver_type, 'maneuverModifier': modifier,
-                                   'roadName': _iap_text(params.get(4)), 'lanes': []}
+                                   'roadName': _iap_text(params.get(4)), 'exitNumber': _iap_text(params.get(13)),
+                                   'laneIndex': _iap_uint(params.get(12))}
           self._note('maneuver', index=index, appleType=kind, maneuverType=maneuver_type, modifier=modifier,
                      road=_iap_text(params.get(4)), description=_iap_text(params.get(2)), side=_iap_uint(params.get(8)))
         elif message_id == ROUTE_GUIDANCE_UPDATE:
           state = _iap_uint(params.get(1))
-          if 0x13 in params and self.trace is not None:
-            self.trace.source(_iap_text(params.get(0x13)))
+          if 16 in params:
+            self.lane_index = _iap_uint(params[16])
+          if 18 in params:
+            self.show_lanes = params[18] == b'\x01'
           if state is not None and state != self.route_state:
             self.route_state = state
             self._note('route_state', state=state, currentRoad=_iap_text(params.get(3)))
           if state in (ROUTE_NONE, ROUTE_ARRIVED):
             if self.step:
               self._note('route_end', state=state)
-            self.maneuvers, self.current, self.step, self.position = {}, None, {}, {}
-            self._end()
+            self._clear_route()
             return
           if state is not None:
             self.status = STATUS_REROUTING if state == ROUTE_REROUTING else STATUS_ACTIVE
@@ -381,6 +456,8 @@ class CarPlayGuidance(HeadUnitGuidance):
           if current is not None and len(current) >= 2:
             index = int.from_bytes(current[:2], 'big')
             if index != self.current:
+              if self.current is not None and 16 not in params:
+                self.lane_index = None
               self.current, self.position = index, {}
               changed = True
           for pid, key, size in ((10, 'distanceMeters', 4), (7, 'remainingMeters', 4), (6, 'remainingSeconds', 8)):

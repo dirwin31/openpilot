@@ -101,11 +101,14 @@ def test_touches_cross_the_socket():
   receiver, sender = TouchReceiver(path), TouchSender(path)
   try:
     sender.send(Touch("down", 1, 0.25, 0.75))
+    sender.request_picture()
     sender.send(Touch("up", 1, 0.25, 0.75))
+    requests = []
     deadline = time.monotonic() + 1
     got = []
     while len(got) < 2 and time.monotonic() < deadline:
-      got += receiver.drain()
+      got += receiver.drain(lambda: requests.append(1))
+    assert requests == [1]
     assert got == [Touch("down", 1, 0.25, 0.75), Touch("up", 1, 0.25, 0.75)]
   finally:
     sender.close()
@@ -493,3 +496,23 @@ def test_a_stale_carplay_session_closing_keeps_the_new_picture():
   runner.session, runner.pipe = new, pipe
   runner.on_session_closed(old)
   assert runner.session is new and runner.pipe is pipe and runner.state == "active"
+
+
+def test_new_view_can_show_last_picture_without_new_phone_frame(monkeypatch):
+  from uuid import uuid4
+  from msgq.visionipc import VisionIpcClient
+  from openpilot.starpilot.system.phone_projection import video
+
+  name = f"projection-{uuid4().hex}"
+  monkeypatch.setattr(video, 'VIPC_NAME', name)
+  layout = FakeDecoder.layout
+  publisher = VideoPublisher({0: layout})
+  reader = VisionIpcClient(name, 0, conflate=True)
+  for i in range(1, 7):
+    publisher.send(0, layout, bytes([i]) * layout.size)
+  view = VisionIpcClient(name, 0, conflate=True)
+  assert view.connect(True) and view.recv(timeout_ms=0) is None
+  for _ in range(2):
+    publisher.replay(0, reader)
+    frame = view.recv(timeout_ms=100)
+    assert frame is not None and frame.frame_id == 6 and bytes(frame.data)[0] == 6
