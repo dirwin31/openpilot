@@ -53,6 +53,13 @@ class VideoPublisher:
       self.server.send(stream, memoryview(frame)[:expected.size], self.frame_ids[stream], now, now)
     return True
 
+  def replay(self, stream: int, reader) -> None:
+    with self.lock:
+      if reader.is_connected() or reader.connect(False):
+        frame = reader.recv(timeout_ms=0)
+        if frame is not None and frame.frame_id == self.frame_ids[stream]:
+          self.server.send(stream, frame.data, frame.frame_id, reader.timestamp_sof, reader.timestamp_eof)
+
 
 class VideoPipe:
   """Access units in (Annex-B), pictures out. One pipe per phone session."""

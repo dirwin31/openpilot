@@ -69,6 +69,7 @@ def notification_instruction(phone, *, now_ns):
   return {'text': phone['instruction'], 'maneuverType': phone.get('maneuverType', ''),
           'maneuverModifier': phone.get('maneuverModifier', ''),
           'distanceMeters': phone.get('distanceMeters') or 0,
+          **({'lanes': phone['lanes']} if phone.get('lanes') else {}),
           'remainingDistanceMeters': phone.get('remainingMeters') or 0,
           'remainingDurationSeconds': phone.get('remainingSeconds') or 0}, 'notificationGuidance'
 

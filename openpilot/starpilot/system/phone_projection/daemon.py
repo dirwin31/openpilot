@@ -85,6 +85,8 @@ def main() -> int:
   panel = ipc.read_target() or panel_size(device)
   from openpilot.starpilot.system.phone_projection.decoder import nv12_layout
   publisher = VideoPublisher({CARPLAY_STREAM: nv12_layout(*carplay_size(panel)), ANDROID_STREAM: nv12_layout(*android_mode(panel)[1])})
+  from msgq.visionipc import VisionIpcClient
+  pictures = {stream: VisionIpcClient(ipc.VIPC_NAME, stream, conflate=True) for stream in publisher.layouts}
   from openpilot.starpilot.system.phone_projection.bluez import Bluez
   ctx = Context(publisher=publisher, panel=panel, settings=settings, audio=MusicOutput(log=log), bluez=Bluez(), log=log,
                 fps=phone_fps(device))
@@ -106,11 +108,17 @@ def main() -> int:
   log(f"projectiond started panel={panel[0]}x{panel[1]} side={settings().side} audio={settings().audio}")
   last_status = 0.0
   active = None
+
+  def replay_picture():
+    if active is not None and active.frames():
+      stream = CARPLAY_STREAM if active.kind == "carplay" else ANDROID_STREAM
+      publisher.replay(stream, pictures[stream])
+
   try:
     while not ctx.stop.is_set():
       active = next((r for r in runners.values() if r.active), None)
       ctx.showing = active.kind if active is not None else ""
-      pending = touches.drain()
+      pending = touches.drain(replay_picture)
       if pending and active is not None:
         active.touch(pending)
       now = time.monotonic()
