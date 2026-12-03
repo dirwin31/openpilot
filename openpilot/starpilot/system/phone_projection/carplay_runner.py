@@ -22,7 +22,7 @@ from openpilot.starpilot.system.carplay.iap2.session import Iap2Session
 from openpilot.starpilot.system.carplay.iap2.tunnel import TunnelLink
 from openpilot.starpilot.system.carplay.mfi import MfiIdentity
 from openpilot.starpilot.system.phone_projection.bluez import IAP2_UUID, pick_iphone
-from openpilot.starpilot.system.phone_projection.guidance import ROUTE_GUIDANCE_MANEUVER_UPDATE, ROUTE_GUIDANCE_UPDATE, CarPlayGuidance
+from openpilot.starpilot.system.phone_projection.guidance import LANE_GUIDANCE, ROUTE_GUIDANCE_MANEUVER_UPDATE, ROUTE_GUIDANCE_UPDATE, CarPlayGuidance
 from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog
 from openpilot.starpilot.system.phone_projection.ipc import Touch
 from openpilot.starpilot.system.phone_projection.layout import carplay_size, carplay_width_mm
@@ -319,7 +319,7 @@ class CarPlayRunner:
     trace = self.trace
     if trace is not None:
       trace.raw(frame.message_id, frame.payload)
-    if frame.message_id not in (ROUTE_GUIDANCE_UPDATE, ROUTE_GUIDANCE_MANEUVER_UPDATE):
+    if frame.message_id not in (ROUTE_GUIDANCE_UPDATE, ROUTE_GUIDANCE_MANEUVER_UPDATE, LANE_GUIDANCE):
       return
     with self.lock:
       if self.guidance is None:

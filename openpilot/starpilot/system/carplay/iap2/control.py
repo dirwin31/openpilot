@@ -100,7 +100,7 @@ def rejected_messages(frame: Frame) -> set[int] | None:
 def subscriptions() -> list[Frame]:
   return [
     Frame.build(0x5000, Body().group(0, _voids(1, 4, 6, 12, 26)).group(1, _voids(0, 1, 7))),
-    Frame.build(0x5200, Body().u16(0, 42).void(1).void(2)),
+    Frame.build(0x5200, Body().u16(0, 42).void(1).void(2).void(3)),
     Frame.build(0xAE00, _voids(4, 5, 6)),
     Frame.build(0x4157, _voids(0, 4, 5)),
     Frame.build(0x4154, _voids(0, 1, 2, 3, 4, 11)),
