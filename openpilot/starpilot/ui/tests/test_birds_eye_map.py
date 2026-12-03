@@ -317,3 +317,17 @@ def test_heading_eases_across_north():
   clock.t = 100.2
   bearing = underlay.update()[0][1][2]
   assert 359.0 < math.degrees(bearing) < 360.0
+
+
+def test_turn_dead_reckons_along_the_new_course_while_the_view_rotates():
+  clock = _Clock()
+  feed = _Feed(_fix(bearing=0.))
+  underlay = bm.MapUnderlay(reader=_Reader([_north_south_tile()]), feed=feed, clock=clock)
+  underlay.update()
+  clock.t += 0.2
+  feed.fix = _fix(bearing=90., speed=10., at=clock.t - 0.2)
+  underlay.update()
+  assert underlay._car is not None
+  _, _, north, east, heading = underlay._car
+  assert north == pytest.approx(0., abs=1e-8) and east == pytest.approx(2.)
+  assert 45. < math.degrees(heading) < 90.

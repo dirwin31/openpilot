@@ -241,9 +241,7 @@ PLAN_TINT_MIN = 0.4           # m/s^2: a plan braking less than this leaves the 
 PLAN_TINT_FULL = 2.0          # m/s^2: braking this hard turns the path fully warm
 PLAN_SLOW = np.array((255, 176, 46))
 NAV_ARROW = (250, 251, 255)
-NAV_ARROW_LENGTH = 9.0       # m, the turn arrow painted at the maneuver
 NAV_LANE_LENGTH = 5.5        # m, each lane-guidance arrow
-NAV_ARROW_MIN = 10.0         # m: closer than this the turn is under the car; no arrow
 NAV_LANES_AHEAD = 30.0       # m: lane arrows sit this far before the maneuver
 NAV_LANES_RANGE = (15.0, 55.0)
 NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2.2, 'uturn': -2.8,
@@ -258,7 +256,7 @@ MAP_FADE_S = 0.6              # s for the map to fade in or out
 ROUTE_ALPHA = 190             # the navigation route over the map
 ROUTE_WIDTH, ROUTE_STEP, ROUTE_MARGIN = 4.0, 2.0, 0.3  # m: its width, point spacing, and how far it may tuck under the road edge
 EXIT_SIGN = (0, 112, 74)      # the green of a highway exit sign
-EXIT_SIGN_RANGE = (12.0, 400.0)  # m ahead the exit sign is shown
+MANEUVER_LOOKAHEAD_S = 8.0
 MAP_LANE_ALPHA = 0.6          # lane lines added from mapd's lane count, beside the model's: fainter, as inferred
 MAP_LANE_PROB = 0.3           # a model lane line this likely counts as a lane the model already shows
 MAP_LANE_AT = 20.0            # m ahead where the room between the model's outer lines and the road edges is measured
@@ -995,6 +993,15 @@ def _car_mesh(length: float, width: float, fine: bool = True) -> CarMesh:
                  np.einsum('ij,ij->i', normals, centres), np.array(index), tuple(starts))
 
 
+class ManeuverProgress(NamedTuple):
+  key: tuple
+  at: float
+  observed: float
+  distance: float
+  target: float
+  horizon: float
+
+
 class RoadDraw(NamedTuple):
   """Cached ops for one road geometry, in meters on the ground: the road fill, then edges + lane lines."""
   road: list
@@ -1055,6 +1062,9 @@ class BirdsEyeRenderer(Widget):
     self.metric = True
     self.long_control = True
     self.speed_limit_sign = True  # off when the layout's own speed-limit widget draws above the view
+    self._maneuver = None
+    self._maneuver_pin = None
+    self._turn_position = None
     self.navigation = None        # the screen's NavigationDisplay, set by the caller each frame
     self.map_underlay = None      # starpilot.ui.birds_eye_map.MapUnderlay, from the screen that owns one
     self._map_shift = (0.0, 0.0)  # (lateral m, turn rad) that lays the GPS map on the model's road
@@ -1369,6 +1379,8 @@ class BirdsEyeRenderer(Widget):
   def draw(self, rect: rl.Rectangle) -> None:
     from openpilot.starpilot.ui import clip
     view, reference = self._views(rect, self.view_config())
+    self._turn_position = None
+    self._advance_maneuver()
     self._background(rect)
     clip.begin_scissor_mode(rect.x, rect.y, rect.width, rect.height)
     _raw.rlDisableBackfaceCulling()
@@ -1404,6 +1416,7 @@ class BirdsEyeRenderer(Widget):
       if scene.valid:
         self._traffic_controls(scene, rect, view)
         self._curve_label(scene, rect, view)
+      self._turn_chevrons(rect, view)
       self._exit_sign(scene, rect, view)
       self._leads(scene, rect, view, leads)
       self._ego(scene, view)
@@ -1451,6 +1464,7 @@ class BirdsEyeRenderer(Widget):
     if scene.valid:
       self._traffic_controls(scene, rect, view)
       self._curve_label(scene, rect, view)
+    self._turn_chevrons(rect, view)
     self._exit_sign(scene, rect, view)
     self._road_name(rect)
     if cars:
@@ -2153,19 +2167,14 @@ class BirdsEyeRenderer(Widget):
     return ops
 
   def _nav_arrows(self, scene, reference: Reference) -> list:
-    """Ground ops from navigation: a turn arrow on the path at the maneuver, and before it one arrow per lane
-    spread across the road, the lanes to be in bright."""
-    nav = self.navigation
-    if nav is None or getattr(nav, 'arrived', False) or not math.isfinite(getattr(nav, 'distance_m', math.nan)):
+    """Paint lane-specific guidance on the approach to the maneuver."""
+    if self._maneuver is None:
       return []
+    nav = self.navigation
     a = self.opacity
-    far = min(scene.draw_distance, reference.view.x_max) - NAV_ARROW_LENGTH
+    far = min(scene.draw_distance, reference.view.x_max)
     ops = []
-    x = nav.distance_m + EGO_FRONT
-    bend = nav_bend(nav.modifier)
-    if nav.maneuver_type not in NAV_NO_ARROW and bend is not None and bend != 0.0 and NAV_ARROW_MIN < x < far:
-      ops += _arrow(x - NAV_ARROW_LENGTH / 2, self._lateral_at(scene, x), self._road_heading(scene, x), bend,
-                    NAV_ARROW_LENGTH, _rgba(NAV_ARROW, 215 * a))
+    x = self._maneuver.distance + EGO_FRONT
     lanes = list(getattr(nav, 'lanes', ()) or ())
     lane_x = x - NAV_LANES_AHEAD
     if 2 <= len(lanes) <= 6 and len(scene.edges) == 2 and NAV_LANES_RANGE[0] < lane_x < min(NAV_LANES_RANGE[1], far):
@@ -2212,6 +2221,61 @@ class BirdsEyeRenderer(Widget):
     ty = float(pts[:, 1].mean()) - h / 2
     self._outlined(text, size, round(tx), round(ty), rgb)
 
+  def _advance_maneuver(self):
+    """Advance sparse navigation distances with odometry and ease in new observations."""
+    nav = self.navigation
+    raw = getattr(nav, 'distance_m', math.nan)
+    if nav is None or not math.isfinite(raw) or raw < 0 or nav.arrived or not getattr(nav, 'distance_known', True):
+      self._maneuver = self._maneuver_pin = None
+      return
+    key = (nav.key, nav.text, nav.maneuver_type, nav.modifier, nav.exit, id(nav.route))
+    now = self.clock()
+    speed = max(0., self.scene.v_ego or 0.)
+    old = self._maneuver
+    if old is None or key != old.key or not 0 <= now - old.at < 1 or raw - old.observed > max(30., 2 * speed):
+      distance = target = raw
+      horizon = 0.
+      self._maneuver_pin = None
+    else:
+      dt = now - old.at
+      horizon = old.horizon
+      target = raw if raw != old.observed else max(0., old.target - speed * dt)
+      predicted = max(0., old.distance - speed * dt)
+      distance = predicted + (target - predicted) * -math.expm1(-dt / 0.45)
+    lookahead = max(15., MANEUVER_LOOKAHEAD_S * speed) if speed > 0.5 else 55.
+    if not horizon and distance <= lookahead:
+      horizon = lookahead
+    self._maneuver = ManeuverProgress(key, now, raw, distance, target, horizon)
+
+  def _turn_chevrons(self, rect, view):
+    """Draw four rounded violet chevrons at the navigation turn."""
+    nav = self.navigation
+    if self._maneuver is None or nav is None:
+      return
+    bend = nav_bend(nav.modifier)
+    distance = self._maneuver.distance
+    if not bend or nav.maneuver_type in NAV_NO_ARROW or nav.exit or nav.maneuver_type == 'off ramp':
+      return
+    if not self._maneuver.horizon or distance <= 1:
+      return
+    x, y = self._turn_position if self._turn_position is not None else (distance + EGO_FRONT, 0.)
+    if x < 1:
+      return
+    cx, cy = bem.car_to_widget([[x, y, 2.5]], rect, view=view)[0]
+    h = float(np.clip(2.0 * bem.scale_at(x, view), rect.height * 0.012, rect.height * 0.055))
+    cy = max(rect.y + h + 2, cy)
+    side = math.copysign(1., bend)
+    for width, rgb, alpha in ((0.38, (115, 53, 196), 205), (0.21, (184, 114, 255), 250), (0.08, (241, 215, 255), 255)):
+      color = _color(rgb, alpha * self.opacity)
+      for i in range(4):
+        px = cx + (i - 1.5) * h * 0.68
+        tip = rl.Vector2(px + side * h * 0.28, cy)
+        for end in (-1, 1):
+          tail = rl.Vector2(px - side * h * 0.28, cy + end * h * 0.8)
+          shoulder = rl.Vector2(px - side * h * 0.12, cy + end * h * 0.54)
+          nose = rl.Vector2(tip.x, cy + end * h * 0.16)
+          rl.draw_spline_segment_bezier_cubic(tail, shoulder, nose, tip, max(1., h * width), color)
+
   def _exit_sign(self, scene, rect, view) -> None:
     """A green 'EXIT 42' sign on a post at the road edge where navigation's exit leaves, while it is in view."""
     nav = self.navigation
@@ -2221,9 +2285,13 @@ class BirdsEyeRenderer(Widget):
     maneuver = getattr(nav, 'maneuver_type', '').lower().replace('_', ' ').replace('-', ' ')
     if not number and maneuver != 'off ramp':
       return
-    x = nav.distance_m + EGO_FRONT
-    if not (EXIT_SIGN_RANGE[0] < x < min(EXIT_SIGN_RANGE[1], view.x_max)):
+    if self._maneuver is None:
       return
+    distance = self._maneuver.distance
+    horizon = self._maneuver.horizon
+    if not horizon or distance <= 0.5:
+      return
+    x = EGO_FRONT + distance * min(1., (view.x_max - EGO_FRONT) / horizon)
     side = -1 if (nav_bend(nav.modifier) or 1.0) < 0 else 1
     edge = scene.edges[0 if side < 0 else 1] if len(scene.edges) == 2 else None
     y = bem.lateral_at(scene.grid, edge, x, math.nan) if edge is not None else math.nan
@@ -2236,8 +2304,7 @@ class BirdsEyeRenderer(Widget):
     w, h = self.text.measure(text, size)
     pad, post = 0.35 * h, 0.9 * h
     box = rl.Rectangle(float(foot[0]) - w / 2 - pad, float(foot[1]) - post - h - 2 * pad, w + 2 * pad, h + 2 * pad)
-    if box.x < rect.x or box.x + box.width > rect.x + rect.width:
-      return
+    box.x = float(np.clip(box.x, rect.x + 3, rect.x + rect.width - box.width - 3))
     box.y = max(box.y, rect.y + 6)
     a = self.opacity
     rl.draw_rectangle(int(foot[0]) - 1, int(box.y + box.height), 3, int(post), _color((200, 204, 212), 230 * a))
@@ -2608,6 +2675,15 @@ class BirdsEyeRenderer(Widget):
         self._route_lock = 0.0
     if self._route_lock:
       placed = [(bew.shift_near_car(car, self._route_lock), dash) for car, dash in placed]
+    if self._maneuver is not None and self._maneuver.horizon and nav_bend(getattr(self.navigation, 'modifier', None)):
+      if self._maneuver_pin is None or self._maneuver_pin[0] is not anchor:
+        pin = bew.maneuver_point([car for car, _ in placed], self._maneuver.distance)
+        if pin is not None:
+          from openpilot.starpilot.ui.birds_eye_map import pose_matrix
+          matrix = pose_matrix(*pose, lateral=lateral, turn=turn)
+          self._maneuver_pin = anchor, (pin - matrix[:2, 3]) @ matrix[:2, :2]
+      if self._maneuver_pin is not None and self._maneuver_pin[0] is anchor:
+        self._turn_position = to_car(self._maneuver_pin[1], *pose, lateral, turn)
     aligned = self._map_locked and any(np.any((np.abs(car[:, 0]) < 4) & (np.abs(car[:, 1]) < 6)) for car, _ in placed)
     rgb = GPU_ROUTE_RGB if aligned else (245, 185, 91)
     rgba = _rgba(rgb, 200 * self.opacity)

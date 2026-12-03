@@ -521,18 +521,41 @@ def test_nav_bend_reads_both_spellings():
   assert nav_bend('straight') == 0.0 and nav_bend('none') is None and nav_bend(None) is None
 
 
-def test_a_turn_arrow_sits_on_the_path_at_the_maneuver_and_points_the_way():
+def test_upright_chevrons_point_toward_the_turn(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   view, reference = _nav_view()
-  view.navigation = _nav(40.0, 'right')
-  points = _fan_points(view._nav_arrows(view.scene, reference))
-  assert points[:, 0].min() == pytest.approx(40.0 + ber.EGO_FRONT - ber.NAV_ARROW_LENGTH / 2, abs=0.6)
-  assert points[:, 1].max() > 2.0 > -0.5 > points[:, 1].min() - 1.0, 'the head reaches right of the path'
-  view.navigation = _nav(40.0, 'left')
-  assert _fan_points(view._nav_arrows(view.scene, reference))[:, 1].min() < -2.0
-  for nav in (_nav(40.0, 'straight'), _nav(40.0, 'right', 'arrive'), _nav(3.0), _nav(40.0, arrived=True), None):
-    view.navigation = nav
-    assert view._nav_arrows(view.scene, reference) == [], nav
+  strokes = []
+  monkeypatch.setattr(ber.rl, 'draw_spline_segment_bezier_cubic', lambda tail, shoulder, nose, tip, width, color:
+                      strokes.append((tip.x - tail.x, nose.x, tip.x, color)))
+  for modifier, sign in [('left', -1), ('right', 1)]:
+    view.navigation = _nav(40., modifier)
+    view._advance_maneuver()
+    view._turn_chevrons(RECT, reference.view)
+    assert len(strokes) == 24
+    assert all(dx * sign > 0 and nose == tip and color.b > color.r > color.g for dx, nose, tip, color in strokes)
+    strokes.clear()
+  view.navigation = None
+  view._advance_maneuver()
+  view._turn_chevrons(RECT, reference.view)
+  assert not strokes
+
+
+def test_exit_progresses_between_fixes_and_eases_updated_distance():
+  from dataclasses import replace
+  view, _ = _nav_view()
+  now = [0.]
+  view.clock = lambda: now[0]
+  view.scene.v_ego = 25.
+  view.navigation = _nav(200., maneuver='off ramp')
+  view._advance_maneuver()
+  for i in range(1, 11):
+    now[0] = i / 10
+    view._advance_maneuver()
+    assert view._maneuver.distance == pytest.approx(200 - 25 * now[0])
+  view.navigation = replace(view.navigation, distance_m=165.)
+  now[0] += 0.1
+  view._advance_maneuver()
+  assert 165 < view._maneuver.distance < 172.5
 
 
 def test_lane_arrows_spread_across_the_road_before_the_maneuver():
@@ -542,6 +565,7 @@ def test_lane_arrows_spread_across_the_road_before_the_maneuver():
   view.scene.edges = [edge * -5.4, edge * 5.4]
   lanes = ((False, ('left',), ''), (True, ('straight', 'right'), 'right'), (False, ('straight',), ''))
   view.navigation = _nav(70.0, 'straight', lanes=lanes)
+  view._advance_maneuver()
   ops = view._nav_arrows(view.scene, reference)
   colours = [op[-1] for op in ops]
   bright = [c for c in colours if c.a > 200]
@@ -549,6 +573,7 @@ def test_lane_arrows_spread_across_the_road_before_the_maneuver():
   xs = _fan_points(ops)[:, 0]
   assert xs.max() < 70.0 + ber.EGO_FRONT - ber.NAV_LANES_AHEAD + ber.NAV_LANE_LENGTH, 'lanes come before the turn'
   view.navigation = _nav(70.0, 'straight', lanes=lanes[:1])
+  view._advance_maneuver()
   assert view._nav_arrows(view.scene, reference) == [], 'one lane is no guidance'
 
 
@@ -584,16 +609,19 @@ def test_exit_sign_uses_navigation_range_and_accepts_unnumbered_off_ramps(monkey
   monkeypatch.setattr(ber.rl, 'draw_rectangle_rounded', lambda *args: None)
   monkeypatch.setattr(ber.rl, 'draw_rectangle', lambda *args: None)
   view.navigation = replace(_nav(50.0, 'slight right', 'off ramp'), exit='42')
+  view._advance_maneuver()
   view._exit_sign(view.scene, RECT, reference.view)
   assert drawn == ['EXIT 42']
   view.scene.draw_distance = 20.0
   view.navigation = _nav(50.0, 'slight right', 'off ramp')
   drawn.clear()
+  view._advance_maneuver()
   view._exit_sign(view.scene, RECT, reference.view)
   assert drawn == ['EXIT']
-  for nav in (_nav(50.0, 'right', 'turn'), replace(_nav(5.0), exit='42'), replace(_nav(50.0, arrived=True), exit='42')):
+  for nav in (_nav(50.0, 'right', 'turn'), replace(_nav(0.0), exit='42'), replace(_nav(50.0, arrived=True), exit='42')):
     drawn.clear()
     view.navigation = nav
+    view._advance_maneuver()
     view._exit_sign(view.scene, RECT, reference.view)
     assert drawn == [], nav
 
@@ -648,3 +676,17 @@ def test_route_matches_offset_road_and_ignores_cross_street():
   np.testing.assert_allclose(matched, route + [0., 3.])
   unmatched, = BirdsEyeRenderer._match_route([route], [crossing])
   np.testing.assert_array_equal(unmatched, route)
+
+
+def test_turn_marker_stays_at_the_same_map_point_as_the_car_moves():
+  from dataclasses import replace
+  view, reference = _nav_view()
+  view.navigation = _nav(30.)
+  view._advance_maneuver()
+  anchor = SimpleNamespace(lines=[(0, np.array([[-10., 0.], [20., 0.], [20., 40.]]))])
+  view._route_ops(view.scene, anchor, (0., 0., 0.), 0., 0., reference.view.x_max)
+  initial = view._turn_position.copy()
+  view.navigation = replace(view.navigation, distance_m=20.)
+  view._advance_maneuver()
+  view._route_ops(view.scene, anchor, (5., 0., 0.), 0., 0., reference.view.x_max)
+  np.testing.assert_allclose(view._turn_position, initial - [5., 0.], atol=1e-6)

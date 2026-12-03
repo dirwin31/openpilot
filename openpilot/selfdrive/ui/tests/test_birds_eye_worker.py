@@ -136,3 +136,17 @@ def test_superseded_route_result_is_discarded():
   finally:
     finish.set()
     job.close()
+
+
+def test_parallel_lane_split_keeps_a_straight_route_straight():
+  line = np.column_stack((np.arange(0., 200., 2.), np.zeros(100)))
+  roads = np.array([[[0., 3.], [60., 3.]], [[60., -3.], [110., -3.]], [[110., 3.], [200., 3.]]])
+  matched, = bew.match_route([line], [roads], 2.)
+  np.testing.assert_allclose(matched[:, 1], 3., atol=1e-6)
+
+
+def test_turn_pin_follows_route_length_around_a_corner():
+  line = np.array([[-5., 0.], [20., 0.], [20., -40.]])
+  np.testing.assert_allclose(bew.maneuver_point([line], 30.), [20., -10.])
+  np.testing.assert_allclose(bew.maneuver_point([line - [5., 0.]], 25.), [15., -10.])
+  assert bew.maneuver_point([line], 100.) is None
