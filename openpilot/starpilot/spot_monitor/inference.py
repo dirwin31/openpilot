@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import stat
+import time
 
 import numpy as np
 
@@ -79,6 +80,7 @@ class VASMInference:
   def __init__(self, model_path: Path, *, cv2_module=None, dsp_factory=None, confirmation_range: tuple[float, float] | None = None, shadow=None):
     if confirmation_range is not None and not 0 <= confirmation_range[0] < confirmation_range[1] <= 1:
       raise ValueError("Invalid V-ASM CPU confirmation range")
+    self.last_timing: dict[str, float | str] = {}
     self.shadow = shadow
     self.confirmation_range = confirmation_range
     self.dsp_factory = dsp_factory
@@ -138,21 +140,33 @@ class VASMInference:
   def infer_nv12(self, frame: np.ndarray, *, width: int, height: int, annotation: Annotation, side: str,
                  frame_id: int | None = None, source_mono_ns: int | None = None,
                  confirmation_range: tuple[float, float] | None = None) -> float | None:
+    timing = self.last_timing = {}
     if self.net is None:
       return None
     try:
       # The network was constructed from verified bytes, not a pathname.
       # Later file changes cannot alter this loaded network; reloading
       # requires a new exact-hash verification in load().
+      started = time.monotonic_ns()
       blob = prepare_nv12(frame, width=width, height=height, annotation=annotation, side=side, cv2_module=self.cv2)
+      prepared = time.monotonic_ns()
+      timing["prepare_ms"] = (prepared - started) / 1e6
+      timing["backend"] = "cpu"
       if self.dsp is not None:
         try:
           dsp_score = _score(self.dsp, blob)
+          timing["dsp_ms"] = (time.monotonic_ns() - prepared) / 1e6
+          timing["backend"] = "dsp"
           if not needs_cpu_confirmation(dsp_score, confirmation_range or self.confirmation_range):
             return dsp_score
+          timing["backend"] = "dsp_cpu_confirmation"
         except Exception as error:
+          timing["dsp_ms"] = (time.monotonic_ns() - prepared) / 1e6
+          timing["backend"] = "cpu_after_dsp_error"
           self._disable_dsp(error)
+      cpu_start = time.monotonic_ns()
       score = _score(self.net, blob)
+      timing["cpu_ms"] = (time.monotonic_ns() - cpu_start) / 1e6
       if self.shadow is not None:
         self.shadow.submit(blob, side, score, frame_id, source_mono_ns)
       return score

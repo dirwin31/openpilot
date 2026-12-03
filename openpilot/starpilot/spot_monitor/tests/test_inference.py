@@ -253,6 +253,9 @@ def test_dsp_confirmation_uses_same_blob_and_keeps_worker_available(tiny_model):
     dsp.output = np.array([[1.0 - score, score, 0.0]])
     actual = model.infer_nv12(frame, width=32, height=32, annotation=annotation, side="left")
     assert actual == pytest.approx(expected)
+    assert model.last_timing["backend"] == ("dsp_cpu_confirmation" if confirm else "dsp")
+    assert ("cpu_ms" in model.last_timing) == confirm
+    assert {"prepare_ms", "dsp_ms"} <= model.last_timing.keys()
     assert (cpu.blob is dsp.blob) == confirm
     assert model.dsp is dsp and not model.dsp_error
   cpu.blob = None
