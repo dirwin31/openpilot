@@ -103,6 +103,12 @@ class TouchSender:
     except OSError:
       pass
 
+  def request_picture(self) -> None:
+    try:
+      self.sock.sendto(b"picture", self.path)
+    except OSError:
+      pass
+
   def close(self) -> None:
     self.sock.close()
 
@@ -122,13 +128,17 @@ class TouchReceiver:
   def fileno(self) -> int:
     return self.sock.fileno()
 
-  def drain(self) -> list[Touch]:
+  def drain(self, on_picture=None) -> list[Touch]:
     touches = []
     while True:
       try:
         data = self.sock.recv(256)
       except (BlockingIOError, OSError):
         return touches
+      if data == b"picture":
+        if on_picture is not None:
+          on_picture()
+        continue
       try:
         kind, pointer, x, y = json.loads(data)
         if kind in TOUCH_KINDS:

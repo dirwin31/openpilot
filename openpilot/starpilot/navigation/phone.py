@@ -14,7 +14,7 @@ UNMATCHED_STEP_NS = 300_000_000_000   # an iPhone step the map cannot place (ram
 MAX_RETIRED_SESSIONS = 256
 PATH = '/api/companion/navigation'
 FIELDS = {'session', 'sequence', 'active', 'ageMs', 'instruction', 'maneuverType', 'maneuverModifier', 'distanceMeters',
-          'roadName', 'exitNumber', 'destination', 'source', 'remainingMeters', 'remainingSeconds', 'untilPassed', 'ancsLink'}
+          'roadName', 'exitNumber', 'destination', 'source', 'remainingMeters', 'remainingSeconds', 'untilPassed', 'ancsLink', 'lanes'}
 TOTAL_LIMITS = {'remainingMeters': 20_000_000, 'remainingSeconds': 604_800}
 TYPES = {'', 'turn', 'continue', 'on ramp', 'off ramp', 'fork', 'merge', 'roundabout', 'arrive'}
 MODIFIERS = {'', 'left', 'right', 'straight', 'slightLeft', 'slightRight', 'sharpLeft', 'sharpRight', 'uturn'}
@@ -106,6 +106,12 @@ def validate_payload(payload):
     raise ValueError('Invalid navigation session')
   if any(key in payload and (not isinstance(payload[key], str) or len(payload[key]) > 500) for key in ('roadName', 'exitNumber', 'destination')):
     raise ValueError('Invalid road or exit')
+  lanes = payload.get('lanes', [])
+  if (not isinstance(lanes, list) or len(lanes) > 8 or
+      any(not isinstance(lane, dict) or set(lane) != {'active', 'directions', 'activeDirection'} or type(lane['active']) is not bool or
+          not isinstance(lane['directions'], list) or len(lane['directions']) > 4 or
+          any(not isinstance(d, str) or d not in MODIFIERS for d in [*lane['directions'], lane['activeDirection']]) for lane in lanes)):
+    raise ValueError('Invalid navigation lanes')
   if type(payload.get('untilPassed', False)) is not bool:
     raise ValueError('Invalid navigation step')
   age = payload.get('ageMs')
