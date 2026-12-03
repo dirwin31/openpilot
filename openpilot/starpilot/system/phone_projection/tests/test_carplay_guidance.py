@@ -220,3 +220,32 @@ def test_guidance_log_keeps_raw_frames_without_repeats(tmp_path):
   assert len(raw) == 2
   assert raw[0]["message"] == "0x5201" and raw[0]["params"] == [[1, "01"]]
   assert raw[1]["params"] is None and raw[1]["payload"] == "00"
+
+
+def test_source_capability_changes_with_app(unit):
+  guidance, path = unit
+  guidance.handle_frame(*maneuver(0, 2, 'Main St'))
+  guidance.handle_frame(g.ROUTE_GUIDANCE_UPDATE, Body().string(19, 'Maps').u8(20, 1).u16_list(13, [0]).encode())
+  assert guidance.supported is True and read_phone_navigation(time.monotonic_ns(), path)
+  guidance.handle_frame(g.ROUTE_GUIDANCE_UPDATE, Body().string(19, 'Waze').u8(20, 0).encode())
+  guidance.handle_frame(*route(current=[0]))
+  assert guidance.supported is False and read_phone_navigation(time.monotonic_ns(), path) is None
+  guidance.handle_frame(g.ROUTE_GUIDANCE_UPDATE, Body().string(19, 'Maps').encode())
+  assert guidance.supported is None and not guidance.maneuvers
+
+
+def test_lane_set_and_exit_reach_navigation_card(unit):
+  guidance, path = unit
+  left = Body().u16(0, 0).u8(1, 0).add(2, (-90).to_bytes(2, 'big', signed=True))
+  right = Body().u16(0, 1).u8(1, 2).u16(2, 0).u16(2, 45).u16(3, 45)
+  guidance.handle_frame(g.LANE_GUIDANCE, Body().u16(1, 8).group(2, right).group(2, left).encode())
+  guidance.handle_frame(g.ROUTE_GUIDANCE_MANEUVER_UPDATE, Body().u16(1, 1).u8(3, 23).u16(12, 8).string(13, '42A').encode())
+  guidance.handle_frame(g.ROUTE_GUIDANCE_UPDATE, Body().u16_list(13, [1]).u16(16, 8).u8(18, 1).encode())
+  now = time.monotonic_ns()
+  phone = read_phone_navigation(now, path)
+  instruction = select_navigation({'status': 'noDestination'}, phone, now_ns=now, drive_id=now - 1)['instruction']
+  assert instruction['text'] == 'Exit 42A'
+  assert instruction['lanes'] == [{'active': False, 'directions': ['left'], 'activeDirection': ''},
+                                  {'active': True, 'directions': ['straight', 'slightRight'], 'activeDirection': 'slightRight'}]
+  guidance.handle_frame(g.ROUTE_GUIDANCE_UPDATE, Body().u8(18, 0).encode())
+  assert 'lanes' not in read_phone_navigation(time.monotonic_ns(), path)

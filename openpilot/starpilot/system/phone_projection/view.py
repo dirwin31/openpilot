@@ -104,6 +104,7 @@ class PhoneView:
     self.shown_at: float | None = None  # set only by split(): the 3X slides the phone half in
     self.last_active = 0.0
     self.side = "right"
+    self.picture_request_at = 0.0
 
   # ---- layout --------------------------------------------------------------------------------------------
   def refresh(self) -> dict:
@@ -146,8 +147,13 @@ class PhoneView:
       crop = status.get("crop")
       camera.crop = tuple(crop) if isinstance(crop, list) and len(crop) == 4 else None
       camera.render(rl.Rectangle(rect.x, rect.y, rect.width, rect.height))
-      if camera.picture is not None:
+      if camera.picture is not None and camera.stream_type == stream:
+        self.picture_request_at = 0.0
         return
+      now = time.monotonic()
+      if now - self.picture_request_at >= 1.0:
+        self.picture_request_at = now
+        self.sender.request_picture()
       self._message(rect, status.get("phone") or "Phone", status.get("message") or "Starting…")
       return
     if self.camera is not None:
