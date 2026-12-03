@@ -160,14 +160,61 @@ class HeadUnitGuidance:
     self.published: tuple[dict, int] | None = None  # (fields without ageMs, observed ns)
     self.ticking = False  # one keep-alive timer chain at a time
     self.closed = False
+    self.trace = None  # GuidanceLog: what the phone sent, kept for after the drive
+    self.held = False  # another live guidance producer has the handoff
+    self.unmapped: set[int] = set()  # Android maneuver numbers with no phone-guidance word
+    self.legacy_turn: tuple | None = None
 
   # ---- from the phone -------------------------------------------------------------------------------------
+  def _note(self, name: str, /, **fields) -> None:
+    if self.trace is not None:
+      self.trace.event(name, **fields)
+
+  def _observe(self, kind: int, data: bytes, fields: dict) -> None:
+    """What the phone sent, for the drive log; never changes guidance."""
+    trace = self.trace
+    if trace is None:
+      return
+    trace.rx(kind)
+    trace.proto(kind, data)
+    if kind == NAV_STATUS:
+      status = signed(one(fields, 1, 0) or 0)
+      if status != self.status:
+        self._note('status', status=status, previous=self.status)
+    elif kind == NAV_STATE:
+      steps = _messages(fields, 1)
+      step = steps[0] if steps else {}
+      maneuvers, roads = _messages(step, 1), _messages(step, 2)
+      raw = one(maneuvers[0], 1, 0) if maneuvers else 0
+      kind_name, modifier = maneuver(raw)
+      if raw and not kind_name:
+        self.unmapped.add(int(raw))
+      detail = {'androidType': raw, 'maneuverType': kind_name, 'modifier': modifier, 'road': _text(roads[0], 1) if roads else '',
+                'lanes': len(_messages(step, 3)), 'steps': len(steps)}
+      if (kind_name, modifier, detail['road']) != tuple(self.step.get(k) for k in ('maneuverType', 'maneuverModifier', 'roadName')):
+        self._note('state', **detail)
+    elif kind == NAV_TURN:
+      # The older turn message: field numbering for event/side is not certain, so both are kept raw.
+      image = one(fields, 4)
+      turn = (_text(fields, 1), one(fields, 2), one(fields, 3), one(fields, 5), one(fields, 6))
+      if turn != self.legacy_turn:
+        self.legacy_turn = turn
+        self._note('turn', road=turn[0], f2=turn[1], f3=turn[2], number=turn[3], angle=turn[4],
+                   image=len(image) if isinstance(image, bytes) else 0, modern=self.modern)
+    elif kind in (NAV_DISTANCE, NAV_POSITION) and trace.distance_due():
+      detail = parse_position(data) if kind == NAV_POSITION else {'distanceMeters': one(fields, 1), 'seconds': one(fields, 2)}
+      self._note('distance' if kind == NAV_POSITION else 'turn_distance', **detail)
+
   def handle(self, kind: int, data: bytes) -> None:
     try:
       fields = parse_fields(data)
       with self.lock:
         if self.closed:
           return
+        try:
+          self._observe(kind, data, fields)
+        except Exception as error:  # the log never costs guidance
+          self.log(f"phone guidance: log failed: {type(error).__name__}: {error}")
         if kind == NAV_STATUS:
           self.status = signed(one(fields, 1, 0) or 0)
           if self.status == STATUS_INACTIVE:
@@ -195,9 +242,17 @@ class HeadUnitGuidance:
         else:
           return
         if self.status != STATUS_REROUTING and self.step:
+          was = self.published is not None
           self._publish()
+          if (self.published is not None) != was and self.trace is not None:
+            if self.published is not None:
+              self.trace.published += 1
+            self._note('navigation' if self.published is not None else 'navigation_refused')
     except (ValueError, TypeError) as error:
       self.log(f"phone guidance: unreadable message {kind:#x}: {error}")
+
+  def summary(self) -> dict:
+    return {'modern': self.modern, 'unmapped': sorted(self.unmapped), 'sessions': self.sessions}
 
   # ---- to the handoff ----------------------------------------------------------------------------------------
   def payload(self) -> dict:
@@ -227,8 +282,14 @@ class HeadUnitGuidance:
     now = self.clock()
     # Another guidance producer that is live keeps the handoff; ours resumes once it goes quiet.
     if self._foreign(now):
+      if not self.held:
+        self.held = True
+        self._note('held_by_other')
       self.published = None
       return
+    if self.held:
+      self.held = False
+      self._note('handoff_free')
     if self.session is None or self._retired():
       if self.sessions >= MAX_SESSIONS:
         return
