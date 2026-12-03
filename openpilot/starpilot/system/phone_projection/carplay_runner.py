@@ -316,6 +316,9 @@ class CarPlayRunner:
       tunnel.feed(data)
 
   def _route_frame(self, frame) -> None:
+    trace = self.trace
+    if trace is not None:
+      trace.raw(frame.message_id, frame.payload)
     if frame.message_id not in (ROUTE_GUIDANCE_UPDATE, ROUTE_GUIDANCE_MANEUVER_UPDATE):
       return
     with self.lock:
