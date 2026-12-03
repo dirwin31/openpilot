@@ -1,7 +1,9 @@
+import subprocess
 import threading
 import weakref
 
 import numpy as np
+import pytest
 
 from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
 
@@ -10,6 +12,22 @@ WIDTHS = {0: 11.0, 2: 6.5}
 
 def _bend():
   return np.array([(x, 0.002 * max(x, 0.0) ** 2) for x in np.arange(-150.0, 150.0, 5.0)])
+
+
+def test_helper_survives_idle_gap_and_exits_when_parent_pipe_closes():
+  helper = bew.GeometryHelper()
+  try:
+    helper.call('map_cells', (), WIDTHS)
+    process = helper._process
+    # Cached geometry can leave the helper idle between requests.
+    with pytest.raises(subprocess.TimeoutExpired):
+      process.wait(timeout=31)
+    helper.call('map_cells', (), WIDTHS)
+    assert helper._process is process
+    process.stdin.close()
+    assert process.wait(timeout=5) == 0
+  finally:
+    helper.close()
 
 
 def test_helper_process_builds_the_same_cells_and_restarts_after_exiting():
