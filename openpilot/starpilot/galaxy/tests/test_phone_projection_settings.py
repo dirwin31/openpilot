@@ -91,8 +91,23 @@ def test_onroad_disconnect_targets_only_home_station():
                                         ('wlan0', 'Tether', 'ap', False)]:
     cli = Mock()
     cli.call.side_effect = [f'{device}:802-11-wireless:{uuid}:{name}', mode, '']
-    disconnect_home(cli)
+    assert disconnect_home(cli) == ([uuid] if disconnect else [])
     assert (('connection', 'down', 'uuid', uuid) in [call.args for call in cli.call.call_args_list]) == disconnect
+
+
+def test_rejoin_home_brings_back_parked_networks_and_gives_up_eventually():
+  from unittest.mock import Mock
+  from openpilot.starpilot.galaxy.hotspot_daemon import REJOIN_ATTEMPTS, rejoin_home
+  home, gone = '11111111-1111-1111-1111-111111111111', '22222222-2222-2222-2222-222222222222'
+  cli = Mock()
+  cli.call.side_effect = lambda *args, **kwargs: (_ for _ in ()).throw(OSError('no network')) if gone in args else ''
+  parked = {home: 0, gone: 0}
+  rejoin_home(cli, parked)
+  assert parked == {gone: 1}
+  assert cli.call.call_args_list[0].args == ('connection', 'up', 'uuid', home, '--wait', '20')
+  for _ in range(REJOIN_ATTEMPTS):
+    rejoin_home(cli, parked)
+  assert parked == {}
 
 
 @pytest.mark.parametrize("started", [True, False])
