@@ -132,7 +132,7 @@ class IsolatedSegmentSummary:
     return result
 
 
-def _die_with_parent() -> None:
+def die_with_parent() -> None:
   try:
     import ctypes
     ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
@@ -175,7 +175,7 @@ def _job(request: dict, parent: int):
 
 def main() -> int:
   parent = os.getppid()
-  _die_with_parent()
+  die_with_parent()
   if parent == 1:
     return 1
   try:
