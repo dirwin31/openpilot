@@ -207,3 +207,16 @@ def test_guidance_log_keeps_only_the_newest_files(tmp_path):
   assert len(files) == 3 and "carplay-20260104-000000.jsonl" in files
   log.event("after_close")
   assert "after_close" not in log.path.read_text()
+
+
+def test_guidance_log_keeps_raw_frames_without_repeats(tmp_path):
+  trace = GuidanceLog("iPhone", directory=tmp_path)
+  body = Frame.build(0x5201, Body().u8(1, 1)).payload
+  trace.raw(0x5201, body)
+  trace.raw(0x5201, body)
+  trace.raw(0x5201, b'\x00')
+  lines = [json.loads(line) for line in trace.path.read_text().splitlines()]
+  raw = [line for line in lines if line["event"] == "raw"]
+  assert len(raw) == 2
+  assert raw[0]["message"] == "0x5201" and raw[0]["params"] == [[1, "01"]]
+  assert raw[1]["params"] is None and raw[1]["payload"] == "00"
