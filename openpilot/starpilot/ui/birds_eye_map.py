@@ -355,7 +355,7 @@ class MapUnderlay:
       target = math.radians(fix.bearing)
       delta = math.remainder(target - (self._bearing or 0.0), math.tau)
       dt = max(0.0, now - self._bearing_at)
-      self._bearing = target if self._bearing is None else self._bearing + delta * -math.expm1(-dt / 0.55)
+      self._bearing = target if self._bearing is None else self._bearing + delta * -math.expm1(-dt / (0.18 if abs(delta) > math.radians(15) else 0.55))
     self._bearing_at = now
     if self._bearing is None:
       self._car = None
@@ -372,11 +372,13 @@ class MapUnderlay:
     b = self._bearing
     ahead = speed * min(max(now - fix.monotonic, 0.0), MAX_DEAD_RECKON_S)
     wx, wy = world_xy(fix.latitude, fix.longitude)
-    self._car = (wx, wy, ahead * math.cos(b), ahead * math.sin(b), b)
+    course = math.radians(fix.bearing) if fix.bearing is not None and math.isfinite(fix.bearing) and speed >= MIN_BEARING_SPEED else b
+    dn, de = ahead * math.cos(course), ahead * math.sin(course)
+    self._car = (wx, wy, dn, de, b)
     placed = []
     for anchor in list(self.geometry.values()):
-      north = (anchor.y - wy) * anchor.meters + ahead * math.cos(b)
-      east = (wx - anchor.x) * anchor.meters + ahead * math.sin(b)
+      north = (anchor.y - wy) * anchor.meters + dn
+      east = (wx - anchor.x) * anchor.meters + de
       # Distance from the car to the tile's square: north in [-meters, 0], east in [0, meters].
       gap = math.hypot(max(north, 0.0, -anchor.meters - north), max(-east, 0.0, east - anchor.meters))
       if gap < NEAR_M:
