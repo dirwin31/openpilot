@@ -361,14 +361,17 @@ class VASMRuntime:
         self.last_model_attempt_ns = self.mono_clock()
         self._reset("stale", now_ns)
         return None
+      checks_started = self.mono_clock()
       self.messages.update(0)
       saved_current = self._settings_current()
       after = self.pair_clock()
+      timing = dict(getattr(self.model, "last_timing", {}), side=side,
+                    entry_age_ms=(pair[1] - eof_boot_ns) / 1e6, checks_ms=(self.mono_clock() - checks_started) / 1e6)
       if (after is None or abs((after[1] - after[0]) - offset_ns) > RESUME_SKEW_NS or
           not 0 <= after[1] - eof_boot_ns <= SOURCE_TTL_NS):
         self._reset("stale", now_ns, reason="camera_expired_after_inference",
                     frame_age_ms=(after[1] - eof_boot_ns) / 1e6 if after is not None else None,
-                    inference_ms=(self.mono_clock() - pair[0]) / 1e6)
+                    inference_ms=(self.mono_clock() - pair[0]) / 1e6, **timing)
         return None
       if not saved_current or not self._fresh_authority(after[0]):
         self._reset("unavailable", after[0], reason="state_or_settings_after_inference", settings_current=saved_current)
@@ -393,7 +396,7 @@ class VASMRuntime:
                        frame_age_ms=(after[1] - eof_boot_ns) / 1e6, inference_ms=(after[0] - pair[0]) / 1e6,
                        interval_ms=interval_ns / 1e6, left_confidence=state.display_left_confidence,
                        right_confidence=state.display_right_confidence,
-                       opencv_version=getattr(self.model.cv2, "__version__", "unknown"))
+                       opencv_version=getattr(self.model.cv2, "__version__", "unknown"), **timing)
       return observation
     except Exception as error:
       self._reset("unavailable", now_ns, reason="exception", detail=str(error), error=True)
