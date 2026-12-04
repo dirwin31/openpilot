@@ -13,7 +13,7 @@ from openpilot.starpilot.system.starport.display_profile import (
 from openpilot.starpilot.system.starport.display_profile import screen_geometry
 from openpilot.starpilot.system.starport.projection_layout import (
   DOCUMENT_KEY, MAX_BYTES, SPLIT_DOCUMENT_PATH, ProjectionLayoutSource, comma_display, decode_layout_for_viewport,
-  decode_split_layout, default_layout_for_viewport, default_split_layout, layout_metadata_for_viewport, split_layout, split_viewport,
+  decode_split_layout, default_layout_for_viewport, default_split_layout, layout_metadata_for_viewport, split_viewport, swapped_layout,
   validate_layout_for_viewport,
 )
 from openpilot.starpilot.ui.appearance_preferences import onroad_appearance
@@ -182,7 +182,7 @@ class ProjectionLayoutOwner:
     viewport = split_viewport(canvas, new)
     try:
       document = decode_split_layout(raw, canvas, old)
-      document = validate_layout_for_viewport(split_layout(document, viewport, round(new.comma.x) - round(old.comma.x)), viewport)
+      document = validate_layout_for_viewport(swapped_layout(document, viewport, old, new), viewport)
     except (ValueError, TypeError, UnicodeError, RecursionError, KeyError):
       return False
     result = commit_exact(self.source, key=DOCUMENT_KEY, max_bytes=MAX_BYTES,
