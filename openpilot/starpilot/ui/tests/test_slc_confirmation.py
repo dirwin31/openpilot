@@ -51,22 +51,28 @@ def test_closed_and_open_card_share_anchor_and_physically_scaled_targets(profile
   after = speed_limit_bounds(profile, opened)
   assert before is not None and after is not None
   assert before[1] == after[1]
-  # The notices are taller than their open buttons; their boxes are transparent.
-  assert before[3] - after[3] == pytest.approx(7 if profile == Profile.COMPACT else 16 * CONFIRMATION_SCALE[profile])
-  assert after[0] <= before[0] < before[2] <= after[2]
   first, last = slc_controls(profile, opened)
-  # Button widths stay at finger size; their height follows the notice they open from.
-  scale, height_scale = PROMPT_SCALE[profile], CONFIRMATION_SCALE[profile]
-  assert (first.bounds[2] - first.bounds[0]) / scale == pytest.approx(180 if profile == Profile.LARGE else 150)
-  assert (first.bounds[3] - first.bounds[1]) / height_scale == pytest.approx(128 if profile == Profile.LARGE else 112)
-  assert (last.bounds[0] - first.bounds[2]) / scale == pytest.approx(12)
-  assert (first.bounds[0] - after[0]) / scale == pytest.approx(8)
-  assert (after[2] - last.bounds[2]) / scale == pytest.approx(8)
   torque = current.customization['layouts'][str(profile)]['torque_bar']
   assert max(before[3], after[3]) <= torque['y']
   if profile == Profile.COMPACT:
+    # The notices are taller than their open buttons; their boxes are transparent.
+    assert before[3] - after[3] == pytest.approx(7)
+    assert after[0] <= before[0] < before[2] <= after[2]
+    scale, height_scale = PROMPT_SCALE[profile], CONFIRMATION_SCALE[profile]
+    assert (first.bounds[2] - first.bounds[0]) / scale == pytest.approx(150)
+    assert (first.bounds[3] - first.bounds[1]) / height_scale == pytest.approx(112)
+    assert (last.bounds[0] - first.bounds[2]) / scale == pytest.approx(12)
+    assert (first.bounds[0] - after[0]) / scale == pytest.approx(8)
+    assert (after[2] - last.bounds[2]) / scale == pytest.approx(8)
     assert after == (148., 8, 476., 160.)
     assert after[0] > 146
+  else:
+    # Large keeps fixed height/width across notice and Full-Card open prompt.
+    assert before[3] == after[3]
+    assert after == (88., 75., 576., 351.)
+    assert after[0] < before[0] and before[2] == after[2]
+    assert first.bounds == (106., 149., 324., 329.)
+    assert last.bounds == (340., 149., 558., 329.)
 
 
 @pytest.mark.parametrize('profile', list(Profile))
@@ -175,7 +181,7 @@ def test_large_confirmation_clears_the_taller_torque_arc_when_sidebar_is_hidden(
 def test_large_sources_cannot_be_clipped_below_a_custom_confirmation():
   doc = default_document()
   doc['speedSources'] = True
-  doc['layouts']['large']['cruise_limits'].update(x=1520, y=790)
+  doc['layouts']['large']['cruise_limits'].update(x=1520, y=750)
   with pytest.raises(ValueError, match='confirmation'):
     validate_document(doc)
   doc['version'] = 11

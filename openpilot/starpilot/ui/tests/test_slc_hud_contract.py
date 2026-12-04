@@ -136,7 +136,8 @@ def test_displayed_proposal_matches_the_decision_during_a_held_override(profile,
                         metric=True, longitudinal_active=True, slc_prompt_open=True)
   font = fonts(profile)
   SpeedLimitWidget(font, profile).render_confirmation(current)
-  assert [call.args[0] for call in foreground_calls(font.draw)] == ['Now: OVERRIDE 128', 'ACCEPT', '120', 'REJECT', 'NEW LIMIT']
+  expected_ctx = 'SET 130 / OVERRIDE 128' if profile == Profile.LARGE else 'Now: OVERRIDE 128'
+  assert [call.args[0] for call in foreground_calls(font.draw)] == [expected_ctx, 'ACCEPT', '120', 'REJECT', 'NEW LIMIT']
   assert resolve_unified_speed(current).override_text == '128'
   action = Action(runtime.session_id, 1, pending.decisionId, pending.presentationId, choice)
   result = tick(runtime, sm, cp, 4, request=action).message.slcState
