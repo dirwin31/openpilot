@@ -162,6 +162,12 @@ class BluetoothPanHttpTest(unittest.TestCase):
     self.assertEqual(self.pan.forgotten, ['AA:BB:CC:DD:EE:FF'])
     self.assertFalse(self.pan.enabled)
 
+    # A hotspot that cannot let go (e.g. driving) never fails the Bluetooth forget itself
+    def refuse(_address):
+      raise BluetoothRejected('Park first', code='park_required')
+    self.pan.forget_peer = refuse
+    self.assertEqual(self.request('/api/bluetooth/action', {'operation': 'forget', 'address': 'AA:BB:CC:DD:EE:FF'}, cookie)[0], 200)
+
     # Retired actions on /api/bluetooth/action stay 400
     self.assertEqual(self.request('/api/bluetooth/action', {'operation': 'pan_connect', 'address': 'AA:BB:CC:DD:EE:FF'}, cookie)[0], 400)
 
