@@ -1304,8 +1304,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
               result['pairing'] = delegated['bluetooth'].get('pairing')
           try:
             result['pan'] = bluetooth_pan_owner().snapshot()
-          except Exception:
-            pass
+          except (OSError, RuntimeError):
+            pass  # the paired list still shows; the hotspot card has its own status route
         except (OSError, RuntimeError):
           self.json(503, {'error': 'Bluetooth is unavailable', 'code': 'unavailable'})
         else:
@@ -3499,8 +3499,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
               forget_app_keys(payload['address'])
               try:
                 bluetooth_pan_owner().forget_peer(payload['address'])
-              except Exception:
-                pass
+              except (OSError, RuntimeError, BluetoothRejected, BluetoothUnavailable):
+                cloudlog.exception('bluetooth pan could not forget the peer')  # reconcile drops an unpaired peer
         except ValueError:
           if self.settings_session() == identity:
             self.json(400, {'error': 'Invalid Bluetooth request'})
