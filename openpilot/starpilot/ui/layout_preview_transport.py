@@ -103,8 +103,9 @@ def _payload(value: object) -> dict:
       road = tuple(source['road']) if 'road' in source and type(source['road']) is list and len(source['road']) == 2 else ()
       if 'road' in source and not road:
         raise ValueError('Invalid projection road')
+      # road rides along so the comma UI's own check of this request fits the same widgets.
       document = {'layout': validate_layout_for_viewport(source['layout'], (canvas['width'], canvas['height'], *road)),
-                  'base': validate_document(source['base'])}
+                  'base': validate_document(source['base']), **({'road': list(road)} if road else {})}
     else:
       document = validate_preview_document(value['document'])
   except (ValueError, TypeError, OverflowError, RecursionError) as error:
