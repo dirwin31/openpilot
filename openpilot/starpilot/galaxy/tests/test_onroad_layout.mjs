@@ -982,6 +982,15 @@ assert.equal(OnroadLayoutPage.components.LayoutWidgetPreview, LayoutWidgetPrevie
 assert.match(OnroadLayoutPage.template, /<LayoutWidgetPreview :widget="widget"/)
 assert.doesNotMatch(OnroadLayoutPage.template, /<LayoutWidgetPreview v-if="!state\.preview\.url"/)
 assert.match(OnroadLayoutPage.template, /<image v-if="nativeBackdropReady" :href="layers\.backdrop\.url"/)
+// The birds-eye road hides the device screen, so the editor draws the border and wordmark over it.
+assert.match(OnroadLayoutPage.template, /<rect v-if="!phoneScreen && sketchFrame" pointer-events="none" data-preview-source="scene-border"/)
+{
+  const sketchFrame = OnroadLayoutPage.computed.sketchFrame
+  const birdsEye = { nativeBackdropReady: true, layout: { road_camera: { display: 'birds_eye' } } }
+  assert.equal(sketchFrame.call(birdsEye), true)
+  assert.equal(sketchFrame.call({ ...birdsEye, layout: { road_camera: { display: 'camera' } } }), false)
+  assert.equal(sketchFrame.call({ nativeBackdropReady: false, layout: {} }), true)
+}
 assert.match(OnroadLayoutPage.template, /:art="layers\.art"/)
 {
   const layers = (art, backdrop, artCache = new Map(), screens = new Map(), profile = "large") =>
