@@ -72,16 +72,26 @@ def audio_format(config: dict) -> tuple:
   return one(config, 1), one(config, 2), one(config, 3)
 
 
-def media_channel(channels: list[dict]) -> tuple[int, int, int] | None:
-  """(channel id, configuration index, codec) of the head unit's 48 kHz/16-bit/stereo media channel, PCM first."""
-  for codec in (CODEC_PCM, CODEC_AAC_LC):
+def audio_channel(channels: list[dict], audio_type: int, codecs: tuple, fmt: tuple) -> tuple[int, int, int] | None:
+  """(channel id, configuration index, codec) of the first offered channel of this type and format, in codec order."""
+  for codec in codecs:
     for channel in channels:
-      if channel.get('media_type') != codec or channel.get('audio_type') != AUDIO_TYPE_MEDIA:
+      if channel.get('media_type') != codec or channel.get('audio_type') != audio_type:
         continue
       for index, config in enumerate(channel.get('audio_configs', [])):
-        if audio_format(config) == (RATE, BITS, CHANNELS):
+        if audio_format(config) == fmt:
           return int(channel['id']), index, codec
   return None
+
+
+def media_channel(channels: list[dict]) -> tuple[int, int, int] | None:
+  """The head unit's 48 kHz/16-bit/stereo media channel, PCM first."""
+  return audio_channel(channels, AUDIO_TYPE_MEDIA, (CODEC_PCM, CODEC_AAC_LC), (RATE, BITS, CHANNELS))
+
+
+def has_sound(data: bytes) -> bool:
+  samples = array.array('h', data[:len(data) - len(data) % 2])
+  return bool(samples) and (max(samples) > SILENCE_LEVEL or min(samples) < -SILENCE_LEVEL)
 
 
 def offered_audio(channels: list[dict]) -> list[dict]:
@@ -291,6 +301,7 @@ class MediaAudio:
     self.source_generation = getattr(source, 'generation', None)
     self.stats: dict[str, Any] = {'chunks_sent': 0, 'acked': 0, 'dropped_ms': 0, 'focus': None}
     self.track_info = None  # MediaStatus for the car's own displays, when the head unit offers it
+    self.guidance: Any = None  # GuidanceAudio; the phone has one audio focus
 
   @classmethod
   def create(cls, session, log, *, source=None, routed: Callable[[], bool] = music_routed, **kwargs):
@@ -364,9 +375,7 @@ class MediaAudio:
         self._send(now)
 
   def _take(self, data: bytes, now: float, cap: int) -> None:
-    usable = len(data) - len(data) % 2
-    samples = array.array('h', data[:usable])
-    if samples and (max(samples) > SILENCE_LEVEL or min(samples) < -SILENCE_LEVEL):
+    if has_sound(data):
       self.last_sound = now
     elif now - self.last_sound > 2.0:
       self.car_paused = False  # the player went quiet; a new press of play may ask for focus again
@@ -426,7 +435,10 @@ class MediaAudio:
     if self.state == 'playing':
       self.session.send(self.channel, AV_STOP_INDICATION)
     if self.state in ('playing', 'focus_wait', 'suspended'):
-      self.session.send(0, AUDIO_FOCUS_REQUEST, field(1, FOCUS_RELEASE))
+      if self.guidance is not None and self.guidance.state == 'playing':
+        self.guidance.adopt_focus()  # a prompt is still speaking; it gives the focus back when it ends
+      else:
+        self.session.send(0, AUDIO_FOCUS_REQUEST, field(1, FOCUS_RELEASE))
     self.unacked, self.pending = 0, []
     self._event('released', reason=reason)
     self._set('ready')
@@ -471,6 +483,8 @@ class MediaAudio:
   def _focus(self, focus, unsolicited) -> None:
     self.stats['focus'] = focus
     self._event('focus', focus=focus, unsolicited=unsolicited)
+    if focus in GAINED and self.state == 'suspended' and self.guidance is not None and self.guidance.state == 'focus_wait':
+      return  # the answer to a navigation prompt's request, not the car giving music back
     if focus in GAINED and self.state in ('focus_wait', 'suspended'):
       self.session_id += 1
       self.unacked, self.pending, self.frames_sent, self.config_slack = 0, [], 0, 0
