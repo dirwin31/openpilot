@@ -341,6 +341,22 @@ def test_radar_lead_without_a_finite_lateral_position_is_not_drawn():
   assert [(found.d_rel, found.y, found.v_rel) for found in leads] == [(50.0, -0.5, 0.0)]
 
 
+
+def test_camera_listed_vehicles_are_drawn_beside_the_leads():
+  from opendbc.car.honda.camera_objects import CAMERA_TRACK_ID_BASE
+  from openpilot.selfdrive.ui.onroad.birds_eye_renderer import scene_leads
+  idle = SimpleNamespace(present=False, dRel=0.0, yRel=0.0, vRel=0.0, aLeadK=0.0, radarTrackId=-1)
+  lead = SimpleNamespace(present=True, dRel=30.0, yRel=0.0, vRel=-1.0, aLeadK=0.0, radarTrackId=CAMERA_TRACK_ID_BASE)
+  def point(track, d, y_left, v=0.5):
+    return SimpleNamespace(trackId=track, dRel=d, yRel=y_left, vRel=v)
+  points = [point(CAMERA_TRACK_ID_BASE, 30.0, 0.0),        # the lead itself
+            point(CAMERA_TRACK_ID_BASE + 1, 12.0, -3.6),   # one lane right
+            point(CAMERA_TRACK_ID_BASE + 2, 31.0, 0.5),    # within 6 m / 2 m of the lead
+            point(7, 50.0, 3.6),                           # a radar point, not the camera's
+            point(CAMERA_TRACK_ID_BASE + 3, 20.0, math.nan)]
+  leads = scene_leads(SimpleNamespace(leadOne=lead, leadTwo=idle), None, [], points)
+  assert [(found.d_rel, found.y, found.v_rel, found.radar) for found in leads] == [(30.0, 0.0, -1.0, True), (12.0, 3.6, 0.5, True)]
+
 def test_road_of_a_stopped_or_earlier_model_is_dropped():
   renderer, _ = _renderer_with_scene()
   assert renderer.scene.valid
