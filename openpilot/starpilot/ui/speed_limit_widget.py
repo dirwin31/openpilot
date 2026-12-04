@@ -9,8 +9,8 @@ from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.large_speed_geometry import (CONFIRMATION_SCALE, LARGE_SIGN_SCALE, PHYSICAL_SCALE, PROMPT_SCALE,
                                                          SIGN_HEIGHT, SIGN_WIDTH, cruise_opacity, cruise_scale, cruise_style)
 from openpilot.starpilot.ui.onroad_customization import placement
-from openpilot.starpilot.ui.onroad_state import (SIGN_PADDING, OnroadState, manual_slc_confirmation, speed_limit_bounds, slc_controls,
-                                                 slc_accept_available)
+from openpilot.starpilot.ui.onroad_state import (SIGN_PADDING, OnroadState, large_set_speed_shown, manual_slc_confirmation,
+                                                 speed_limit_bounds, slc_controls, slc_accept_available)
 from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile
 from openpilot.starpilot.ui.speed_limit_pulse import SpeedLimitPulse
 from openpilot.starpilot.ui.speed_limit_shapes import SpeedLimitShapes
@@ -35,7 +35,7 @@ HEADING_ROW, NUMBER_ROW = 16.75, 61
 SHARED_NUMBER_ROW = 85
 SET_HEADING_ROW, SET_NUMBER_ROW = SHARED_NUMBER_ROW - (NUMBER_ROW - HEADING_ROW), SHARED_NUMBER_ROW
 SET_STATUS_ROW = SHARED_NUMBER_ROW + 40
-# Option B shared rows (100% scale) keep SET, US sign, and closed notice aligned on the same spine.
+# Large card rows at 100% scale, shared by SET, the US sign and the closed notice so they line up.
 LARGE_HORIZ_ROWS = (52, 132, 212)
 LARGE_VERT_SET_ROWS = (32, 108, 174)
 LARGE_VERT_SIGN_ROWS = (50, 126, 206)
@@ -134,7 +134,7 @@ def set_speed_status(state, profile, shown):
 
 
 def set_speed_visible(state, profile):
-  return (state.customization.get('showMaxSpeed', True) if profile == Profile.LARGE else
+  return (large_set_speed_shown(state) if profile == Profile.LARGE else
           placement(state.customization, profile, 'max_speed')['enabled'])
 
 
@@ -301,7 +301,7 @@ class SpeedLimitWidget:
     saved = placement(state.customization, Profile.LARGE, 'cruise_limits')
     s, style, opacity = cruise_scale(saved), cruise_style(saved), cruise_opacity(saved)
     show_max = set_speed_visible(state, Profile.LARGE)
-    bx, by, br, bb = bounds
+    bx, by, br, _ = bounds
     bw = br - bx
     cx = (bx + br) / 2
     shown = resolve_unified_speed(state, confirmation=True)

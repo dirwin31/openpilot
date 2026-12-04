@@ -12,9 +12,8 @@ from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui import drive_render, streaming_blackout
 from openpilot.starpilot.ui.onroad_torque_geometry import maximum_footprint
 from openpilot.starpilot.ui.large_speed_geometry import (
-  CARD_HEIGHT, CARD_HEIGHT_LEGACY, CRUISE_OPACITY_RANGE, CRUISE_SCALE_RANGE, CRUISE_SIZES,
-  LIMIT_RECTS, WIDTH, confirmation_footprint, cruise_scale, cruise_size, cruise_style, scaled_dim,
-  sources_extent, valid_cruise_scale,
+  CARD_HEIGHT, CRUISE_OPACITY_RANGE, CRUISE_SCALE_RANGE, CRUISE_SIZES, LIMIT_RECTS, WIDTH, confirmation_footprint,
+  cruise_scale, cruise_size, cruise_style, migrate_legacy_cruise, scaled_dim, sources_extent, valid_cruise_scale,
 )
 from openpilot.starpilot.ui.onroad_stopped_timer import timer_size
 from openpilot.starpilot.ui.onroad_favorites_geometry import shelf_metadata
@@ -491,7 +490,7 @@ def migrate_speed_layout(layout, profile, bounds, *, previous=None, widgets=None
       saved[axis] = max(area[axis], min(saved[axis], area[axis] + area[extent] - widget[extent]))
 
 
-def migrate_large_sign_layout(layout, bounds, *, widgets=None, extra_height=0):
+def migrate_large_sign_layout(layout, bounds, *, extra_height=0):
   card = layout['cruise_limits']
   total_h = scaled_dim(CRUISE_SIZES[cruise_style(card)][1] + extra_height, cruise_scale(card))
   card['y'] = min(card['y'], bounds['y'] + bounds['height'] - total_h)
@@ -780,14 +779,8 @@ def validate_document(value):
         placement = layout[key] = {**placement, "x": 0, "y": 0}
       if profile == 'large' and key == 'cruise_limits' and type(placement) is dict:
         if any(field not in placement for field in ('size', 'scale', 'opacity')):
-          placement = dict(placement)
-          placement.setdefault('size', 'horizontal')
-          placement.setdefault('scale', CRUISE_SCALE_RANGE[2])
-          placement.setdefault('opacity', CRUISE_OPACITY_RANGE[2])
-          layout[key] = placement
-          if value['version'] >= 13 and type(placement.get('y')) in (int, float) and math.isfinite(placement['y']):
-            if bounds['y'] + bounds['height'] - CARD_HEIGHT < placement['y'] <= bounds['y'] + bounds['height'] - CARD_HEIGHT_LEGACY:
-              placement['y'] = bounds['y'] + bounds['height'] - CARD_HEIGHT
+          placement = layout[key] = dict(placement)
+          migrate_legacy_cruise(placement, bounds, lift=value['version'] >= 13)
       if (key == JETLINK_WIDGET and type(placement) is dict and type(placement.get('y')) in (int, float) and
           math.isfinite(placement['y']) and
           bounds['y'] + bounds['height'] - JETLINK_SIZE[1] < placement['y'] <= bounds['y'] + bounds['height'] - 84):

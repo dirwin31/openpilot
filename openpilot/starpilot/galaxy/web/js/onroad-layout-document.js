@@ -45,7 +45,7 @@ export const withAlpha = (color, factor) => color.slice(0, 7) + Math.floor(parse
 export function widgetSize(widget, position) {
   if (widget.iconSize && position?.display === "icons") return [widget.iconSize, widget.iconSize]
   if (widget.sizes && Array.isArray(widget.sizes[position?.size])) {
-    // A widget with a size percentage (the signal widget) shrinks its chosen style.
+    // A widget with a size percentage (signal, cruise) scales its chosen style.
     const scale = widget.scale && Number.isInteger(position?.scale) ? position.scale / 100 : 1
     const [width, height] = widget.sizes[position.size]
     return [width, height + (widget.wifiNameHeight && position.wifiName === true ? widget.wifiNameHeight : 0)].map(side => Math.round(side * scale))

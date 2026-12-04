@@ -323,8 +323,7 @@ def slc_controls(profile: Profile, state: OnroadState) -> tuple[SlcControl, ...]
       areas = horizon_confirmation_buttons(bounds)
     elif profile == Profile.LARGE:
       saved = placement(state.customization, profile, 'cruise_limits')
-      show_max = state.customization.get('showMaxSpeed', True) is not False
-      areas = confirmation_buttons(profile, bounds, placement=saved, show_max=show_max)
+      areas = confirmation_buttons(profile, bounds, placement=saved, show_max=large_set_speed_shown(state))
     else:
       areas = confirmation_buttons(profile, bounds)
     return tuple(SlcControl(SlcUiRequest(kind, obs.session_id or '', obs.decision_id or 0,
@@ -382,6 +381,10 @@ def horizon_speed_group(profile, state):
           cruise_style(saved) == 'horizontal' and cruise_scale(saved) == 1.)
 
 
+def large_set_speed_shown(state: OnroadState) -> bool:
+  return state.customization.get('showMaxSpeed', True) is not False
+
+
 def speed_limit_bounds(profile: Profile, state: OnroadState) -> tuple[float, float, float, float] | None:
   from openpilot.starpilot.ui.unified_speed_presentation import displayed_limit_mps
   confirming = manual_slc_confirmation(profile, state)
@@ -404,7 +407,7 @@ def speed_limit_bounds(profile: Profile, state: OnroadState) -> tuple[float, flo
     right_edge = state.viewport_width - 80
     return right_edge - (right - left) * scale, 76, right_edge, 76 + (bottom - top) * scale
   if profile == Profile.LARGE:
-    show_max = state.customization.get('showMaxSpeed', True) is not False
+    show_max = large_set_speed_shown(state)
     if confirming:
       return confirmation_bounds(profile, saved['x'], saved['y'], opened=state.slc_prompt_open, placement=saved, show_max=show_max)
     return large_sign_rect(saved['x'], saved['y'], placement=saved, show_max=show_max)
