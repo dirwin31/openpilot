@@ -12,6 +12,7 @@ import signal
 import sys
 import threading
 import time
+from pathlib import Path
 
 from openpilot.starpilot.system.phone_projection import ipc, settings as projection_settings
 from openpilot.starpilot.system.phone_projection.audio import MusicOutput, music_library_dir
@@ -24,8 +25,27 @@ SETTINGS_INTERVAL = 2.0
 SHUTDOWN_TIMEOUT = 5.0
 
 
+LOG_PATH = projection_settings.ROOT / "logs" / "projectiond.log"
+LOG_ROTATE_BYTES = 256 << 10  # one older file is kept as projectiond.1.log
+_log_lock = threading.Lock()
+
+
+def append_log(line: str, path: Path = LOG_PATH, rotate_bytes: int = LOG_ROTATE_BYTES) -> None:
+  """Keep the daemon's lines on disk for the StarPort log bundle; a full or read-only disk never stops projection."""
+  with _log_lock:
+    try:
+      path.parent.mkdir(parents=True, exist_ok=True)
+      if path.exists() and path.stat().st_size >= rotate_bytes:
+        os.replace(path, path.with_name(f"{path.stem}.1{path.suffix}"))
+      with open(path, "a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+    except OSError:
+      pass
+
+
 def log(message: str) -> None:
   print(f"{time.strftime('%H:%M:%S')} {message}", flush=True)
+  append_log(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {message}")
 
 
 def ensure_audio_libraries() -> None:
