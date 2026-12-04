@@ -80,19 +80,26 @@ def defaults(side: str = 'right') -> dict:
   return shifted(layout, comma_x(side))
 
 
-def shifted(layout: dict, dx: float) -> dict:
-  """Every widget moved dx, kept inside its Big-layout bounds and the screen."""
+def shifted(layout: dict, dx) -> dict:
+  """Every widget moved dx (or dx(key, width, placed)), kept inside its Big-layout bounds and the screen."""
   result = {}
   for key, placed in layout.items():
     width, bounds = _size(key, placed)[0], widget_bounds('large', key)
     low, high = max(0, bounds['x'] + _shift(key)), min(WIDTH, bounds['x'] + bounds['width'] + _shift(key)) - width
-    result[key] = {**placed, 'x': min(max(placed['x'] + dx, low), high)}
+    step = dx(key, width, placed) if callable(dx) else dx
+    result[key] = {**placed, 'x': min(max(placed['x'] + step, low), high)}
   return result
 
 
 def moved(layout: dict, side: str) -> dict:
-  """The layout for the phone moving to side: everything follows its half."""
-  return shifted(layout, comma_x(side) - comma_x('left' if side == 'right' else 'right'))
+  """The layout for the phone moving to side: the halves swap, each widget staying over the half its center was on."""
+  old = 'left' if side == 'right' else 'right'
+  step = comma_x(side) - comma_x(old)
+
+  def dx(_key, width, placed):
+    over_comma = comma_x(old) <= placed['x'] + width / 2 < comma_x(old) + HALF
+    return step if over_comma else -step
+  return shifted(layout, dx)
 
 
 def metadata(side: str = 'right') -> dict:
