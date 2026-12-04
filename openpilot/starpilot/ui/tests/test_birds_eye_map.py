@@ -112,6 +112,28 @@ def test_underlay_reads_gps_at_10_hz_and_dead_reckons_between():
   assert bm.MapUnderlay(reader=_Reader([]), feed=_Feed(_fix(bearing=None)), clock=_Clock()).update() is None
 
 
+def test_a_new_fix_eases_in_instead_of_jumping():
+  clock = _Clock()
+  feed = _Feed(_fix(bearing=0.0, speed=30.0, at=100.0))
+  underlay = bm.MapUnderlay(reader=_Reader([_north_south_tile()]), feed=feed, clock=clock)
+  (_, (n0, _, _)), = underlay.update()
+  clock.t = 100.1
+  (_, (n1, _, _)), = underlay.update()
+  assert n1 - n0 == pytest.approx(3.0, abs=0.01)
+  feed.fix = _fix(lat=LAT + 4.0 / 111_320, bearing=0.0, speed=30.0, at=100.1)  # 1 m ahead of where the car is shown
+  clock.t = 100.1 + bm.FEED_PERIOD_S
+  (_, (n2, _, _)), = underlay.update()
+  shown = n1 + 30.0 * bm.FEED_PERIOD_S
+  assert n2 == pytest.approx(shown, abs=0.05), 'no jump the frame the fix lands'
+  clock.t += 1.2
+  (_, (n3, _, _)), = underlay.update()
+  assert n3 == pytest.approx(shown + 30.0 * 1.2 + 1.0, abs=0.1), 'then it settles on the fix'
+  feed.fix = _fix(lat=LAT + 500.0 / 111_320, bearing=0.0, speed=30.0, at=clock.t)
+  clock.t += 2 * bm.FEED_PERIOD_S
+  (_, (n4, _, _)), = underlay.update()
+  assert n4 - n3 > 400.0, 'a relocation is shown at once'
+
+
 def test_far_tiles_are_not_placed():
   far = _north_south_tile(lat=LAT + 0.05)
   underlay = bm.MapUnderlay(reader=_Reader([far]), feed=_Feed(_fix(speed=0.0)), clock=_Clock())
