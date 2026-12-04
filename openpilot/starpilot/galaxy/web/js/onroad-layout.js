@@ -81,6 +81,8 @@ const CAMERA_IDS = ["pip_left", "pip_right"]
 const HOLD_MS = 220
 // Where the editor can switch to: the comma or StarPort screen, alone or beside a phone screen.
 export const LAYOUT_TARGETS = ["device", "projection", "device-phone", "projection-phone"]
+// Whether this comma shows a phone screen beside its own layout (a 3/3X); null until a layout snapshot says.
+export const layoutDevice = reactive({ commaPhoneScreen: null })
 
 export class OnroadLayoutFeed {
   constructor({ publish, projection = false, split = false, unauthorized = () => { }, fetcher = (...args) => fetch(...args),
@@ -143,6 +145,7 @@ export class OnroadLayoutFeed {
       if (!this.active || generation !== this.generation) return
       let data = await response.json().catch(() => null)
       if (!this.active || generation !== this.generation) return
+      if (typeof data?.commaPhoneScreen === "boolean") layoutDevice.commaPhoneScreen = data.commaPhoneScreen
       if (response.status === 401 || ["access_unavailable", "setup_required"].includes(data?.code)) {
         this.stop(); this.unauthorized(); return
       }
@@ -719,7 +722,15 @@ export const OnroadLayoutPage = {
     }, { flush: "sync" })
     return { state, feed, backdropFeed, artFeed, scenes: PREVIEW_SCENES, projectionWordmark: PROJECTION_WORDMARK }
   },
+  watch: {
+    // A comma 4 has no phone screen beside its own layout: its editor stays full screen.
+    "layoutDevice.commaPhoneScreen": { handler(available) { if (available === false && this.split && !this.projection) this.$emit("target", "device") }, immediate: true },
+  },
   computed: {
+    layoutDevice() { return layoutDevice },
+    // StarPort always offers both; the comma only on a 3/3X.
+    showArrangement() { return this.projection || layoutDevice.commaPhoneScreen === true },
+    commaTarget() { return this.split && layoutDevice.commaPhoneScreen !== false ? "device-phone" : "device" },
     busy() { return ["loading", "saving"].includes(this.state.status) },
     editAvailable() { return !!this.state.data?.editable && !this.state.error && !this.state.needsReload && !this.state.discard },
     editable() { return this.editAvailable && !this.busy },
