@@ -208,7 +208,7 @@ def test_v7_speed_layout_migration_is_bounded_non_mutating_and_idempotent():
   migrated = validate_document(document)
   assert document == original
   assert migrated['version'] == 19 and validate_document(migrated) == migrated
-  assert migrated['layouts']['large']['cruise_limits']['x'] == 1391
+  assert migrated['layouts']['large']['cruise_limits']['x'] == 1510
   assert migrated['layouts']['large']['current_speed'] == original['layouts']['large']['current_speed']
   assert migrated['layouts']['large']['cem_gauge'] == {'x': 56, 'y': 536, 'enabled': True}
   assert migrated['layouts']['compact']['speed_limit']['x'] == 314
@@ -539,7 +539,7 @@ def test_large_draw_origins_and_wheel_input_move_together():
   with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card") as card, patch.object(rl, "draw_line_ex"):
     UnifiedSpeedWidget(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
     card.assert_not_called()
-    assert foreground_calls(fonts.draw)[0].args[3:5] == pytest.approx((275, 145.55), abs=.01)
+    assert foreground_calls(fonts.draw)[0].args[3:5] == pytest.approx((291, 126.47), abs=.01)
   CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
   assert foreground_calls(fonts.draw)[-2].args[3:5] == (965, 112)
   wheel = SteeringWheelWidget(Path('/unused'))
@@ -572,7 +572,7 @@ def test_frozen_default_draw_geometry_and_neutral_colors():
     UnifiedSpeedWidget(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
     card.assert_not_called()
     assert fonts.draw.call_args_list[0].args[0] == 'SET'
-    assert foreground_calls(fonts.draw)[0].args[3:5] == pytest.approx((175, 125.55), abs=.01)
+    assert foreground_calls(fonts.draw)[0].args[3:5] == pytest.approx((191, 106.47), abs=.01)
   CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
   assert foreground_calls(fonts.draw)[-2].args[3:5] == (925, 72)
   assert foreground_calls(fonts.draw)[-1].args[3:5] == pytest.approx((925, 215.2))
@@ -1097,3 +1097,32 @@ def test_personality_defaults_on_and_migrates_once_for_both_layouts():
     assert not layout['driver_monitor']['enabled']
     layout['following_distance']['enabled'] = False
   assert decode_document(json.dumps(upgraded)) == upgraded
+
+
+def test_cruise_limits_style_scale_opacity_and_legacy_bottom_clamp():
+  import math
+  doc = default_document()
+  placed = doc["layouts"]["large"]["cruise_limits"]
+  assert (placed["size"], placed["scale"], placed["opacity"]) == ("horizontal", 100, 0)
+  for style, base_w, base_h in (("horizontal", 488, 276), ("vertical", 256, 456)):
+    for scale in (50, 75, 100, 125, 150):
+      for sources, card, extra in ((False, False, 0), (True, False, 76), (True, True, 84)):
+        test = default_document()
+        test["speedSources"] = sources
+        test["speedSourcesCard"] = card
+        test["layouts"]["large"]["cruise_limits"].update(x=88, y=30, size=style, scale=scale, opacity=55)
+        if not (style == "vertical" and scale == 150):
+          assert validate_document(test)["layouts"]["large"]["cruise_limits"]["scale"] == scale
+        assert widget_size(test, "large", "cruise_limits") == (
+          math.floor(base_w * scale / 100 + .5), math.floor((base_h + extra) * scale / 100 + .5))
+  for field, bad_values in (("size", ("diagonal", 1, None)), ("scale", (49, 151, 100.5, True)), ("opacity", (-1, 101, 50.5, True))):
+    for bad in bad_values:
+      broken = default_document()
+      broken["layouts"]["large"]["cruise_limits"][field] = bad
+      with pytest.raises(ValueError):
+        validate_document(broken)
+  legacy = default_document()
+  legacy["layouts"]["large"]["torque_bar"]["enabled"] = False
+  legacy["layouts"]["large"]["cruise_limits"] = {"x": 88, "y": 798, "enabled": True}
+  migrated = validate_document(legacy)
+  assert migrated["layouts"]["large"]["cruise_limits"] == {"x": 88, "y": 774, "enabled": True, "size": "horizontal", "scale": 100, "opacity": 0}

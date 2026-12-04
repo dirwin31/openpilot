@@ -2,7 +2,7 @@
 from dataclasses import replace
 import math
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -125,7 +125,10 @@ def test_set_and_binding_slc_stay_visible_beside_sign_or_prompt(profile, stage):
     view.compact_hud._speed_limit_sign(current)
   view._slc_actions(current)
   texts = [call.args[0] for call in foreground_calls(font.draw)]
-  assert ('SET' if profile == Profile.LARGE else 'MAX') in texts and '35' in texts and not any(text.startswith('SLC ') for text in texts)
+  if profile == Profile.LARGE and stage == 'expanded':
+    assert 'SET 35 / NEW LIMIT' in texts
+  else:
+    assert ('SET' if profile == Profile.LARGE else 'MAX') in texts and '35' in texts and not any(text.startswith('SLC ') for text in texts)
   # SET never reports a LIMIT status; the prompt's own context is NEW LIMIT.
   assert not any(text in ('LIMIT', 'LIMIT 30', 'Now: LIMIT 30') for text in texts)
   if stage == 'prompt':
@@ -250,15 +253,17 @@ def test_sign_heading_identifies_the_displayed_source(profile, pending, vienna, 
 
 def test_large_vision_heading_leaves_room_inside_the_us_sign():
   current = state(metric=False, longitudinal_active=False)
-  current = replace(current, appearance=replace(current.appearance, use_vienna_sign=False),
+  # The Horizon speed group draws testing's pre-card sign.
+  current = replace(current, appearance=replace(current.appearance, use_vienna_sign=False), horizon_layout=True,
                     speed_limit=SpeedLimitObservation(ObservationKind.VALID, 'vision', 30 * CV.MPH_TO_MS))
   font = fonts()
   font.horizontal_ink = lambda text, role, size: (0, len(text) * size * .6)
   widget = SpeedLimitWidget(font, Profile.LARGE)
-  render_sign(widget, current)
+  with patch.object(rl, 'rl_push_matrix'), patch.object(rl, 'rl_pop_matrix'), patch.object(rl, 'rl_translatef'), patch.object(rl, 'rl_scalef'):
+    render_sign(widget, current)
   label, number = foreground_calls(font.draw)
   assert (label.args[0], number.args[0]) == ('VISION', '30')
-  assert font.horizontal_ink('VISION', FontRole.SEMI_BOLD, label.args[2])[1] / widget.scale == pytest.approx(92)
+  assert font.horizontal_ink('VISION', FontRole.BOLD, label.args[2])[1] / widget.scale == pytest.approx(82)
 
 
 @pytest.mark.parametrize('metric', [False, True])
@@ -328,7 +333,7 @@ def test_wheel_cues_follow_confirmation_availability(profile, available, drawing
   if available:
     bounds = speed_limit_bounds(profile, current)
     assert bounds is not None
-    hint_y = bounds[1] + (12 if profile == Profile.LARGE else 8) + (161 if profile == Profile.LARGE else 136.75) * CONFIRMATION_SCALE[profile]
+    hint_y = bounds[1] + (248 if profile == Profile.LARGE else 8 + 136.75 * CONFIRMATION_SCALE[profile])
     assert all(call.args[2] == pytest.approx(hint_y) for call in calls)
     assert bounds[0] < calls[0].args[1] < calls[1].args[1] < bounds[2]
 
@@ -348,13 +353,15 @@ def test_sign_text_stays_centered_without_an_arrow(profile, vienna, reason, draw
   font = fonts(profile)
   render_sign(SpeedLimitWidget(font, profile), current)
   drawing['arrow'].assert_not_called()
+  bounds = speed_limit_bounds(profile, current)
+  assert bounds is not None
   for call in foreground_calls(font.draw):
     text, role, size, x, _, _ = call.args
     if reason in ('equal_speed', 'unknown_speed'):
       continue
     left, right = font.horizontal_ink(text, role, size)
-    from openpilot.starpilot.ui.large_speed_geometry import LIMIT_RECTS, LARGE_SIGN_SCALE
-    center = LIMIT_RECTS[profile][0] + 64 * (1 if profile == Profile.COMPACT else LARGE_SIGN_SCALE)
+    from openpilot.starpilot.ui.large_speed_geometry import LIMIT_RECTS
+    center = (bounds[0] + bounds[2]) / 2 if profile == Profile.LARGE else LIMIT_RECTS[profile][0] + 64
     assert abs(x + (left + right) / 2 - center) <= .5
 
 
@@ -512,7 +519,8 @@ def test_transparent_chooser_keeps_touch_targets_and_pressed_feedback(profile, p
   controls = slc_controls(profile, current)
   view._slc_actions(current)
   rows = [call.args for call in foreground_calls(view.fonts.draw)]
-  assert [row[0] for row in rows] == ['NEW LIMIT', 'ACCEPT', '55', 'REJECT', 'NEW LIMIT']
+  expected_context = 'SET 100 / NEW LIMIT' if profile == Profile.LARGE else 'NEW LIMIT'
+  assert [row[0] for row in rows] == [expected_context, 'ACCEPT', '55', 'REJECT', 'NEW LIMIT']
   drawing['draw_rectangle_rounded'].assert_not_called()
   drawing['draw_line_ex'].assert_not_called()
   drawing['draw_rectangle_rounded_lines_ex'].assert_not_called()
@@ -647,3 +655,33 @@ def test_followed_limit_keeps_the_source_sign_and_only_turns_its_outline_green(p
     (drawing['outline'] if limiting else drawing['thick_outline']).assert_not_called()
     if limiting:
       assert rgba_tuple(drawing['thick_outline'].call_args.args[2]) == rgba_tuple(IN_USE)
+
+
+def test_first_limit_confirmation_sizes_card_and_hides_set_for_full_card_prompt(drawing):
+  custom = default_document()
+  custom['layouts']['large']['cruise_limits'].update(opacity=70)
+  obs = SpeedLimitObservation(
+    ObservationKind.ABSENT, 'none', None,
+    pending_speed_limit_mps=60 / 3.6, pending_adjusted_limit_mps=65 / 3.6, pending_source='map',
+    action_enabled=True, session_id='drive', presentation_id=2, decision_id=1, pending_since_ns=10_000_000_000,
+  )
+  font = fonts(Profile.LARGE)
+  widget = UnifiedSpeedWidget(font)
+  content = rl.Rectangle(0, 0, 1860, 1080)
+
+  for prompt_open in (False, True):
+    font.draw.reset_mock()
+    drawing['draw_rectangle_rounded'].reset_mock()
+    current = state(speed_limit=obs, slc_prompt_open=prompt_open, customization={**custom, 'showMaxSpeed': True})
+    widget.render(content, current)
+    card = drawing['draw_rectangle_rounded'].call_args.args[0]
+    assert (card.width, card.height) == pytest.approx((488, 276))
+    drawn = [call.args[0] for call in foreground_calls(font.draw)]
+    assert ('SET' in drawn) is (not prompt_open)
+
+  for prompt_open in (False, True):
+    drawing['draw_rectangle_rounded'].reset_mock()
+    current = state(speed_limit=obs, slc_prompt_open=prompt_open, customization={**custom, 'showMaxSpeed': False})
+    widget.render(content, current)
+    card = drawing['draw_rectangle_rounded'].call_args.args[0]
+    assert (card.width, card.height) == pytest.approx((272, 276))

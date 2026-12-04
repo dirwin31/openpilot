@@ -3,9 +3,10 @@ import math
 import time
 
 from openpilot.starpilot.speed_limits.vision.stop_observation import STOP_MAX_AGE_NS
-from openpilot.starpilot.ui.large_speed_geometry import LARGE_SIGN_SCALE, SIGN_HEIGHT, LIMIT_RECTS
+from openpilot.starpilot.ui.large_speed_geometry import (HORIZON_LIMIT_RECT, HORIZONTAL_LIMIT_WIDTH, LARGE_SIGN_SCALE, LIMIT_RECTS,
+                                                         SIGN_HEIGHT, VERTICAL_WIDTH, WIDTH, cruise_scale, cruise_style)
 from openpilot.starpilot.ui.onroad_customization import offset, placement
-from openpilot.starpilot.ui.onroad_state import AlertSize, slc_action_occludes
+from openpilot.starpilot.ui.onroad_state import AlertSize, horizon_speed_group, slc_action_occludes
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 from openpilot.starpilot.ui.presentation import FontRole, Profile
 from openpilot.starpilot.ui.raylib import rl
@@ -14,13 +15,28 @@ from openpilot.starpilot.ui.speed_limit_widget import draw_line, draw_text, sign
 
 def stop_sign_bounds(profile: Profile, state):
   widget = 'speed_limit' if profile == Profile.COMPACT else 'cruise_limits'
-  if not placement(state.customization, profile, widget)['enabled']:
+  saved = placement(state.customization, profile, widget)
+  if not saved['enabled']:
     return None
-  x, y, width, _ = LIMIT_RECTS[profile]
-  dx, dy = offset(state.customization, profile, widget)
-  scale = LARGE_SIGN_SCALE if profile == Profile.LARGE else .7
-  left = x + dx + width + 24 if profile == Profile.LARGE else x + dx - 94
-  top = y + dy + (SIGN_HEIGHT / 2 * LARGE_SIGN_SCALE - 50 * scale if profile == Profile.LARGE else 8)
+  if horizon_speed_group(profile, state):
+    # The Horizon group keeps the stop sign where it sat beside the pre-card sign.
+    x, y, width, _ = HORIZON_LIMIT_RECT
+    scale = LARGE_SIGN_SCALE
+    left, top = x + width + 24, y + SIGN_HEIGHT / 2 * LARGE_SIGN_SCALE - 50 * scale
+  elif profile == Profile.LARGE:
+    s, style = cruise_scale(saved), cruise_style(saved)
+    show_max = state.customization.get('showMaxSpeed', True) is not False
+    card_w = (VERTICAL_WIDTH if style == 'vertical' else WIDTH if show_max else HORIZONTAL_LIMIT_WIDTH) * s
+    sign_cy = saved['y'] + (326 if style == 'vertical' and show_max else 138) * s
+    scale = LARGE_SIGN_SCALE * s
+    left = saved['x'] + card_w + 24 * s
+    top = sign_cy - 50 * scale
+  else:
+    x, y, _, _ = LIMIT_RECTS[profile]
+    dx, dy = offset(state.customization, profile, widget)
+    scale = .7
+    left = x + dx - 94
+    top = y + dy + 8
   if slc_action_occludes(profile, state, (left, top, left + 100 * scale, top + 100 * scale)):
     return None
   return left, top, 100 * scale, scale
