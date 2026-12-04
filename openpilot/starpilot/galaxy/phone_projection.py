@@ -27,10 +27,23 @@ def _phones(value, car_only) -> list[dict]:
   return phones
 
 
-def snapshot(reader: StatusReader | None = None, root=projection_settings.ROOT, *, offroad=False) -> dict:
+def _paired_phones(paired) -> list[dict]:
+  """Paired Bluetooth phones, for when the phone screen service is not running to list them."""
+  try:
+    devices = paired() if paired is not None else []
+  except (OSError, RuntimeError):
+    return []
+  return [{"address": d.get("address"), "name": d.get("name"), "kind": "iphone" if d.get("iphone") is True else "android"}
+          for d in devices if isinstance(d, dict) and d.get("paired") is True and d.get("phone") is True]
+
+
+def snapshot(reader: StatusReader | None = None, root=projection_settings.ROOT, *, offroad=False, paired=None) -> dict:
+  """paired() returns the comma's Bluetooth devices; it fills the phone list until the service reports its own."""
   settings = projection_settings.load(root)
   paused = projection_settings.session_paused(root)
   status = (reader or StatusReader()).read() if settings.enabled and not paused else {}
+  if settings.enabled and not status.get("phones"):
+    status = {**status, "phones": _paired_phones(paired)}
   state = status.get("state") if status.get("state") in STATES else ("starting" if settings.enabled else "off")
   if settings.enabled and not settings.projection_allowed(started=not offroad) and state != "active":
     state = "idle"
@@ -45,7 +58,7 @@ def snapshot(reader: StatusReader | None = None, root=projection_settings.ROOT, 
           "carOn": status.get("carOn") if isinstance(status.get("carOn"), bool) else None}
 
 
-def save(payload, root=projection_settings.ROOT, *, offroad=False, on_side=None) -> dict:
+def save(payload, root=projection_settings.ROOT, *, offroad=False, on_side=None, paired=None) -> dict:
   """Apply one settings change; on_side(side) moves the saved split layouts when the phone changes sides."""
   if not isinstance(payload, dict):
     raise ValueError("Expected phone screen settings.")
@@ -53,7 +66,7 @@ def save(payload, root=projection_settings.ROOT, *, offroad=False, on_side=None)
     if set(payload) != {"sessionPaused"} or type(payload["sessionPaused"]) is not bool or not projection_settings.enabled(root):
       raise ValueError("Enable Phone Screen before changing its session.")
     projection_settings.set_session_paused(payload["sessionPaused"], root)
-    return snapshot(root=root, offroad=offroad)
+    return snapshot(root=root, offroad=offroad, paired=paired)
   changes: dict[str, object] = {}
   if "preferredPhone" in payload:
     choice = payload["preferredPhone"]
@@ -98,4 +111,4 @@ def save(payload, root=projection_settings.ROOT, *, offroad=False, on_side=None)
     on_side(changes["side"])
   if "enabled" in changes:
     projection_settings.set_session_paused(False, root)
-  return snapshot(root=root, offroad=offroad)
+  return snapshot(root=root, offroad=offroad, paired=paired)
