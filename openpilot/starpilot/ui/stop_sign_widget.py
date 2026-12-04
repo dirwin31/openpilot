@@ -6,7 +6,7 @@ from openpilot.starpilot.speed_limits.vision.stop_observation import STOP_MAX_AG
 from openpilot.starpilot.ui.large_speed_geometry import (HORIZONTAL_LIMIT_WIDTH, LARGE_SIGN_SCALE, LIMIT_RECTS,
                                                          VERTICAL_WIDTH, WIDTH, cruise_scale, cruise_style)
 from openpilot.starpilot.ui.onroad_customization import offset, placement
-from openpilot.starpilot.ui.onroad_state import AlertSize, slc_action_occludes
+from openpilot.starpilot.ui.onroad_state import AlertSize, large_set_speed_shown, slc_action_occludes
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 from openpilot.starpilot.ui.presentation import FontRole, Profile
 from openpilot.starpilot.ui.raylib import rl
@@ -20,7 +20,7 @@ def stop_sign_bounds(profile: Profile, state):
     return None
   if profile == Profile.LARGE:
     s, style = cruise_scale(saved), cruise_style(saved)
-    show_max = state.customization.get('showMaxSpeed', True) is not False
+    show_max = large_set_speed_shown(state)
     card_w = (VERTICAL_WIDTH if style == 'vertical' else WIDTH if show_max else HORIZONTAL_LIMIT_WIDTH) * s
     sign_cy = saved['y'] + (326 if style == 'vertical' and show_max else 138) * s
     scale = LARGE_SIGN_SCALE * s

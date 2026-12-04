@@ -1100,3 +1100,16 @@ def test_cruise_limits_style_scale_opacity_and_legacy_bottom_clamp():
   legacy["layouts"]["large"]["cruise_limits"] = {"x": 88, "y": 798, "enabled": True}
   migrated = validate_document(legacy)
   assert migrated["layouts"]["large"]["cruise_limits"] == {"x": 88, "y": 774, "enabled": True, "size": "horizontal", "scale": 100, "opacity": 0}
+
+
+def test_legacy_cruise_lift_only_moves_cards_at_the_old_bottom_edge():
+  from openpilot.starpilot.ui.large_speed_geometry import CARD_HEIGHT, CARD_HEIGHT_LEGACY, migrate_legacy_cruise
+  bounds = {"x": 0, "y": 0, "width": 2160, "height": 1080}
+  bottom = bounds["height"]
+  for y, lift, expected in ((bottom - CARD_HEIGHT, True, bottom - CARD_HEIGHT), (bottom - CARD_HEIGHT_LEGACY, True, bottom - CARD_HEIGHT),
+                            (bottom - CARD_HEIGHT_LEGACY + 1, True, bottom - CARD_HEIGHT_LEGACY + 1),
+                            (bottom - CARD_HEIGHT_LEGACY, False, bottom - CARD_HEIGHT_LEGACY), (float("nan"), True, None)):
+    placed = {"x": 88, "y": y, "enabled": True, "scale": 120}
+    migrate_legacy_cruise(placed, bounds, lift=lift)
+    assert (placed["size"], placed["scale"], placed["opacity"]) == ("horizontal", 120, 0)
+    assert placed["y"] == expected if expected is not None else placed["y"] != placed["y"]

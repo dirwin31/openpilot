@@ -3,7 +3,8 @@
 import math
 
 WIDTH = 488
-MAX_ROW_HEIGHT = 276
+CARD_HEIGHT = 276
+CARD_HEIGHT_LEGACY = 252
 HORIZONTAL_MAX_WIDTH = 216
 HORIZONTAL_LIMIT_WIDTH = 272
 HORIZONTAL_DIVIDER_X = 216
@@ -12,7 +13,7 @@ VERTICAL_CARD_HEIGHT = 456
 VERTICAL_MAX_HEIGHT = 204
 VERTICAL_LIMIT_HEIGHT = 276
 VERTICAL_DIVIDER_Y = 196
-CRUISE_SIZES = {'horizontal': (WIDTH, MAX_ROW_HEIGHT), 'vertical': (VERTICAL_WIDTH, VERTICAL_CARD_HEIGHT)}
+CRUISE_SIZES = {'horizontal': (WIDTH, CARD_HEIGHT), 'vertical': (VERTICAL_WIDTH, VERTICAL_CARD_HEIGHT)}
 CRUISE_SCALE_RANGE = (50, 150, 100)
 CRUISE_OPACITY_RANGE = (0, 100, 0)
 # The compact display's physical size at 402.5 PPI, enlarged 1.3x: the windshield-mounted screen is
@@ -20,19 +21,15 @@ CRUISE_OPACITY_RANGE = (0, 100, 0)
 PHYSICAL_SCALE = math.hypot(2160, 1080) / 6 / 300
 LARGE_SIGN_SCALE = PHYSICAL_SCALE * 1.3
 SIGN_WIDTH, SIGN_HEIGHT = 128, 144
-LIMIT_ROW_HEIGHT = MAX_ROW_HEIGHT
-CARD_HEIGHT = MAX_ROW_HEIGHT
-CARD_HEIGHT_LEGACY = 252
 GAP = 8
 SOURCE_ROW_HEIGHT = 76
 PADDING = 24
-SOURCE_TOP = CARD_HEIGHT
 
-LIMIT_RECTS = {'large': (88 + HORIZONTAL_DIVIDER_X, 75, HORIZONTAL_LIMIT_WIDTH, LIMIT_ROW_HEIGHT),
+LIMIT_RECTS = {'large': (88 + HORIZONTAL_DIVIDER_X, 75, HORIZONTAL_LIMIT_WIDTH, CARD_HEIGHT),
                'compact': (320, 16, SIGN_WIDTH, SIGN_HEIGHT)}
 
 CONFIRMATION_SCALE = {'large': LARGE_SIGN_SCALE, 'compact': 1.0}
-# Compact open-prompt targets and offline atlas generation keep their fixed finger dimensions.
+# Open-prompt buttons are sized for fingers, which do not change with viewing distance.
 PROMPT_SCALE = {'large': PHYSICAL_SCALE, 'compact': 1.0}
 CONFIRMATION_HEIGHT = {'large': 168, 'compact': 152}
 CONFIRMATION_HEADER = 40
@@ -70,6 +67,16 @@ def sources_extent(document: dict) -> int:
   return SOURCE_ROW_HEIGHT + (GAP if document.get('speedSourcesCard') is True else 0)
 
 
+def migrate_legacy_cruise(placement: dict, bounds: dict, *, lift: bool) -> None:
+  """Fill style, scale and opacity on an older cruise placement; lift moves a card at the old bottom edge up to fit."""
+  placement.setdefault('size', 'horizontal')
+  placement.setdefault('scale', CRUISE_SCALE_RANGE[2])
+  placement.setdefault('opacity', CRUISE_OPACITY_RANGE[2])
+  y, bottom = placement.get('y'), bounds['y'] + bounds['height']
+  if lift and type(y) in (int, float) and math.isfinite(y) and bottom - CARD_HEIGHT < y <= bottom - CARD_HEIGHT_LEGACY:
+    placement['y'] = bottom - CARD_HEIGHT
+
+
 def cruise_size(placement: dict | None = None, document: dict | None = None) -> tuple[int, int]:
   """Scaled (width, height) of the large cruise widget, including sources if shown."""
   base_w, base_h = CRUISE_SIZES[cruise_style(placement)]
@@ -91,10 +98,6 @@ def card_dimensions(mode: str, placement: dict | None = None) -> tuple[float, fl
   return w * s, h * s
 
 
-def card_height(mode: str, placement: dict | None = None) -> float:
-  return card_dimensions(mode, placement)[1]
-
-
 def large_sign_rect(x: float, y: float, *, placement: dict | None = None, show_max: bool = True) -> tuple[float, float, float, float]:
   """Bounds of the sign or closed confirmation notice inside the large cruise card."""
   s = cruise_scale(placement)
@@ -109,7 +112,7 @@ def large_sign_rect(x: float, y: float, *, placement: dict | None = None, show_m
 
 def confirmation_bounds(profile, x, y, *, opened=False, placement=None, show_max=True):
   if str(profile) == 'compact':
-    # Compact keeps its existing anchored sign notice and open-prompt layout unchanged.
+    # Compact anchors the notice and open prompt to its sign.
     scale = CONFIRMATION_SCALE[profile]
     width = 2 * CONFIRMATION_PADDING + 2 * CONFIRMATION_BUTTON[profile] + CONFIRMATION_GAP if opened else 240
     left = x - 172 if opened else x - 100

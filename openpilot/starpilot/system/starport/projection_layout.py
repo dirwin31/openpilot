@@ -16,8 +16,7 @@ from openpilot.starpilot.ui.onroad_stopped_timer import timer_size
 from openpilot.starpilot.ui.onroad_torque_geometry import maximum_footprint
 from openpilot.starpilot.ui.onroad_customization import (SPEED_LAYOUT_V7, migrate_speed_layout, migrate_large_sign_layout,
                                                         migrate_confirmation_layout)
-from openpilot.starpilot.ui.large_speed_geometry import (CARD_HEIGHT, CARD_HEIGHT_LEGACY, CRUISE_OPACITY_RANGE,
-                                                         CRUISE_SCALE_RANGE, CRUISE_SIZES, cruise_size,
+from openpilot.starpilot.ui.large_speed_geometry import (CRUISE_OPACITY_RANGE, CRUISE_SIZES, cruise_size, migrate_legacy_cruise,
                                                          sources_extent, valid_cruise_scale)
 from openpilot.starpilot.ui.narrow_layout import arrange_narrow
 
@@ -337,14 +336,9 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
       placement.setdefault('background', True)
     if key == 'cruise_limits' and type(placement) is dict:
       legacy_cruise = 'size' not in placement
-      placement.setdefault('size', 'horizontal')
-      placement.setdefault('scale', CRUISE_SCALE_RANGE[2])
       if legacy_cruise and placement.get('opacity') == 100:
         placement['opacity'] = CRUISE_OPACITY_RANGE[2]
-      placement.setdefault('opacity', CRUISE_OPACITY_RANGE[2])
-      if legacy_cruise and value['version'] >= 6 and type(placement.get('y')) in (int, float) and math.isfinite(placement['y']):
-        if bounds['y'] + bounds['height'] - CARD_HEIGHT < placement['y'] <= bounds['y'] + bounds['height'] - CARD_HEIGHT_LEGACY:
-          placement['y'] = bounds['y'] + bounds['height'] - CARD_HEIGHT
+      migrate_legacy_cruise(placement, bounds, lift=legacy_cruise and value['version'] >= 6)
     if key in CARD_WIDGETS and type(placement) is dict:
       placement.setdefault('opacity', CARD_WIDGETS[key][2])
     if key == NOW_PLAYING_WIDGET and type(placement) is dict:
@@ -463,7 +457,7 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
     if value['version'] < 4:
       migrate_speed_layout(result['widgets'], 'large', bounds, widgets=metadata['widgets'])
     if value['version'] < 5:
-      migrate_large_sign_layout(result['widgets'], bounds, widgets=metadata['widgets'])
+      migrate_large_sign_layout(result['widgets'], bounds)
     result['version'] = 7
   migrate_confirmation_layout(result['widgets'], 'large', metadata['widgets'], bounds, extra_height=sources_extent(result))
   if len(json.dumps(result, separators=(',', ':'), allow_nan=False).encode()) > MAX_BYTES:
