@@ -183,3 +183,18 @@ def test_pause_stops_the_service_and_releases_the_starport_half(tmp_path, monkey
     settings.set_session_paused(paused)
     assert process_config.phone_projection_enabled(True, None, None) is not paused
     assert (car_split(geometry, settings=configured) is None) is paused
+
+
+def test_paired_phones_show_before_the_service_lists_them(tmp_path):
+  phone_projection.save({"enabled": True}, root=tmp_path)
+  devices = [{"address": "A4:22:B6:23:5A:3D", "name": "moto g", "paired": True, "phone": True, "iphone": False},
+             {"address": "C0:2C:5C:34:CB:DD", "name": "iPhone", "paired": True, "phone": True, "iphone": True},
+             {"address": "C4:B7:57:6E:AC:E2", "name": "Honda CIVIC", "paired": True, "phone": False, "iphone": False},
+             {"address": "11:22:33:44:55:66", "name": "Seen", "paired": False, "phone": True, "iphone": False}]
+  value = phone_projection.snapshot(Reader({}), root=tmp_path, paired=lambda: devices)
+  assert [(p["name"], p["kind"]) for p in value["phones"]] == [("moto g", "android"), ("iPhone", "iphone")]
+  # The running service's own list wins; a Bluetooth failure leaves the list empty.
+  listed = {"phones": [{"address": "C0:2C:5C:34:CB:DD", "name": "iPhone", "kind": "iphone"}]}
+  assert len(phone_projection.snapshot(Reader(listed), root=tmp_path, paired=lambda: devices)["phones"]) == 1
+  assert phone_projection.snapshot(Reader({}), root=tmp_path, paired=lambda: (_ for _ in ()).throw(OSError("bluetooth down")))["phones"] == []
+  assert phone_projection.save({"side": "left"}, root=tmp_path, paired=lambda: devices)["phones"][0]["name"] == "moto g"
