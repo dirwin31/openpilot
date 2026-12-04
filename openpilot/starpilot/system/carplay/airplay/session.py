@@ -498,7 +498,8 @@ class AirPlaySession:
     previous = self.audio.pop((kind, audio_type), None)
     if previous:
       previous.close()
-    audio = AudioStream(key, self.host, audio_type, *fmt, self._on_audio, self.log)
+    label = f"alt-{audio_type}" if kind == 101 else audio_type  # main and alternate audio both use "default"
+    audio = AudioStream(key, self.host, label, *fmt, self._on_audio, self.log)
     self.audio[(kind, audio_type)] = audio
     self.log(f"carplay audio {audio_type}: setup type={kind} {fmt[0]} Hz x{fmt[1]}")
     return {"type": kind, "dataPort": audio.port, "controlPort": audio.control_port, "streamConnectionID": connection_id}
@@ -514,7 +515,7 @@ class AirPlaySession:
       stream.close()
       handler = getattr(self.sink, "on_audio_stopped", None)
       if handler:
-        handler(key[1])
+        handler(stream.audio_type)
 
   def _teardown(self, req: Request) -> None:
     try:
