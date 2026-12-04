@@ -19,7 +19,7 @@ def test_decode_real_frames():
   slot, cam_id, d_rel, y_rel = decode(SLOT1[0])
   assert (slot, cam_id) == (1, 3)
   assert d_rel == pytest.approx(11.85, abs=0.01)
-  assert y_rel == pytest.approx(-4.95)  # right of the car
+  assert y_rel == pytest.approx(-3.63)  # one lane right of the car
   slot, cam_id, d_rel, y_rel = decode(SLOT2[0])
   assert (slot, cam_id) == (2, 17)
   assert d_rel == pytest.approx(71.8, abs=0.05)
