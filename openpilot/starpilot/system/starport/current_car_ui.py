@@ -209,10 +209,11 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     from openpilot.starpilot.system.starport.projection_layout import SPLIT_DOCUMENT_PATH, ProjectionLayoutSource
     source = ProjectionLayoutSource(SPLIT_DOCUMENT_PATH) if phone_split else None
     # The split layout covers the whole canvas; the view draws in the comma part, with widgets free to sit over the phone.
+    # Its canvas is the frame-origin-free split, as Galaxy places it; the drawn part differs by at most a few pixels.
+    layout_split = car_layout(geometry, phone_split.side) if phone_split else None
     watcher = ProjectionLayoutWatcher(canvas, source=source, legacy_birds_eye=render_layer,
-                                      display_seed=split_display_seed if phone_split else comma_display_seed,
-                                      split=car_layout(geometry, phone_split.side) if phone_split else None)
-    layout = ProjectionOnroad(viewport=phone_split.viewport if phone_split else canvas, customization=watcher.load(),
+                                      display_seed=split_display_seed if phone_split else comma_display_seed, split=layout_split)
+    layout = ProjectionOnroad(viewport=layout_split.viewport if layout_split else canvas, customization=watcher.load(),
                               certificate_days=certificate_days_left(), layout_watcher=watcher, render_layer=render_layer,
                               reconnect_notice=reconnect_notice.take(),
                               streaming=producer.recently_sent)
