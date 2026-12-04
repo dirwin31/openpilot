@@ -347,8 +347,9 @@ def test_projection_preview_checks_the_whole_car_canvas(monkeypatch):
   car = car_layout(projection_geometry(1920, 1080, 0, 0), 'right')
   sent = []
   from openpilot.starpilot.ui.layout_preview_transport import _payload
-  # The comma UI checks the same request again before drawing it.
-  monkeypatch.setattr(batch_routes, 'request_preview', lambda payload, _socket: sent.append(_payload(payload)) or b'png')
+  # Galaxy checks the request, then the comma UI checks what Galaxy sent again before drawing it.
+  monkeypatch.setattr(batch_routes, 'request_preview',
+                      lambda payload, _socket: sent.append(_payload(json.loads(json.dumps(_payload(payload))))) or b'png')
   with tempfile.TemporaryDirectory() as temp:
     projection = NS(snapshot=lambda: {'available': True, 'reason': None, 'screen': screen, 'metadata': {'width': 1920, 'height': 1080}})
     layouts = NS(params=Params(Path(temp)), parked=lambda: True)
