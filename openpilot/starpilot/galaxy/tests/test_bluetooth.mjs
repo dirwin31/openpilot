@@ -120,21 +120,5 @@ const pan = { version: 1, enabled: true, address: "AA:BB:CC:DD:EE:FF", state: "a
   internetOk: true, carryingDefault: true, interface: "bnep0", errorCode: null }
 assert.equal(validBluetoothStatus({ ...status, pan }), true)
 assert.equal(validBluetoothStatus({ ...status, pan: { ...pan, address: "bad" } }), false)
-assert.match(BluetoothPage.template, /Use Bluetooth hotspot/)
-assert.match(BluetoothPage.template, /panAction\('retry'\)/)
-assert.match(BluetoothPage.template, /panAction\('disable'\)/)
-
-const panCalls = []
-const panFeed = new BluetoothFeed({ publish: () => {},
-  fetcher: async (url, options) => {
-    panCalls.push([url, options])
-    // The hotspot route answers with the hotspot state alone, not a full Bluetooth status.
-    return { ok: true, status: 200, json: async () => structuredClone(url === "./api/bluetooth/pan" ? pan : { ...status, pan }) }
-  }, later: () => 1, cancelTimer: () => {} })
-await panFeed.start()
-assert.equal(await panFeed.panAction("enable", { address: "AA:BB:CC:DD:EE:FF" }), true)
-assert.equal(panFeed.error, "")
-assert.equal(panCalls[2][0], "./api/bluetooth/status")
-assert.equal(panCalls[1][0], "./api/bluetooth/pan")
-assert.deepEqual(JSON.parse(panCalls[1][1].body), { operation: "enable", address: "AA:BB:CC:DD:EE:FF" })
-panFeed.stop()
+// The Bluetooth hotspot toggle lives on the Networks page now.
+assert.doesNotMatch(BluetoothPage.template, /Use Bluetooth hotspot|panAction/)
