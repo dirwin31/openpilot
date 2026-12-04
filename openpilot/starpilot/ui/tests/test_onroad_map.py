@@ -400,6 +400,18 @@ def test_map_feed_uses_navigation_gps_choice_with_car_fallback(monkeypatch):
   assert feed.read(navigation).route == (), "a stopped route publisher must not leave stale guidance"
 
 
+def test_measured_clock_stamps_fixes_when_measured_not_published():
+  from openpilot.starpilot.ui.onroad_map import MeasuredClock
+  clock = MeasuredClock()
+  base, unix = 10_000_000_000, 1_796_394_399_000
+  delays = [80, 30, 120, 30, 60]  # ms between measurement and publish
+  stamps = [clock.stamp("ublox", base + i * 200_000_000 + d * 1_000_000, unix + i * 200) for i, d in enumerate(delays)]
+  assert [s - base for s in stamps][1:] == [i * 200_000_000 + 30_000_000 for i in range(1, 5)], 'one steady delay, not each publish'
+  assert clock.stamp("ublox", base + 800_000_000 + 60_000_000, unix + 800) == stamps[-1], 'the same fix read again'
+  assert clock.stamp("other", base, 0) == base, 'no UTC stamp keeps the envelope'
+  assert clock.stamp("ublox", base + 1_000_000_000, unix + 5_000) == base + 1_000_000_000, 'never later than published'
+
+
 def test_map_feed_waiting_tracks_satellites_and_keeps_navigation_requested(monkeypatch):
   from openpilot.starpilot.ui.onroad_map import MapFeed
   clock = [50.0]

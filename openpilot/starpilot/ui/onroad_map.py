@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1175,6 +1175,42 @@ def fix_hold_seconds(source: str) -> float:
   return (PHONE_MAX_AGE_NS if source == "phone" else GPS_MAX_AGE_NS) / 1e9
 
 
+class MeasuredClock:
+  """When a comma receiver's fix was measured, on the monotonic clock.
+
+  A fix's envelope is stamped when it is published, which varies by about +-50 ms around the measurement: at highway
+  speed that is a metre or more of dead reckoning, so the map jumped forward or back at every fix. The fix's own UTC
+  stamp is moved onto the monotonic clock by the shortest publish delay seen lately, which follows clock drift and
+  steps within WINDOW_NS. A fix without a usable UTC stamp keeps its envelope."""
+
+  WINDOW_NS = 5_000_000_000
+  MAX_LAG_NS = 1_000_000_000
+
+  def __init__(self):
+    self._offsets: dict[str, deque] = {}
+    self._last: dict[str, tuple[int, int]] = {}   # source -> (envelope, measured) of the latest fix
+
+  def stamp(self, source: str, envelope_ns: int, unix_ms) -> int:
+    last = self._last.get(source)
+    if last is not None and last[0] == envelope_ns:
+      return last[1]  # the same fix read again keeps its stamp
+    try:
+      unix_ns = int(float(unix_ms) * 1e6)
+    except (TypeError, ValueError, OverflowError):
+      unix_ns = 0
+    measured = envelope_ns
+    if unix_ns > 0:
+      offsets = self._offsets.setdefault(source, deque())
+      offsets.append((envelope_ns, envelope_ns - unix_ns))
+      while offsets and envelope_ns - offsets[0][0] > self.WINDOW_NS:
+        offsets.popleft()
+      candidate = unix_ns + min(offset for _, offset in offsets)
+      if envelope_ns - self.MAX_LAG_NS <= candidate <= envelope_ns:
+        measured = candidate
+    self._last[source] = (envelope_ns, measured)
+    return measured
+
+
 class MapFeed:
   """The same GPS choice as navigation (either receiver, then the car's own), and the active route."""
 
@@ -1197,6 +1233,7 @@ class MapFeed:
     self._lanes = 0
     self._acquisition = acquisition if acquisition is not None else GpsAcquisition()
     self._acquisition_polled = -math.inf
+    self._measured = MeasuredClock()
 
   def read(self, navigation_sm=None, *, navigation_requested=None, destination=None) -> MapInput:
     from openpilot.starpilot.gps.source import bearing, select_source
@@ -1207,6 +1244,8 @@ class MapFeed:
     selected = chosen[1] if chosen is not None else None
     if selected is not None:
       stamp, gps = selected
+      if chosen[0] == "comma":
+        stamp = self._measured.stamp(str(getattr(gps, "source", "")), stamp, getattr(gps, "unixTimestampMillis", 0))
       speed = float(getattr(gps, "speed", float("nan")))
       if -85 < gps.latitude < 85:
         # The fix's own timestamp, so dead reckoning starts from when it was measured.
