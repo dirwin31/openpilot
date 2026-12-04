@@ -2,7 +2,7 @@
 
 Frames are rendered only while requested. Touch input controls navigation favorites and drive bookmarks.
 Onroad, each new camera frame is drawn exactly once, as soon as it lands (see
-CameraPacer). With Galaxy's "Birds-eye view instead of camera" on, the render takes the camera's place, so no camera is drawn
+CameraPacer). With the road camera shown as birds-eye, the render takes the camera's place, so no camera is drawn
 and frames follow the encoder interval. When the encoder takes NV12, the frame is converted on the GPU,
 and it can be read back without stalling the renderer.
 """
@@ -143,7 +143,7 @@ def wait_for_request(producer: FrameProducer) -> FrameRequest:
 
 
 def saved_render_layer(params) -> bool:
-  """The saved "Birds-eye view instead of camera" toggle; ``params`` needs only the read interface."""
+  """The legacy saved birds-eye choice; ``params`` needs only the read interface."""
   from openpilot.starpilot.ui import drive_render
   return drive_render.read(params)
 
@@ -193,9 +193,8 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     from openpilot.starpilot.system.starport import reconnect_notice
     from openpilot.starpilot.system.starport.identity import certificate_days_left
     render_layer = saved_render_layer(ui_state.params)
-    stream_content = "render" if render_layer else "camera"
     from openpilot.starpilot.system.starport.projection_layout_runtime import ProjectionLayoutWatcher, comma_display_seed, split_display_seed
-    from openpilot.starpilot.system.phone_projection.car_split import car_split
+    from openpilot.starpilot.system.phone_projection.car_split import RELOAD_PHONE_LAYOUT, car_split
     phone_split = car_split(geometry, (request.left, request.top))
     if phone_split:
       from openpilot.starpilot.system.phone_projection import ipc as projection_ipc
@@ -205,15 +204,19 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       except OSError as error:
         print(f"car view could not publish the phone size: {error}", flush=True)
       print(f"car view phone half: {phone_split.phone}", flush=True)
-    from openpilot.starpilot.system.phone_projection.car_split import layout_viewport
-    viewport = layout_viewport(geometry) if phone_split else (geometry.logical_width, geometry.logical_height)
+    from openpilot.starpilot.system.phone_projection.car_split import car_layout
+    canvas = geometry.logical_width, geometry.logical_height
     from openpilot.starpilot.system.starport.projection_layout import SPLIT_DOCUMENT_PATH, ProjectionLayoutSource
     source = ProjectionLayoutSource(SPLIT_DOCUMENT_PATH) if phone_split else None
-    watcher = ProjectionLayoutWatcher(viewport, source=source, display_seed=split_display_seed if phone_split else comma_display_seed)
-    layout = ProjectionOnroad(viewport=viewport, customization=watcher.load(),
+    # The split layout covers the whole canvas; the view draws in the comma part, with widgets free to sit over the phone.
+    watcher = ProjectionLayoutWatcher(canvas, source=source, legacy_birds_eye=render_layer,
+                                      display_seed=split_display_seed if phone_split else comma_display_seed,
+                                      split=car_layout(geometry, phone_split.side) if phone_split else None)
+    layout = ProjectionOnroad(viewport=phone_split.viewport if phone_split else canvas, customization=watcher.load(),
                               certificate_days=certificate_days_left(), layout_watcher=watcher, render_layer=render_layer,
                               reconnect_notice=reconnect_notice.take(),
                               streaming=producer.recently_sent)
+    stream_content = "render" if layout.render_layer else "camera"
     resources.callback(layout.close)
     watcher.start()
     resources.callback(watcher.close)
@@ -245,6 +248,9 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     left = (geometry.width - geometry.logical_width * geometry.scale) / 2
     top = (geometry.height - geometry.logical_height * geometry.scale) / 2
     scale_scissors(rl, geometry.scale, left + (phone_split.comma.x * geometry.scale if phone_split else 0), top)
+    if phone_split:
+      from openpilot.starpilot.ui.onroad import PhoneSplit
+      layout.onroad.split = PhoneSplit(phone_split.comma.x, geometry.logical_width, geometry.logical_height)
     phone = None
     target_touched = 0.0
     if phone_split:
@@ -337,8 +343,13 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     # by the collector, whose full passes over the UI's objects stall a frame every few seconds.
     gc.collect()
     gc.freeze()
+    next_split_check = 0.0
     while not stopped and os.getppid() == parent:
       now = time.monotonic()
+      if now >= next_split_check:
+        next_split_check = now + 1.0
+        if car_split(geometry, (request.left, request.top)) != phone_split:
+          return RELOAD_PHONE_LAYOUT  # rebuild with the full or split layout and its matching touch coordinates
       placement.maintain(now)  # once a second: pins graphics-driver threads, re-pins after power saving
       if phone_split and now - target_touched > 5.0:
         target_touched = now  # keeps the phone size alive while the car shows its own screens too
@@ -411,6 +422,9 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       rl.begin_texture_mode(content)
       try:
         rl.clear_background(rl.BLACK)
+        if phone_split:
+          phone.refresh()
+          phone.render(phone_split.phone.inside_border(30 * geometry.scale, phone_split.side == 'left'))  # the backmost layer
         rl.rl_push_matrix()
         try:
           rl.rl_translatef(left, top, 0)
@@ -426,9 +440,6 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
             layout.draw_touch_setup(*setup_dot, done=True)
         finally:
           rl.rl_pop_matrix()
-        if phone_split:
-          phone.refresh()
-          phone.render(phone_split.phone)  # output pixels, outside the scaled matrix
       finally:
         rl.end_texture_mode()
       summary.add("draw", time.monotonic() - phase)
@@ -440,7 +451,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         else:
           touches.append(event)
       touches = projected_touches(touches, geometry)
-      layout.handle_touches(phone_split.route(touches, phone) if phone_split else touches)
+      layout.handle_touches(phone_split.route(touches, phone, layout.touch_widget_at) if phone_split else touches)
       phase = time.monotonic()
       if output is not None:
         gpu_nv12.compose_rgba(content.texture, output, request.margin_w, request.margin_h,

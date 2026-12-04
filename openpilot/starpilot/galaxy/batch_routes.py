@@ -89,14 +89,14 @@ def preview_layout(self, payload, projection_layout_owner, layout_owner, layout_
       if not snapshot['available']:
         self.json(409, {'error': snapshot['reason'] or 'Connect Android Auto before previewing'})
         return
-      layout = payload['document']
-      split = projection_split_owner is not None and type(layout) is dict and layout.get('canvas') != {
-        'width': snapshot['metadata']['width'], 'height': snapshot['metadata']['height']}
-      if split:
+      try:
+        layout = validate_layout(payload['document'], snapshot['screen'])
+      except ValueError:
+        if projection_split_owner is None:
+          raise
+        # A layout beside a phone covers the same canvas, with the road-sized widgets fit to the comma part.
         from openpilot.starpilot.system.starport.projection_layout import validate_layout_for_viewport
-        layout = validate_layout_for_viewport(layout, projection_split_owner().viewport(snapshot['screen']))
-      else:
-        layout = validate_layout(layout, snapshot['screen'])
+        layout = validate_layout_for_viewport(payload['document'], projection_split_owner().viewport(snapshot['screen']))
       document = {'layout': layout, 'base': read_customization(layout_owner().params)}
     else:
       document = validate_preview_document(payload['document'])

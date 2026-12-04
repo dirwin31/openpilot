@@ -9,7 +9,8 @@ import threading
 
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.system.starport.projection_layout import (
-  DOCUMENT_KEY, MAX_BYTES, ProjectionLayoutSource, default_layout_for_viewport, decode_layout_for_viewport,
+  DOCUMENT_KEY, MAX_BYTES, ProjectionLayoutSource, decode_layout_for_viewport, decode_split_layout, default_layout_for_viewport,
+  default_split_layout, local_layout,
 )
 
 
@@ -34,24 +35,41 @@ def split_display_seed():
   return {key: saved[key] for key in DISPLAY_DEFAULTS if key in saved}
 
 
-def _unsaved_layout(viewport, display_seed):
+def _defaults(viewport, split=None, display=None):
+  return default_layout_for_viewport(viewport, display) if split is None else default_split_layout(viewport, split, display)
+
+
+def _decoded(raw, viewport, split=None, legacy_birds_eye=False):
+  try:
+    return (decode_layout_for_viewport(raw, viewport, legacy_birds_eye) if split is None else
+            decode_split_layout(raw, viewport, split, legacy_birds_eye))
+  except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError, KeyError):
+    return _defaults(viewport, split)
+
+
+def _unsaved_layout(viewport, display_seed, legacy_birds_eye=False, split=None):
   try:
     display = display_seed() if display_seed is not None else None
   except Exception:
     display = None  # an unreadable comma preference must never block the car screen
-  return default_layout_for_viewport(viewport, display)
+  document = _defaults(viewport, split, display)
+  if legacy_birds_eye:
+    document["widgets"]["road_camera"]["display"] = "birds_eye"
+  return document
 
 
-def load_projection_layout(viewport, source=None, display_seed=None):
+def _for_view(document, split):
+  return document if split is None else local_layout(document, split)
+
+
+def load_projection_layout(viewport, source=None, display_seed=None, legacy_birds_eye=False, split=None):
+  """The layout for the renderer; with split (a CarSplit) viewport is the whole car canvas and the result is in the comma part's coordinates."""
   raw, readable = read_saved(source or ProjectionLayoutSource(), DOCUMENT_KEY, MAX_BYTES)
   if not readable:
-    return default_layout_for_viewport(viewport)
+    return _for_view(_defaults(viewport, split), split)
   if raw is None:
-    return _unsaved_layout(viewport, display_seed)
-  try:
-    return decode_layout_for_viewport(raw, viewport)
-  except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
-    return default_layout_for_viewport(viewport)
+    return _for_view(_unsaved_layout(viewport, display_seed, legacy_birds_eye, split), split)
+  return _for_view(_decoded(raw, viewport, split, legacy_birds_eye), split)
 
 
 CHECK_SECONDS = 1.0
@@ -60,7 +78,8 @@ CHECK_SECONDS = 1.0
 class ProjectionLayoutWatcher:
   """Loads the layout and, on its own thread, picks up each layout Galaxy saves."""
 
-  def __init__(self, viewport, source=None, display_seed=None):
+  def __init__(self, viewport, source=None, display_seed=None, legacy_birds_eye=False, split=None):
+    self.legacy_birds_eye, self.split = legacy_birds_eye, split
     self.viewport = viewport
     self.source = source or ProjectionLayoutSource()
     self.display_seed = display_seed
@@ -104,7 +123,7 @@ class ProjectionLayoutWatcher:
 
   def load(self):
     self._stamp = self._current_stamp()
-    return load_projection_layout(self.viewport, self.source, self.display_seed)
+    return load_projection_layout(self.viewport, self.source, self.display_seed, self.legacy_birds_eye, self.split)
 
   def poll(self):
     """Background thread only: the new layout after a save, or None. An unreadable file is retried."""
@@ -119,8 +138,5 @@ class ProjectionLayoutWatcher:
       return None
     self._stamp = stamp
     if raw is None:
-      return _unsaved_layout(self.viewport, self.display_seed)
-    try:
-      return decode_layout_for_viewport(raw, self.viewport)
-    except (ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
-      return default_layout_for_viewport(self.viewport)
+      return _for_view(_unsaved_layout(self.viewport, self.display_seed, self.legacy_birds_eye, self.split), self.split)
+    return _for_view(_decoded(raw, self.viewport, self.split, self.legacy_birds_eye), self.split)

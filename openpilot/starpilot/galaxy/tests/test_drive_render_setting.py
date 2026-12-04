@@ -1,92 +1,38 @@
-"""Galaxy's Developer page saves "Birds-eye view instead of camera" in the onroad customization document."""
-from pathlib import Path
-from types import SimpleNamespace
-from typing import cast
-from unittest.mock import patch
-
+"""The road camera owns its display mode on each large-screen layout."""
 import pytest
 
 from openpilot.common.params import Params
-from openpilot.starpilot.galaxy import settings
-from openpilot.starpilot.galaxy.settings import AuthorityContext, ContextSource, SettingsGateway
-from openpilot.starpilot.ui import drive_render, streaming_blackout
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner
-from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
-from openpilot.starpilot.ui.onroad_customization import PARAM_KEY, decode_document, default_document
+from openpilot.starpilot.ui.onroad_customization import default_document, validate_document
+from openpilot.starpilot.system.phone_projection import comma_layout
 
 
-def gateway(params, device_type):
-  context = SimpleNamespace(sample=lambda: AuthorityContext(True, None, None))
-  return patch.object(settings.HARDWARE, 'get_device_type', return_value=device_type), SettingsGateway(params, cast(ContextSource, context))
-
-
-def developer_row(page):
-  index = next(index for index, row in enumerate(page['rows']) if row['label'] == drive_render.LABEL)
-  return index, page['rows'][index]
-
-
-def owner_row(owner):
-  return next(row for row in owner.developer_snapshot().rows if row.key == drive_render.KEY)
-
-
-def saved(params):
-  return decode_document(Path(params.get_param_path(PARAM_KEY)).read_bytes())
-
-
-@pytest.mark.parametrize('device_type', ['tici', 'tizi', 'mici'])
-def test_every_comma_offers_it_off_by_default(tmp_path, device_type):
-  params = Params(str(tmp_path))
-  device, gate = gateway(params, device_type)
-  with device:
-    _, row = developer_row(gate.page('developer', 'session', b'generation'))
-  assert row['value'] == 'Off' and row['defaultValue'] == 'Off' and row['choices'] == ['Off', 'On']
-  assert row['available'] and 'StarPort streams' in row['reason']
-  assert params.get(PARAM_KEY) is None
-
-
-def test_gateway_round_trip_keeps_the_layout_and_the_black_screen_choice(tmp_path):
-  params = Params(str(tmp_path))
+def test_legacy_choice_moves_into_the_camera_widget(tmp_path):
   document = default_document()
-  document['layouts']['large']['steering_wheel']['enabled'] = False
-  document[streaming_blackout.FIELD] = True
-  params.put(PARAM_KEY, document, block=True)
-  device, gate = gateway(params, 'mici')
-  with device:
-    page = gate.page('developer', 'session', b'generation')
-    index, _ = developer_row(page)
-    preview = gate.preview(page['view'], index, 0, 'session', b'generation', value='On')
-    assert 'next connection' in preview['question']
-    assert gate.confirm(preview['intent'], 'session', b'generation')
-    assert developer_row(gate.page('developer', 'session', b'generation'))[1]['value'] == 'On'
-  after = saved(params)
-  assert after.pop(drive_render.FIELD) is True and after == document
-  # Off removes the field, so the document matches one that never had it.
-  owner = AppearanceOwner(params, lambda: True)
-  row = owner_row(owner)
-  assert owner.apply(FeatureSettingsRequest(row.key, row.source, 'Off'))
-  assert saved(params) == document
+  document['layouts']['large'].pop('road_camera')
+  document['driveRender'] = True
+  migrated = validate_document(document)
+  assert migrated['layouts']['large']['road_camera']['display'] == 'birds_eye'
+  migrated['layouts']['large']['road_camera'].update(display='camera', enabled=False)
+  assert validate_document(migrated) == migrated
+  owner = AppearanceOwner(Params(str(tmp_path)), lambda: True)
+  assert all(row.key != 'DriveRender' for row in owner.developer_snapshot().rows)
 
 
-@pytest.mark.parametrize('bad', ['on', 'True', '', None, True, 1, 'StarPort'])
-def test_unknown_value_never_writes(tmp_path, bad):
-  params = Params(str(tmp_path))
-  assert not AppearanceOwner(params, lambda: True).apply(FeatureSettingsRequest(drive_render.KEY, None, bad))
-  assert params.get(PARAM_KEY) is None
+@pytest.mark.parametrize('side', ['left', 'right'])
+def test_split_layout_places_any_widget_over_the_phone(side):
+  base = default_document()
+  layout, order = comma_layout.checked_defaults(base, side)
+  phone = comma_layout.phone_rect(side)
+  layout['network_signal']['x'] = phone['x'] + 40  # a display widget over the phone
+  layout['current_speed']['x'] = phone['x'] + 200  # and one with no touch at all
+  saved, _ = comma_layout.validate(layout, order, base)
+  assert saved['network_signal']['x'] == phone['x'] + 40 and 'phone' not in saved['network_signal']
 
-
-def test_stale_source_driving_and_broken_document_never_write(tmp_path):
-  params = Params(str(tmp_path))
-  owner = AppearanceOwner(params, lambda: True)
-  row = owner_row(owner)
-  assert owner.apply(FeatureSettingsRequest(row.key, row.source, 'On'))
-  first = Path(params.get_param_path(PARAM_KEY)).read_bytes()
-  assert not owner.apply(FeatureSettingsRequest(row.key, row.source, 'Off')), 'the source it was read from is stale'
-  driving = AppearanceOwner(params, lambda: False)
-  assert not owner_row(driving).available
-  assert not driving.apply(FeatureSettingsRequest(row.key, first, 'Off'))
-  assert Path(params.get_param_path(PARAM_KEY)).read_bytes() == first
-  Path(params.get_param_path(PARAM_KEY)).write_bytes(b'{broken')
-  broken = owner_row(owner)
-  assert not broken.available and broken.value == 'Unavailable' and broken.choices == ()
-  assert not owner.apply(FeatureSettingsRequest(row.key, b'{broken', 'On'))
-  assert Path(params.get_param_path(PARAM_KEY)).read_bytes() == b'{broken'
+  layout['network_signal']['x'] = comma_layout.WIDTH
+  with pytest.raises(ValueError):
+    comma_layout.validate(layout, order, base)
+  layout['network_signal']['x'] = phone['x'] + 40
+  layout['current_speed']['phone'] = True
+  with pytest.raises(ValueError):
+    comma_layout.validate(layout, order, base)

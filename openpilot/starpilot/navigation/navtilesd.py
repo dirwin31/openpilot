@@ -488,9 +488,10 @@ def _map_enabled() -> bool:
   from openpilot.starpilot.navigation.offline_roads import read_json
   for path in (DOCUMENT_PATH, SPLIT_DOCUMENT_PATH):
     try:
-      if read_json(Path(path), 1 << 16)["widgets"]["nav_map"]["enabled"]:
+      widgets = read_json(Path(path), 1 << 16)["widgets"]
+      if widgets.get("nav_map", {}).get("enabled") or widgets.get("road_camera", {}).get("display") == "birds_eye":
         return True
-    except (TypeError, KeyError):
+    except (TypeError, KeyError, AttributeError):
       pass
   return _drive_render_enabled()
 
@@ -499,7 +500,8 @@ def _drive_render_enabled() -> bool:
   try:
     from openpilot.common.params import Params
     from openpilot.starpilot.ui import drive_render
-    return drive_render.read(Params())
+    from openpilot.starpilot.ui.onroad_customization import read_customization
+    return drive_render.chosen(read_customization(Params()))
   except Exception:
     return False
 
