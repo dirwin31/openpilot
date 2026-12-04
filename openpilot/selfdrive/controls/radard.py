@@ -21,6 +21,9 @@ from openpilot.starpilot.conditional_mode.adjacent import (
 )
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.longitudinal.voacc import selected as voacc_selected
+from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.car.honda.camera_tracks import KEY as CAMERA_TRACKS_KEY
+from opendbc.car.honda.camera_objects import CAMERA_TRACK_ID_BASE
 
 
 # Default lead acceleration decay set to 50% at 1s
@@ -201,8 +204,10 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
 
 class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
-               clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False):
+               clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
+               camera_tracks: bool = False):
     self.use_voacc = use_voacc
+    self.camera_tracks = camera_tracks
     self.tracks: dict[int, Track] = {}
     self.honda_bosch_a = None
     if honda_bosch_a_radar:
@@ -312,7 +317,9 @@ class RadarD:
     if self.honda_bosch_a is not None:
       self.honda_bosch_a.update_tracks(sm, rr, self)
     else:
-      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
+      # Camera-listed vehicles are published for display; they pick leads only when opted in
+      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points
+                if self.camera_tracks or pt.trackId < CAMERA_TRACK_ID_BASE}
 
       # *** remove missing points from meta data ***
       for ids in list(self.tracks.keys()):
@@ -419,7 +426,8 @@ def main() -> None:
   from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
   honda_bosch_a = CP.brand == "honda" and CP.carFingerprint in VERIFIED_BOSCH_A_CARS and not CP.radarUnavailable
   RD = RadarD(CP.radarDelay, adjacent_enabled=adjacent_enabled, radar_available=not CP.radarUnavailable,
-              honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP))
+              honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP),
+              camera_tracks=read_saved(params, CAMERA_TRACKS_KEY, 8) == (b"1", True))
   set_core_affinity([3, 5])
 
   while 1:
