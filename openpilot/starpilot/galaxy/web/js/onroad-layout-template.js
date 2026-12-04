@@ -38,10 +38,10 @@ export const ONROAD_LAYOUT_TEMPLATE = `
       <GxNotice v-if="mode === 'local' && state.data && !state.data.editable && !state.data.reason" tone="warn">Park the vehicle and reload to edit. If it stays unavailable, reload saved settings.</GxNotice>
       <div class="gx-layout__targets">
         <nav class="gx-layout__tabs gx-layout__segment" aria-label="Layout target">
-          <button class="gx-btn gx-btn--tonal" :aria-pressed="!projection" :disabled="!!state.drag" @click="$emit('target', split ? 'device-phone' : 'device')">Comma</button>
+          <button class="gx-btn gx-btn--tonal" :aria-pressed="!projection" :disabled="!!state.drag" @click="$emit('target', commaTarget)">Comma</button>
           <button class="gx-btn gx-btn--tonal" :aria-pressed="projection" :disabled="!!state.drag" @click="$emit('target', split ? 'projection-phone' : 'projection')">StarPort</button>
         </nav>
-        <nav class="gx-layout__tabs gx-layout__segment" aria-label="Screen arrangement">
+        <nav v-if="showArrangement" class="gx-layout__tabs gx-layout__segment" aria-label="Screen arrangement">
           <button class="gx-btn gx-btn--tonal" :aria-pressed="!split" :disabled="!!state.drag" @click="$emit('target', projection ? 'projection' : 'device')">Full screen</button>
           <button class="gx-btn gx-btn--tonal" :aria-pressed="split" :disabled="!!state.drag" @click="$emit('target', projection ? 'projection-phone' : 'device-phone')"><i class="bi bi-phone" aria-hidden="true"></i> With phone screen</button>
         </nav>

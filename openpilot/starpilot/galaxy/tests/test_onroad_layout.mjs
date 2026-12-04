@@ -1519,3 +1519,20 @@ assert.ok(SETTINGS_SECTIONS.find(section => section.id === "device").pages.inclu
     if (shape === "rect") assert.deepEqual([camera.props.width, camera.props.height, camera.props.rx], [476, 240, 52.8])
   }
 }
+
+// A comma 4 has no phone screen beside its own layout: Full screen / With phone screen only show for StarPort there.
+{
+  const { computed, watch } = OnroadLayoutPage, { layoutDevice } = layoutModule
+  const show = (projection) => computed.showArrangement.call({ projection })
+  layoutDevice.commaPhoneScreen = false
+  assert.equal(show(false), false)
+  assert.equal(show(true), true)
+  assert.equal(computed.commaTarget.call({ split: true }), "device")
+  const emitted = []
+  watch["layoutDevice.commaPhoneScreen"].handler.call({ split: true, projection: false, $emit: (...args) => emitted.push(args) }, false)
+  assert.deepEqual(emitted, [["target", "device"]])
+  layoutDevice.commaPhoneScreen = true
+  assert.equal(show(false), true)
+  assert.equal(computed.commaTarget.call({ split: true }), "device-phone")
+  layoutDevice.commaPhoneScreen = null
+}
