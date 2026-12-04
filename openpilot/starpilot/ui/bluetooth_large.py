@@ -288,6 +288,7 @@ class BluetoothLarge(Widget):
         "address_failed": "Address assignment failed. Toggle Personal Hotspot and retry.",
         "internet_unavailable": "Internet unavailable. Check cellular data on your iPhone.",
         "service_unavailable": "Bluetooth or NetworkManager is starting.",
+        "unsupported": "Not supported on this comma yet. It needs an AGNOS update.",
       }.get(pan.get("errorCode") or "", str(pan.get("detail") or "Hotspot connection failed."))
     return "Waiting for phone…"
 

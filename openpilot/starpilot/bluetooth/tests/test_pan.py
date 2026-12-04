@@ -172,7 +172,7 @@ class FakePanBus:
 
 
 def make_owner(tmp_path, *, bus=None, parked=None, clock=None, routes=None, tcp_ok=None, dns_ok=None,
-               radio_on: bool = True, policy_cmds=None, logs=None):
+               radio_on: bool = True, policy_cmds=None, logs=None, supported=True):
   bus = bus or FakePanBus()
   parked = parked or (lambda: True)
   now = [100.0]
@@ -206,6 +206,7 @@ def make_owner(tmp_path, *, bus=None, parked=None, clock=None, routes=None, tcp_
     probe_dns_fn=dns_fn,
     clock=clock,
     log=lambda event, **fields: log_list.append((event, fields)),
+    supported=lambda: supported,
   )
   return owner, bus, now, pref_path, policy_calls, log_list
 
@@ -654,3 +655,19 @@ def test_ipv6_fallback_tracks_phone_gateway_and_preserves_local_routes(tmp_path)
   policy.apply('bnep0', '', override_ipv4=False)
   assert not policy.active_interface
   assert any('-6' in cmd and 'flush' in cmd for cmd in commands)
+
+
+def test_a_kernel_without_bnep_says_so_instead_of_blaming_the_iphone(tmp_path):
+  from openpilot.starpilot.bluetooth.pan import bnep_supported
+  assert bnep_supported(tmp_path / 'bnep') is False
+  (tmp_path / 'bnep').write_text('')
+  assert bnep_supported(tmp_path / 'bnep') is True
+  owner, bus, *_ = make_owner(tmp_path, supported=False)
+  assert owner.snapshot()['supported'] is False
+  with pytest.raises(BluetoothRejected) as error:
+    owner.enable(PHONE_A)
+  assert error.value.code == 'unsupported'
+  # A hotspot turned on before the kernel lost support reports it rather than "Allow Others to Join".
+  owner._save_config({'version': 1, 'enabled': True, 'address': PHONE_A, 'profileUuid': '11111111-2222-4333-8444-555555555555'})
+  state = owner.reconcile_once()
+  assert (state['state'], state['errorCode']) == ('error', 'unsupported')
