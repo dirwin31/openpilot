@@ -12,19 +12,11 @@ STALE_S = 10.
 class Signal(NamedTuple):
   cell: int | None = None  # 1 to 4, None when not connected
   wifi: int | None = None
-  active: str | None = None  # 'cell' or 'wifi': the link carrying data
+  active: str | None = None  # 'cell', 'wifi', or 'bt': the link carrying data
   tech: str = 'LTE'
   bt: str = 'off'  # 'off', 'on', or 'connected'
   bt_devices: tuple[str, ...] = ()
   wifi_name: str = ''  # the joined network's SSID, empty when unknown
-
-
-def ssid_text(value: str) -> str:
-  """Undoes wpa_supplicant's escaping (\\xNN, \\n, \\\\ and the like) and decodes the SSID bytes as UTF-8."""
-  def unescape(match):
-    code = match[1]
-    return bytes([int(code[1:], 16)]) if code[:1] == b'x' else {b'n': b'\n', b'r': b'\r', b't': b'\t', b'e': b'\x1b'}.get(code, code)
-  return re.sub(rb'\\(x[0-9a-fA-F]{2}|.)', unescape, value.encode('utf-8', 'replace')).decode('utf-8', 'replace').strip()
 
 
 def ssid_text(value: str) -> str:
@@ -60,7 +52,16 @@ def read_signal() -> Signal:
   except (OSError, ValueError, IndexError):
     pass
   bt, bt_devices = read_bluetooth_details()
-  if iface and iface.startswith('wlan'):
+  pan_active = False
+  try:
+    from openpilot.starpilot.bluetooth.pan import pan_uplink_active
+    pan_active = pan_uplink_active()
+  except Exception:
+    pass
+  if pan_active or (iface and iface.startswith('bnep')):
+    active = 'bt'
+    bt = 'connected'
+  elif iface and iface.startswith('wlan'):
     active = 'wifi' if wifi else None
   elif cell and not (iface and iface.startswith('eth')):
     active = 'cell'
