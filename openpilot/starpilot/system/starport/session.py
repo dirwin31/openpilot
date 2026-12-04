@@ -773,6 +773,7 @@ class ProjectionSession(Session):
     self.last_ui_config = b""
     self.nav = None  # NavStatus, attached by the supervisor when the head unit offers turn-by-turn
     self.audio = None  # MediaAudio, attached by the supervisor when Spotify plays through Android Auto
+    self.guidance = None  # GuidanceAudio, attached by the supervisor when the head unit offers a guidance channel
     self.input_events = 0
     self.touch: TouchMapper | None = None
     self.touch_units: dict[str, str] = {}  # touch geometry -> saved "pixels" or "touchscreen"
@@ -997,6 +998,9 @@ class ProjectionSession(Session):
     except ValueError:
       fields = {}  # non-protobuf payload on a channel this sender never opened
     mode = self.mode
+    guidance = getattr(self, "guidance", None)
+    if guidance is not None and guidance.handle(channel, kind, fields):
+      return
     if self.audio is not None and self.audio.handle(channel, kind, fields):
       return
     if self.nav is not None and self.nav.handle(channel, kind, fields):

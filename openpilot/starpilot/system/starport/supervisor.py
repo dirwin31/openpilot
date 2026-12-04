@@ -2096,6 +2096,13 @@ class Supervisor:
     except Exception as error:  # music is optional; projection must never depend on it
       self.log("media_audio_unavailable", error=str(error))
     try:
+      from openpilot.starpilot.system.starport.guidance_audio import GuidanceAudio
+      session.guidance = GuidanceAudio.create(session, self.log)
+      if session.guidance is not None and session.audio is not None:
+        session.guidance.media, session.audio.guidance = session.audio, session.guidance
+    except Exception as error:  # navigation prompts fall back to the music mix
+      self.log("guidance_audio_unavailable", error=str(error))
+    try:
       from openpilot.starpilot.system.starport.nav_status import NavStatus
       session.nav = NavStatus.create(session, self.log)
     except Exception as error:  # turn-by-turn is optional; projection must never depend on it
@@ -2114,6 +2121,8 @@ class Supervisor:
       self._record_fix_outcome(session, car_ended)
       if session.audio is not None:
         session.audio.close()
+      if getattr(session, "guidance", None) is not None:
+        session.guidance.close()
       nav = getattr(session, "nav", None)
       if nav is not None:
         nav.close()
@@ -2216,6 +2225,7 @@ class Supervisor:
     last_frame = None
     wait_for_frame = False
     audio = getattr(session, "audio", None)
+    guidance = getattr(session, "guidance", None)
     nav = getattr(session, "nav", None)
     self._stage("streaming")
     while not self._stop.is_set():
@@ -2241,6 +2251,19 @@ class Supervisor:
           self.log("media_audio_failed", error=f"{type(error).__name__}: {error}")
           audio.close()
           audio = session.audio = None
+          if guidance is not None:
+            guidance.media = None
+      if guidance is not None:
+        try:
+          guidance.service()  # non-blocking: drains the guidance pipe and sends prompts on the car's guidance channel
+        except (OSError, TimeoutError):
+          raise
+        except Exception as error:
+          self.log("guidance_audio_failed", error=f"{type(error).__name__}: {error}")
+          guidance.close()
+          guidance = session.guidance = None
+          if audio is not None:
+            audio.guidance = None
       if nav is not None:
         try:
           nav.service()  # non-blocking: compares the route's next turn and sends at most a few small messages
@@ -2316,6 +2339,8 @@ class Supervisor:
         window = [t for t in sent_times if now - t <= 5.0]
         ordered = sorted(ages)
         audio_stats = {"media_audio": audio.status()} if audio is not None else {}
+        if guidance is not None:
+          audio_stats["guidance_audio"] = guidance.status()
         stats = {**session.stats(), **audio_stats, "fps": round(len(window) / 5.0, 1), "encode_ms": round(encoder.last_encode_ms, 1),
                  "encode_peak_ms": round(encode_peak, 1), "encoder_recoveries": len(recoveries),
                  "frame_age_p95_ms": round(ordered[int(len(ordered) * 0.95) - 1] * 1000) if ordered else None,
