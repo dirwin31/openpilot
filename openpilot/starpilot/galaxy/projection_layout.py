@@ -13,7 +13,8 @@ from openpilot.starpilot.system.starport.display_profile import (
 from openpilot.starpilot.system.starport.display_profile import screen_geometry
 from openpilot.starpilot.system.starport.projection_layout import (
   DOCUMENT_KEY, MAX_BYTES, SPLIT_DOCUMENT_PATH, ProjectionLayoutSource, comma_display, decode_layout_for_viewport,
-  default_layout_for_viewport, layout_metadata_for_viewport, validate_layout_for_viewport,
+  decode_split_layout, default_layout_for_viewport, default_split_layout, layout_metadata_for_viewport, split_layout, split_viewport,
+  validate_layout_for_viewport,
 )
 from openpilot.starpilot.ui.appearance_preferences import onroad_appearance
 from openpilot.starpilot.ui.onroad_customization import read_customization
@@ -44,7 +45,7 @@ def _unique(pairs):
 
 
 class ProjectionLayoutOwner:
-  """The car screen layout, or with split=True the car half used beside a phone screen."""
+  """The car screen layout, or with split=True the one drawn over a phone screen filling half of the car screen."""
   def __init__(self, params, parked, source=None, screen_path=None, require_enabled=True, split=False, settings_root=None):
     self.params, self.parked, self.require_enabled, self.split = params, parked, require_enabled, split
     self.settings_root = settings_root
@@ -52,18 +53,38 @@ class ProjectionLayoutOwner:
     self.screen_source = _ScreenSource(screen_path if screen_path is not None else SCREEN_PATH)
 
   def viewport(self, screen):
+    """The canvas the saved layout is checked on; beside a phone, the same canvas with road widgets sized to the comma part."""
     geometry = screen_geometry(screen)
-    if not self.split:
-      return geometry.logical_width, geometry.logical_height
-    from openpilot.starpilot.system.phone_projection.car_split import layout_viewport
-    return layout_viewport(geometry)
+    canvas = geometry.logical_width, geometry.logical_height
+    return split_viewport(canvas, self._car_split(screen, self._settings().side)) if self.split else canvas
+
+  def _settings(self):
+    from openpilot.starpilot.system.phone_projection import settings as projection_settings
+    return projection_settings.load(self.settings_root or projection_settings.ROOT)
+
+  def _car_split(self, screen, side):
+    """The split the saved layout is placed for (no frame origin, like the renderer's layout)."""
+    from openpilot.starpilot.system.phone_projection.car_split import car_layout
+    return car_layout(screen_geometry(screen), side)
 
   def _phone_screen(self, screen):
     from openpilot.starpilot.system.phone_projection import settings as projection_settings
-    current = projection_settings.load(self.settings_root or projection_settings.ROOT)
-    geometry = screen_geometry(screen)
-    width, height = self.viewport(screen)
-    return {'enabled': current.enabled, 'side': current.side, 'width': geometry.logical_width - width, 'height': height}
+    current = self._settings()
+    split = self._car_split(screen, current.side)
+    phone = split.phone
+    return {'enabled': current.enabled, 'side': current.side,
+            'sessionPaused': projection_settings.session_paused(self.settings_root or projection_settings.ROOT),
+            'x': (phone.x - split.left) / split.scale, 'y': 0, 'width': phone.width / split.scale, 'height': split.height}
+
+  def _defaults(self, viewport, screen, display=None):
+    if not self.split:
+      return default_layout_for_viewport(viewport, display)
+    return default_split_layout(viewport[:2], self._car_split(screen, self._settings().side), display)
+
+  def _decode(self, raw, viewport, screen, legacy_birds_eye):
+    if not self.split:
+      return decode_layout_for_viewport(raw, viewport, legacy_birds_eye)
+    return decode_split_layout(raw, viewport[:2], self._car_split(screen, self._settings().side), legacy_birds_eye)
 
   def _first_display(self):
     if not self.split:
@@ -92,24 +113,27 @@ class ProjectionLayoutOwner:
     screen_raw, screen_readable, screen = self._screen()
     raw, readable = read_saved(self.source, DOCUMENT_KEY, MAX_BYTES)
     viewport = self.viewport(screen) if screen is not None else None
-    defaults = default_layout_for_viewport(viewport) if viewport is not None else None
+    base = read_customization(self.params)
+    legacy_birds_eye = base.get("driveRender") is True
+    defaults = self._defaults(viewport, screen) if viewport is not None else None
     document = defaults
     if readable and raw is None and viewport is not None:
       # A first AA layout starts from the comma screen's display choices.
-      document = default_layout_for_viewport(viewport, self._first_display())
+      document = self._defaults(viewport, screen, self._first_display())
+      if legacy_birds_eye:
+        document["widgets"]["road_camera"]["display"] = "birds_eye"
     valid = False
     if readable and raw is not None and viewport is not None:
       try:
-        document = decode_layout_for_viewport(raw, viewport)
+        document = self._decode(raw, viewport, screen, legacy_birds_eye)
         valid = True
-      except (ValueError, TypeError, UnicodeError, RecursionError):
+      except (ValueError, TypeError, UnicodeError, RecursionError, KeyError):
         pass
     enabled = self._enabled()
     available = bool(enabled and screen is not None and screen_readable and readable)
     reason = ('Enable StarPort to edit its layout' if not enabled else
               'Connect StarPort once to obtain the actual screen' if screen is None else
               'Saved projection layout is unavailable' if not readable else None)
-    base = read_customization(self.params)
     metadata = layout_metadata_for_viewport(viewport) if viewport is not None else None
     return {'version': 1, 'document': document, 'defaults': defaults, 'split': self.split,
             **({'phoneScreen': self._phone_screen(screen)} if self.split and screen is not None else {}),
@@ -146,6 +170,25 @@ class ProjectionLayoutOwner:
     if not result.committed or not result.verified:
       raise LayoutChanged('Projection layout could not be saved; reload while parked')
     return self.snapshot()
+
+  def move_to(self, side):
+    """Move the saved split layout with the phone to side; an unsaved or unreadable one is left alone."""
+    _, _, screen = self._screen()
+    raw, readable = read_saved(self.source, DOCUMENT_KEY, MAX_BYTES)
+    if not self.split or screen is None or not readable or raw is None:
+      return False
+    canvas = self.viewport(screen)[:2]
+    old, new = self._car_split(screen, 'left' if side == 'right' else 'right'), self._car_split(screen, side)
+    viewport = split_viewport(canvas, new)
+    try:
+      document = decode_split_layout(raw, canvas, old)
+      document = validate_layout_for_viewport(split_layout(document, viewport, round(new.comma.x) - round(old.comma.x)), viewport)
+    except (ValueError, TypeError, UnicodeError, RecursionError, KeyError):
+      return False
+    result = commit_exact(self.source, key=DOCUMENT_KEY, max_bytes=MAX_BYTES,
+                          raw=json.dumps(document, separators=(',', ':'), allow_nan=False).encode(), expected=raw,
+                          authorized=lambda: True, temp_prefix='.projection-layout-')
+    return bool(result.committed and result.verified)
 
   def disable_map(self, *, session_valid):
     """Turn the Android Auto map off when the Big screen has taken it; True when it was on."""

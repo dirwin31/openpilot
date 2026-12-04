@@ -97,7 +97,9 @@ class TestProjectionBirdsEye(unittest.TestCase):
 
   def test_render_layer_takes_the_camera_place_whatever_the_layout_says(self):
     native, events = self.native()
-    view = self.view(native, self.layout(enabled=False), render_layer=True)
+    layout = self.layout(enabled=False)
+    layout['widgets']['road_camera']['display'] = 'birds_eye'
+    view = self.view(native, layout)
     renderer = FakeBirdsEye.instances[0]
     self.assertEqual(view.birds_eye_display(), 'full')
     content = (30, 30, 2820, 1020)

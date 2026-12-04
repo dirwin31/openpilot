@@ -94,5 +94,23 @@ def update(root: Path = ROOT, **changes) -> Settings:
   return save(replace(load(root), **changes), root)
 
 
+def _pause_file(root: Path) -> Path:
+  # In /dev/shm so a reboot starts a new session.
+  return Path("/dev/shm/starpilot-phone-screen-paused") if root == ROOT else root / "session-paused"
+
+
+def session_paused(root: Path = ROOT) -> bool:
+  return _pause_file(root).exists()
+
+
+def set_session_paused(paused: bool, root: Path = ROOT) -> bool:
+  path = _pause_file(root)
+  if paused:
+    path.touch()
+  else:
+    path.unlink(missing_ok=True)
+  return True
+
+
 def enabled(root: Path = ROOT) -> bool:
   return (root / "enabled").exists()
