@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 ROOT = Path("/data/starpilot/phone_projection")
 SIDES = ("left", "right")
 AUDIO_ROUTES = ("phone", "music")  # phone: the phone keeps its own Bluetooth audio; music: the comma's music output
-ADDRESS_CHARS = set("0123456789ABCDEF:")
+ADDRESS = re.compile(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}")
 MAX_CAR_ONLY = 16
 
 
@@ -23,6 +24,10 @@ class Settings:
   car_only: tuple[str, ...] = ()  # phones the comma leaves alone while the car is off
 
   onroad_disconnect: bool = False
+  preferred_kind: str = ""
+
+  def accepts_android(self, address: str) -> bool:
+    return not self.preferred_kind or (self.preferred_kind == "android" and address == self.android)
 
   def projection_allowed(self, started: bool) -> bool:
     return self.enabled and (started or not self.onroad_disconnect)
@@ -38,8 +43,8 @@ def onroad_hotspot(params) -> bool:
 
 
 def _address(value) -> str:
-  text = str(value or "").strip().upper()
-  return text if len(text) == 17 and set(text) <= ADDRESS_CHARS else ""
+  text = value.strip().upper() if isinstance(value, str) else ""
+  return text if ADDRESS.fullmatch(text) else ""
 
 
 parse_address = _address
@@ -50,9 +55,16 @@ def validate(values: dict) -> Settings:
   audio = values.get("audio", "phone")
   car_only = values.get("car_only")
   car_only = sorted({a for a in map(_address, car_only) if a})[:MAX_CAR_ONLY] if isinstance(car_only, (list, tuple)) else []
+  iphone, android = _address(values.get("iphone")), _address(values.get("android"))
+  preferred = values.get("preferred_kind")
+  if "preferred_kind" not in values and bool(iphone) != bool(android):
+    preferred = "iphone" if iphone else "android"
+  if not ((preferred == "iphone" and iphone) or (preferred == "android" and android)):
+    preferred = ""
   return Settings(enabled=bool(values.get("enabled", False)), side=side if side in SIDES else "right",
-                  audio=audio if audio in AUDIO_ROUTES else "phone", iphone=_address(values.get("iphone")),
-                  android=_address(values.get("android")), car_only=tuple(car_only), onroad_disconnect=values.get("onroad_disconnect") is True)
+                  audio=audio if audio in AUDIO_ROUTES else "phone", iphone=iphone if preferred == "iphone" else "",
+                  preferred_kind=preferred, android=android if preferred == "android" else "",
+                  car_only=tuple(car_only), onroad_disconnect=values.get("onroad_disconnect") is True)
 
 
 def load(root: Path = ROOT) -> Settings:

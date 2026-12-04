@@ -84,8 +84,6 @@ class WirelessSetup:
     if kind == INFO_REQUEST:
       self.send(INFO_RESPONSE, info_response(self.ssid, self.key, self.bssid))
       self.log("android wireless: sent network details")
-    elif kind == START_REQUEST:
-      self.send(START_REQUEST, start_request(self.ip, self.port))
     elif kind == PING_REQUEST:
       self.send(PING_RESPONSE, payload)
     elif kind in (START_RESPONSE, CONNECT_STATUS):
@@ -101,11 +99,11 @@ class WirelessSetup:
     else:
       self.log(f"android wireless: ignored message {kind}")
 
-  def run(self) -> bool:
+  def run(self, tcp_ready: threading.Event | None = None) -> bool:
     self.send(START_REQUEST, start_request(self.ip, self.port))
     deadline = time.monotonic() + self.timeout
-    while not self.joined and time.monotonic() < deadline:
-      for kind, payload in self._read(deadline):
+    while not self.joined and not (tcp_ready and tcp_ready.is_set()) and time.monotonic() < deadline:
+      for kind, payload in self._read(min(deadline, time.monotonic() + 0.25)):
         self.handle(kind, payload)
     return self.joined
 

@@ -544,6 +544,7 @@
     vertical-align: middle;
   }
   button.gx-chip {
+    gap: var(--sp-2);
     min-height: 38px;
     padding: 0 var(--sp-4);
     font-size: var(--fs-sm);
@@ -2545,6 +2546,7 @@
     color: var(--primary);
   }
   .gx-guided__checklist > li.is-failed .gx-guided__mark { color: var(--error); }
+  .gx-starport-row__text .gx-guided__again { color: var(--primary); }
   .gx-guided__callout {
     display: flex;
     align-items: center;
@@ -3975,6 +3977,12 @@
   .gx-layout__preview-card, .gx-layout__inspector, .gx-layout__colors { padding: 20px; display: grid; gap: 16px; min-width: 0; }
   .gx-layout__preview-card > :not(svg) { margin-inline: 20px; }
   .gx-layout__preview { display: block; width: 100%; height: auto; border-block: 1px solid var(--glass-border); touch-action: pan-y; user-select: none; }
+  /* Beside a phone screen: the editable comma half and a stand-in for the phone half, in screen proportion. */
+  .gx-layout__screen { display: contents; }
+  .gx-layout__screen.gx-layout__split::after { content: ""; position: absolute; inset: 0; border: 4px solid var(--split-border); border-radius: 10px; pointer-events: none; }
+  .gx-layout__screen.gx-layout__split { position: relative; width: 100%; }
+  .gx-layout__phone { position: absolute; bottom: 8%; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; pointer-events: none; }
+  .gx-layout__phone > .gx-btn { pointer-events: auto; }
   .gx-layout__widget { cursor: grab; outline: none; }
   .gx-layout__widget:active { cursor: grabbing; }
   .gx-layout-widget-art { pointer-events: none; font-family: var(--font-body); }
@@ -4350,7 +4358,8 @@
       margin-inline: auto;
       transition: max-width 180ms ease;
     }
-    .gx-layout.is-shrunk .gx-layout__preview-card .gx-layout__preview { max-width: min(72%, calc(var(--layout-pin-max) * .72 * var(--layout-ratio, 2))); }
+    .gx-layout__preview-card .gx-layout__split { max-width: calc(var(--layout-pin-max) * var(--layout-ratio, 2)); margin-inline: auto; }
+    .gx-layout.is-shrunk .gx-layout__preview-card .gx-layout__preview, .gx-layout.is-shrunk .gx-layout__preview-card .gx-layout__split { max-width: min(72%, calc(var(--layout-pin-max) * .72 * var(--layout-ratio, 2))); }
     .gx-layout.is-shrunk .gx-layout__workspace { padding-bottom: calc(var(--layout-pin-h, 0px) * .4); }
     .gx-layout.is-shrunk .gx-layout__scene-note { display: none; }
     .gx-layout.is-shrunk .gx-layout__preview-bar .gx-field { min-height: 34px; }
@@ -4543,8 +4552,8 @@
       --layout-pin-max: calc(100svh - var(--layout-sticky-top, 0px) - var(--layout-bar-h, 60px) - 76px);
     }
     .gx-layout__workspace { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
-    .gx-layout__preview-card .gx-layout__preview { max-width: calc(var(--layout-pin-max) * var(--layout-ratio, 2)); margin-inline: auto; }
-    .gx-layout.is-shrunk .gx-layout__preview-card .gx-layout__preview { max-width: calc(var(--layout-pin-max) * var(--layout-ratio, 2)); }
+    .gx-layout__preview-card .gx-layout__preview, .gx-layout__preview-card .gx-layout__split { max-width: calc(var(--layout-pin-max) * var(--layout-ratio, 2)); margin-inline: auto; }
+    .gx-layout.is-shrunk .gx-layout__preview-card .gx-layout__preview, .gx-layout.is-shrunk .gx-layout__preview-card .gx-layout__split { max-width: calc(var(--layout-pin-max) * var(--layout-ratio, 2)); }
     .gx-layout.is-shrunk .gx-layout__workspace { padding-bottom: 0; }
     .gx-layout__sections { top: calc(var(--layout-sticky-top, 0px) + var(--layout-bar-h, 60px) + var(--pin-gap)); }
     .gx-layout__preview-card.is-stuck::after { content: none; }
