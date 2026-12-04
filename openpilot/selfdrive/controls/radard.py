@@ -23,6 +23,9 @@ from openpilot.starpilot.conditional_mode.adjacent import (
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.longitudinal.toyota_output_policy import corolla_eligible
 from openpilot.starpilot.longitudinal.voacc import selected as voacc_selected
+from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.car.honda.camera_tracks import KEY as CAMERA_TRACKS_KEY
+from opendbc.car.honda.camera_objects import CAMERA_TRACK_ID_BASE
 
 
 # Default lead acceleration decay set to 50% at 1s
@@ -296,9 +299,10 @@ class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
                clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
                path_aware_low_speed: bool = False, ford_raw_radar: bool = False, ford_raw_lead: bool = True,
-               tesla_preap_radar: bool = False):
+               tesla_preap_radar: bool = False, camera_tracks: bool = False):
     self.use_voacc = use_voacc
     self.path_aware_low_speed = path_aware_low_speed
+    self.camera_tracks = camera_tracks
     self.tracks: dict[int, Track] = {}
     self.ford_raw_radar = ford_raw_radar
     self.ford_raw_lead = ford_raw_radar and ford_raw_lead
@@ -435,7 +439,9 @@ class RadarD:
     elif self.tesla_preap is not None:
       self.tesla_preap.update_tracks(sm, rr, self)
     else:
-      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
+      # Camera-listed vehicles are published for display; they pick leads only when opted in
+      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points
+                if self.camera_tracks or pt.trackId < CAMERA_TRACK_ID_BASE}
       if self.ford_raw_radar:
         if self.ford_raw_lead:
           self._update_tracks(self.raw_tracks, {ids: rpt for ids, rpt in ar_pts.items() if ids >= RAW_RADAR_TRACK_ID_BASE})
@@ -547,7 +553,8 @@ def main() -> None:
   RD = RadarD(CP.radarDelay, adjacent_enabled=adjacent_enabled, radar_available=not CP.radarUnavailable,
               honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP),
               path_aware_low_speed=corolla_eligible(CP), ford_raw_radar=CP.brand == "ford" and raw_radar_enabled(CP),
-              ford_raw_lead=CP.brand == "ford" and raw_radar_lead_enabled(CP), tesla_preap_radar=is_preap_radar(CP))
+              ford_raw_lead=CP.brand == "ford" and raw_radar_lead_enabled(CP), tesla_preap_radar=is_preap_radar(CP),
+              camera_tracks=read_saved(params, CAMERA_TRACKS_KEY, 8) == (b"1", True))
   set_core_affinity([3, 5])
 
   while 1:

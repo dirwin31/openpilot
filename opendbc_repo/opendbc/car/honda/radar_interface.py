@@ -26,6 +26,13 @@ class RadarInterface(RadarInterfaceBase):
       self.trigger_msg = self.bosch_a.trigger_msg
       return
 
+    # The 2022+ Civic has no radar, but its camera lists up to three vehicles
+    self.camera_objects = None
+    if self.radar_off_can and CP.carFingerprint == CAR.HONDA_CIVIC_2022:
+      from opendbc.car.honda.camera_objects import CameraObjects
+      self.camera_objects = CameraObjects()
+      self.camera_nanos = 0
+
     # Nidec
     if self.radar_off_can:
       self.rcp = None
@@ -45,6 +52,14 @@ class RadarInterface(RadarInterfaceBase):
       return self.bosch_a.update(can_strings)
     # in Bosch radar and we are only steering for now, so sleep 0.05s to keep
     # radard at 20Hz and return no points
+    if self.camera_objects is not None:
+      self.camera_objects.update(can_strings)
+      if can_strings:
+        self.camera_nanos = max(self.camera_nanos, can_strings[-1][0])
+      rr = super().update(None)
+      if rr is not None:
+        rr.points = self.camera_objects.points(self.camera_nanos)
+      return rr
     if self.radar_off_can:
       return super().update(None)
 

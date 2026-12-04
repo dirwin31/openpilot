@@ -151,6 +151,8 @@ DESCRIPTIONS = {
   'RadarRecoveryAlert': 'Play a chime and show a brief message when a radar fault clears. You must re-engage manually.',
   'ReduceBorderAnimations': 'Plays one sweep per change and keeps the border glow.',
   'DisableBorderAnimations': 'Keeps the gradient without sweeps or glow. Overrides Reduce.',
+  'CivicCameraRadarTracks': ("Lets the vehicles your Civic's camera tracks help pick and follow the lead car. Their speed is estimated " +
+                             "from distance changes. The bird's-eye view shows them either way. Applies next drive."),
   'CameraView': 'Chooses the camera view shown on the driving screen.',
   'DeveloperSidebar': 'Shows live developer metrics on the right of the Big driving screen. Off gives that space back to the road view.',
   'DriverCamera': 'Shows the driver camera while reversing.',
