@@ -178,6 +178,8 @@ def manager_thread(nvme_fallback: NvmeFallback | None = None) -> bool:
   params.put_bool("IsOffroad", True, block=True)
   ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=ignore)
 
+  from openpilot.starpilot.system.phone_projection.settings import set_session_paused
+  observed_parked = False
   started_prev = False
   ignition_prev = False
 
@@ -186,7 +188,15 @@ def manager_thread(nvme_fallback: NvmeFallback | None = None) -> bool:
 
     started = sm['deviceState'].started
 
+    if not started and sm.updated['deviceState']:
+      observed_parked = True
     if started and not started_prev:
+      if observed_parked:
+        try:
+          set_session_paused(False)
+        except OSError:
+          cloudlog.exception("Could not resume phone projection at drive start")
+        observed_parked = False
       params.clear_all(ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION)
     elif not started and started_prev:
       params.clear_all(ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION)

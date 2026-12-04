@@ -19,7 +19,7 @@ Rect = namedtuple('Rect', 'x y width height')
 def state(choice=None, **changes):
   document = default_document()
   if choice is not None:
-    document[drive_render.FIELD] = choice
+    document['layouts']['large']['road_camera']['display'] = 'birds_eye' if choice else 'camera'
   return OnroadState(True, True, 20, 80, SpeedLimitObservation(), alert=OnroadAlert('Take Control', 'x', AlertSize.MID),
                      customization=document, **changes)
 
@@ -80,7 +80,7 @@ def test_on_swaps_only_the_camera_and_keeps_the_composition():
   from inspect import getsource
   source = getsource(onroad.OnroadView._large)
   assert source.index('self.drive_render_active(state)') < source.index('self.camera_layer(road, state)') < \
-         source.index('self._ordered_widgets(content, state)'), 'the render takes the camera slot, the widgets stay above'
+         source.index('self._ordered_widgets(content, state, road_layer=draw_camera)'), 'the render takes the camera slot, the widgets stay above'
 
 
 def test_off_keeps_the_camera_and_builds_nothing():

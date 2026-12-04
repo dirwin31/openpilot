@@ -9,6 +9,8 @@ LICENSE, while the application owns all state and action transport.
 from collections.abc import Callable
 from dataclasses import replace
 from functools import cached_property
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import hashlib
@@ -20,7 +22,7 @@ from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.onroad_rear_fog import render_rear_fog
 from openpilot.starpilot.ui import clip, drive_render, streaming_blackout
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, MODE_WIDGET, NAV_CHIP_WIDGET, RAIL_WIDGETS, STOPPED_TIMER_WIDGET, placement, rgba,
+from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, border_stroke, MODE_WIDGET, RAIL_WIDGETS, STOPPED_TIMER_WIDGET, placement, rgba,
                                                          widget_order, widget_size)
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 
@@ -92,6 +94,19 @@ def driving_mode_description(state: OnroadState) -> str:
 def clock_text(now: datetime | None = None, use_24_hour: bool = False) -> str:
   value = now or datetime.now().astimezone()
   return value.strftime('%H:%M') if use_24_hour else value.strftime('%I:%M %p').lstrip('0')
+
+
+@dataclass(frozen=True)
+class PhoneSplit:
+  """A phone screen behind part of the screen: this view is the comma part, x units from the left of the whole screen."""
+  x: float
+  width: float
+  height: float
+
+
+def _intersection(a: rl.Rectangle, b: rl.Rectangle) -> rl.Rectangle:
+  x, y = max(a.x, b.x), max(a.y, b.y)
+  return rl.Rectangle(x, y, max(0, min(a.x + a.width, b.x + b.width) - x), max(0, min(a.y + a.height, b.y + b.height) - y))
 
 
 def axis_status_color(state: OnroadState, *, initial_gas: bool = False, initial_steering: bool = False) -> rl.Color:
@@ -173,12 +188,12 @@ class OnroadView:
     self.map_layer: OverlayLayer | None = None  # Android Auto map overlay, under the HUD widgets
     self.birds_eye_layer: OverlayLayer | None = None  # Android Auto birds-eye panel, under the HUD widgets
     self.projection_exit_layer: ProjectionControlLayer | None = None
-    # The native comma 3 / 3X screen sets this (an onroad_drive_render.DriveRenderLayer): the birds-eye view
-    # takes the camera's place while its toggle is on and StarPort is not streaming.
+    # The native comma 3 / 3X screen sets this (an onroad_drive_render.DriveRenderLayer) for the road camera's birds-eye display.
     self.drive_render = None
     # The comma's own screen sets this (a projection_stream_lease.StreamLeaseReader): True while StarPort's drive
     # view is reaching the car screen. With "Black screen while StarPort streams" on, this screen then draws black.
     self.streaming_blackout: Callable[[], bool] | None = None
+    self.split: PhoneSplit | None = None  # set by the host while a phone screen shares the screen
     self.pip_layer = pip_layer
     self.stock_confidence_layer: OverlayLayer | None = None
     self.stock_confidence_reset: Callable[[], None] | None = None
@@ -229,7 +244,10 @@ class OnroadView:
     elif self.fonts.profile == Profile.LARGE:
       self._large(state)
       if uniden := getattr(self, "uniden", None):
-        uniden.render_border(state, *(self.projection_viewport or (state.viewport_width, 1080)))
+        split = getattr(self, "split", None)
+        with self._whole_screen():
+          uniden.render_border(state, *((split.width, split.height) if split is not None else
+                                        self.projection_viewport or (state.viewport_width, 1080)))
     else:
       self._compact(state)
 
@@ -282,7 +300,7 @@ class OnroadView:
     reverse driver camera; a render that cannot be built leaves the camera in place.
     """
     layer = getattr(self, "drive_render", None)
-    if layer is not None and not drive_render.enabled(state.customization):
+    if layer is not None and not drive_render.chosen(state.customization):
       layer.close()
       return False
     if not (layer is not None and self.fonts.profile == Profile.LARGE and self.projection_viewport is None and
@@ -396,7 +414,7 @@ class OnroadView:
       self._weather_client = WeatherClient()
     render_weather(self.fonts, state, self._weather_client, center_shift)
 
-  def _ordered_widgets(self, content, state, *, driver_camera=False, stock_layer=None, only_widget=None):
+  def _ordered_widgets(self, content, state, *, driver_camera=False, stock_layer=None, only_widget=None, road_layer=None):
     profile = str(self.fonts.profile)
     large = profile == "large"
     width = self.projection_viewport[0] if self.projection_viewport else state.viewport_width
@@ -407,6 +425,8 @@ class OnroadView:
     if pip is not None and (large or not driver_camera and state.appearance.camera_view != CameraViewChoice.NONE):
       pip(content, state, submit=submit)
     if large:
+      if road_layer:
+        submit('road_camera', road_layer)
       submit('following_distance', lambda: self.personality.render(state))
       if "nav_map" in state.customization["layouts"]["large"] and state.alert.size != AlertSize.FULL:
         if map_layer := getattr(self, "map_layer", None):
@@ -492,32 +512,45 @@ class OnroadView:
     state = self._boost_state(state, state)
     width, height = self.projection_viewport or (state.viewport_width, 1080)
     right_shift = width - 1860
-    frame = rl.Rectangle(0, 0, width, height)
     content = rl.Rectangle(30, 30, width - 60, height - 60)
-    stroke = (30 * state.customization.get("borderWidth", 100) + 50) // 100
-    road = content if stroke == 30 else rl.Rectangle(stroke, stroke, width - 2 * stroke, height - 2 * stroke)
+    stroke = 30 if self.projection_viewport else border_stroke(state.customization)
+    split = getattr(self, "split", None)
+    left, full_width = (-split.x, split.width) if split is not None else (0, width)
+    # Widgets may sit anywhere on the screen; the camera stays in this view's own part of it.
+    inner = content if stroke == 30 and split is None else rl.Rectangle(left + stroke, stroke, full_width - 2 * stroke, height - 2 * stroke)
+    road = inner if split is None else _intersection(inner, rl.Rectangle(0, 0, width, height))
     # Current CameraView's no-frame placeholder stays at the disengaged blue.
     color = rl.Color(18, 40, 57, 255)
     edge = displayed_edge_color(state)
     rl.draw_rectangle_rec(road, color)
-    clip.begin_scissor_mode(stroke, stroke, int(road.width), int(road.height))
-    try:
-      if self.drive_render_active(state):
-        self.drive_render.render(road, state)
-      elif self.camera_layer is not None and state.camera_available:
-        self.camera_layer(road, state)
-      elif self.background_layer is not None:
-        self.background_layer(road, state)
-      draw_top_scrim(road)
-      if state.horizon_layout:
-        feather_height = road.height * .46
-        horizon.draw_art('bottom-feather.png', rl.Rectangle(road.x, road.y + road.height - feather_height, road.width, feather_height))
-      ordered = bool(state.customization.get("widgetOrder", {}).get("large"))
-      if ordered:
-        self._ordered_widgets(content, state)
+    clip.begin_scissor_mode(inner.x, inner.y, int(inner.width), int(inner.height))
+    def draw_camera():
+      if not state.customization.get('layouts', {}).get('large', {}).get('road_camera', {}).get('enabled', True):
+        return
+      if split is not None:
+        clip.begin_scissor_mode(road.x, road.y, road.width, road.height)
+      try:
+        if self.drive_render_active(state):
+          self.drive_render.render(road, state)
+        elif self.camera_layer is not None and state.camera_available:
+          self.camera_layer(road, state)
+        elif self.background_layer is not None:
+          self.background_layer(road, state)
+        draw_top_scrim(road)
+        if state.horizon_layout:
+          feather = road.height * .46
+          horizon.draw_art('bottom-feather.png', rl.Rectangle(road.x, road.y + road.height - feather, road.width, feather))
         if self.extra_overlays is not None:
           self.extra_overlays(content, state)
+      finally:
+        if split is not None:
+          clip.begin_scissor_mode(inner.x, inner.y, int(inner.width), int(inner.height))
+    try:
+      ordered = bool(state.customization.get("widgetOrder", {}).get("large"))
+      if ordered:
+        self._ordered_widgets(content, state, road_layer=draw_camera)
       else:
+        draw_camera()
         map_layer = getattr(self, "map_layer", None)
         if map_layer is not None and state.alert.size != AlertSize.FULL:
           map_layer(content, state)
@@ -539,8 +572,6 @@ class OnroadView:
             self.torque_bar.render(content, state, width if self.projection_viewport else 2160)
           if state.stopped_duration_s is not None:
             self._stopped_timer(state, state.stopped_duration_s)
-        if self.extra_overlays is not None:
-          self.extra_overlays(content, state)
         self.personality.render(state)
         if monitor_layer := getattr(self, "driver_monitor_layer", None):
           monitor_layer(content, state)
@@ -595,6 +626,27 @@ class OnroadView:
       self.fonts.draw(label, FontRole.SEMI_BOLD, 29, 1390 + right_shift, 56,
                       curve_color)
     self._traffic_badge(state, 56 + 45 * int(label is not None))
+    with self._whole_screen():
+      self._large_border(state, full_width, height, stroke, edge)
+    self._preview_badge(state)
+
+  @contextmanager
+  def _whole_screen(self):
+    """Coordinates of the whole screen while a phone shares it, for the border around both parts."""
+    split = getattr(self, "split", None)
+    if split is None:
+      yield
+      return
+    rl.rl_push_matrix()
+    rl.rl_translatef(-split.x, 0, 0)
+    try:
+      yield
+    finally:
+      rl.rl_pop_matrix()
+
+  def _large_border(self, state, width, height, stroke, edge):
+    frame = rl.Rectangle(0, 0, width, height)
+    road = rl.Rectangle(stroke, stroke, width - 2 * stroke, height - 2 * stroke)
     curvature = active_curve_curvature(state)
     if curvature is None and not state.alert.critical and state.alert.size == AlertSize.NONE:
       render_glow(road, state, border_width=stroke, time_s=state.observed_ns / 1e9 if state.observed_ns else rl.get_time(),
@@ -604,7 +656,6 @@ class OnroadView:
                           curvature=curvature, longitudinal_active=state.longitudinal_active, boost=state.extra_boost_active,
                           boost_allowed=boost_display_allowed(state),
                           halves=half_colors(state, state.observed_ns / 1e9 if state.observed_ns else rl.get_time()))
-    self._preview_badge(state)
 
   def _boost_state(self, state, edge_state):
     if self.boost_display is None:

@@ -381,6 +381,37 @@ class TestOnroadFavorites(unittest.TestCase):
       assert bookmark.call_count == personality.call_count == experimental.call_count == 1
 
 
+  def test_phone_screen_action_pauses_and_resumes_only_while_enabled(self):
+    from unittest.mock import patch
+    from openpilot.starpilot.ui import runtime_app
+    from openpilot.starpilot.favorites.actions import PHONE_SCREEN
+    from openpilot.starpilot.system.phone_projection import settings as phone_settings
+    session = runtime_app.StarShellSession.__new__(runtime_app.StarShellSession)
+    self.enterContext(patch.object(session, 'selected', 'star', create=True))
+    state = OnroadState(True, True, 15, 80, SpeedLimitObservation())
+    session.snapshot = Mock(return_value=NS(onroad=state))
+    session._favorite_authority = Mock(return_value=True)
+    session._bookmark_authority = Mock(return_value=True)
+    session._conditional_favorite_active = Mock(return_value=False)
+    native = NS(CP=NS(carFingerprint='car', flags=0, pcmCruise=True), has_longitudinal_control=True, started_frame=42, personality=1,
+                sm={"deviceState": NS(startedMonoTime=42)}, params=NS(get_bool=lambda key: False))
+    flags = {'enabled': True, 'paused': False}
+    self.enterContext(patch.object(phone_settings, 'enabled', lambda: flags['enabled']))
+    self.enterContext(patch.object(phone_settings, 'session_paused', lambda: flags['paused']))
+    self.enterContext(patch.object(phone_settings, 'set_session_paused', lambda paused: flags.update(paused=paused) or True))
+    with patch.object(runtime_app, 'ui_state', native):
+      action = session.native_favorite_actions(Mock(), Mock(), Mock())[PHONE_SCREEN]
+      assert action.available and action.state_label == 'On'
+      assert action.invoke() and flags['paused']
+      paused = session.native_favorite_actions(Mock(), Mock(), Mock())[PHONE_SCREEN]
+      assert paused.state_label == 'Off' and paused.token != action.token
+      assert paused.invoke() and not flags['paused']
+      flags['enabled'] = False
+      assert not paused.invoke() and not flags['paused']
+      off = session.native_favorite_actions(Mock(), Mock(), Mock())[PHONE_SCREEN]
+      assert not off.available and 'Galaxy' in off.reason
+
+
   def test_plain_stock_selection_does_not_use_conditional_shortcut(self):
     from unittest.mock import patch
     from openpilot.starpilot.ui import runtime_app
