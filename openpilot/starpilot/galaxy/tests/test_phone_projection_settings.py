@@ -154,3 +154,32 @@ def test_preferred_android_unavailable():
   status = build_status(settings.Settings(enabled=True, preferred_kind="android"), (640, 480), {}, None)
   assert status["android"]["state"] == "unavailable"
   assert "unavailable" in status["message"]
+
+
+def test_session_disconnect_keeps_pairing_and_allows_resume(tmp_path):
+  address = "AA:BB:CC:DD:EE:FF"
+  phone_projection.save({"enabled": True, "preferredPhone": {"kind": "iphone", "address": address}}, root=tmp_path)
+  for _ in range(2):
+    value = phone_projection.save({"sessionPaused": True}, root=tmp_path)
+    assert value["state"] == "paused" and value["enabled"] and value["preferredPhone"] == address
+  assert phone_projection.snapshot(root=tmp_path)["sessionPaused"]
+  assert not phone_projection.save({"sessionPaused": False}, root=tmp_path)["sessionPaused"]
+  phone_projection.save({"sessionPaused": True}, root=tmp_path)
+  phone_projection.save({"enabled": False}, root=tmp_path)
+  assert not phone_projection.save({"enabled": True}, root=tmp_path)["sessionPaused"]
+
+
+def test_pause_stops_the_service_and_releases_the_starport_half(tmp_path, monkeypatch):
+  from openpilot.system.manager import process_config
+  from openpilot.starpilot.system.phone_projection.car_split import car_split
+  from openpilot.starpilot.system.starport.projection_geometry import projection_geometry
+  configured = settings.update(tmp_path, enabled=True)
+  monkeypatch.setattr(settings, "_pause_file", lambda root: tmp_path / "paused")
+  monkeypatch.setattr(settings, "enabled", lambda: True)
+  monkeypatch.setattr(process_config, "COMMA_HARDWARE", True)
+  monkeypatch.setattr(process_config.platform, "system", lambda: "Linux")
+  geometry = projection_geometry(1280, 720)
+  for paused in (False, True, True, False):
+    settings.set_session_paused(paused)
+    assert process_config.phone_projection_enabled(True, None, None) is not paused
+    assert (car_split(geometry, settings=configured) is None) is paused

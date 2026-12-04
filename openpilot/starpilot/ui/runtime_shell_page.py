@@ -31,6 +31,14 @@ class StarShellPage(Widget):
     self._wake_pending = mode == ShellMode.HOME and session.profile == Profile.COMPACT
     self._wake_start: float | None = None
     self._ignition_off_time: float | None = time.monotonic()
+    # Beside a phone: the page hears touches over the whole screen and keeps only those accepts() gives it.
+    self.touch_area: rl.Rectangle | None = None
+    self.accepts: Any = None
+    self._refused = False
+
+  @property
+  def _hit_rect(self) -> rl.Rectangle:
+    return self.touch_area if self.touch_area is not None else super()._hit_rect
 
   def update_home_ignition(self, ignition: bool) -> None:
     if ignition and self._ignition_off_time is not None:
@@ -77,12 +85,17 @@ class StarShellPage(Widget):
       bookmark.render(rect)
 
   def _handle_mouse_press(self, mouse_pos: MousePos) -> None:
+    self._refused = self.accepts is not None and not self.accepts(mouse_pos.x, mouse_pos.y)
+    if self._refused:
+      return
     self._press_pos = (mouse_pos.x, mouse_pos.y)
     self._dragged = False
     self._touch_time = None
     self.session.press(self.mode, mouse_pos.x - self.rect.x, mouse_pos.y - self.rect.y)
 
   def _handle_mouse_event(self, mouse_event: MouseEvent) -> None:
+    if self._refused:
+      return
     self._touch_time = mouse_event.t
     if mouse_event.left_down and (not mouse_event.left_pressed or self.mode == ShellMode.SETTINGS):
       self._track_background_drag(mouse_event.pos)
@@ -91,6 +104,9 @@ class StarShellPage(Widget):
       self.session.cancel()
 
   def _handle_mouse_release(self, mouse_pos: MousePos) -> None:
+    if self._refused:
+      self._refused = False
+      return
     self._track_background_drag(mouse_pos)
     handled = self.session.release(self.mode, mouse_pos.x - self.rect.x, mouse_pos.y - self.rect.y, timestamp=self._touch_time)
     bookmark_handled = (self.mode == ShellMode.ONROAD and self.session.profile == Profile.COMPACT and

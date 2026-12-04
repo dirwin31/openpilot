@@ -2213,7 +2213,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         from openpilot.starpilot.galaxy import phone_projection
         try:
           with effect_lock:
-            result = phone_projection.save(payload, offroad=parked())
+            result = phone_projection.save(payload, offroad=parked(), on_side=lambda side: (
+              phone_layout_owner().move_to(side), projection_split_owner().move_to(side)))
         except ValueError as error:
           self.json(400, {'error': str(error)})
         except OSError:

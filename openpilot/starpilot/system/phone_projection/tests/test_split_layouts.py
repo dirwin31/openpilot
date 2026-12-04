@@ -53,16 +53,48 @@ def test_starport_split_defaults_fit_every_car_half(viewport):
       assert not overlaps(boxes[key], boxes[other]), (key, other)
 
 
-def test_starport_split_canvas_stays_within_pixels_of_the_drawn_half():
-  from openpilot.starpilot.system.phone_projection.car_split import layout_viewport
-  for width, height in SUPPORTED_SIZES:
-    for margins in ((0, 0), (0, height // 8), (width // 9, 0)):
-      geometry = projection_geometry(width, height, *margins)
-      canvas = layout_viewport(geometry)
-      for origin in ((0, 0), (1, 1), (3, 0), (margins[0] // 2, margins[1] // 2)):
-        for side in projection_settings.SIDES:
-          drawn = car_layout(geometry, side, origin).viewport
-          assert drawn[1] == canvas[1] and abs(drawn[0] - canvas[0]) <= 4, (width, height, margins, origin, side)
+@pytest.mark.parametrize('side', projection_settings.SIDES)
+def test_starport_split_layout_covers_the_whole_car_screen(side):
+  from types import SimpleNamespace as NS
+  from openpilot.starpilot.system.starport.projection_layout import (decode_split_layout, default_split_layout, local_layout,
+                                                                     split_viewport, touch_widget_at)
+  geometry = projection_geometry(1920, 1080, 0, 0)
+  split, canvas = car_layout(geometry, side), (1920, 1080)
+  layout = default_split_layout(canvas, split)
+  assert layout['canvas'] == {'width': 1920, 'height': 1080}
+  comma_x = round(split.comma.x)
+  for key, placed in layout['widgets'].items():
+    assert comma_x <= placed['x'], key  # first defaults sit in the comma part
+
+  # A layout saved for the comma part alone moves into place on the whole screen.
+  old = default_layout_for_viewport(split.viewport)
+  moved = decode_split_layout(json.dumps(old).encode(), canvas, split)
+  assert moved['widgets']['current_speed']['x'] == old['widgets']['current_speed']['x'] + comma_x
+
+  # Any widget may sit over the phone; the renderer gets it in comma view units.
+  signal = moved['widgets']['network_signal']
+  width = placement_size('network_signal', layout_metadata_for_viewport(split_viewport(canvas, split))['widgets']['network_signal'], signal)[0]
+  phone_x = 1890 - width if side == 'right' else 30
+  signal.update(x=phone_x, enabled=True)
+  saved = validate_layout_for_viewport(moved, split_viewport(canvas, split))
+  local = local_layout(saved, split)
+  assert local['canvas'] == {'width': split.viewport[0], 'height': split.viewport[1]}
+  assert local['widgets']['network_signal']['x'] == phone_x - comma_x
+  moved['widgets']['steering_wheel']['x'] = 1900
+  with pytest.raises(ValueError):
+    validate_layout_for_viewport(moved, split_viewport(canvas, split))
+  # The torque bar keeps the comma part's size, so its saved spot draws where it was placed.
+  assert local['widgets']['torque_bar'] == default_layout_for_viewport(split.viewport)['widgets']['torque_bar']
+
+  # A gesture widget over the phone takes the touch; elsewhere over the phone the phone gets it.
+  exit_at = local['widgets']['car_exit']
+  assert touch_widget_at(local, exit_at['x'] + 2, exit_at['y'] + 2)
+  from openpilot.starpilot.system.starport.touch import TouchEvent
+  phone_touches = []
+  phone = NS(touch=lambda kind, _slot, x, y: phone_touches.append(kind) or True)
+  over_phone = TouchEvent('down', 0.99 if side == 'right' else 0.01, .5)
+  assert len(split.route([over_phone], phone, lambda x, y: True)) == 1 and phone_touches == []
+  assert split.route([over_phone], phone, lambda x, y: False) == [] and phone_touches == ['down']
 
 
 def test_full_car_screen_defaults_unchanged():
@@ -87,9 +119,11 @@ def test_comma_split_defaults_fit_the_half_and_draw_unchanged():
     assert abs(fitted[key]['x'] - full['layouts']['large'][key]['x']) <= (2 if key == 'torque_bar' else 0), key
 
 
-def test_comma_split_rejects_widgets_past_the_half():
+def test_comma_split_rejects_widgets_past_the_screen():
   layout = comma_layout.defaults()
-  layout['steering_wheel']['x'] = 1000
+  layout['steering_wheel']['x'] = 1500  # over the phone is fine
+  comma_layout.validate(layout)
+  layout['steering_wheel']['x'] = comma_layout.WIDTH - 10
   with pytest.raises(ValueError):
     comma_layout.validate(layout)
 
@@ -165,7 +199,7 @@ class TestPhoneScreenLayoutOwner(unittest.TestCase):
     from openpilot.starpilot.galaxy.onroad_layout import LayoutChanged
     value = self.owner.snapshot()
     document = copy.deepcopy(value['document'])
-    document['layouts']['large']['steering_wheel'].update(x=1000)
+    document['layouts']['large']['steering_wheel'].update(x=comma_layout.WIDTH - 10)
     with self.assertRaises(ValueError):
       self.owner.save({'revision': value['revision'], 'document': document}, session_valid=lambda: True)
     with self.assertRaises(LayoutChanged):
@@ -191,14 +225,26 @@ class TestStarPortSplitOwner(unittest.TestCase):
       owner = ProjectionLayoutOwner(Params(root), lambda: True, ProjectionLayoutSource(root / 'layouts/split.json'), root / 'screen.json',
                                     require_enabled=False, split=True, settings_root=root / 'phone')
       value = owner.snapshot()
-      self.assertEqual(value['document']['canvas'], {'width': 960, 'height': 1080})
-      self.assertEqual(value['phoneScreen'], {'enabled': False, 'side': 'right', 'width': 960, 'height': 1080})
+      self.assertEqual(value['document']['canvas'], {'width': 1920, 'height': 1080})
+      self.assertEqual(value['phoneScreen'], {'enabled': False, 'side': 'right', 'sessionPaused': False,
+                                              'x': 960, 'y': 0, 'width': 960, 'height': 1080})
       document = copy.deepcopy(value['document'])
-      document['widgets']['steering_wheel']['x'] = 500
+      document['widgets']['steering_wheel']['x'] = 1500  # over the phone
       saved = owner.save({'revision': value['revision'], 'document': document}, session_valid=lambda: True)
-      self.assertEqual(saved['document']['widgets']['steering_wheel']['x'], 500)
+      self.assertEqual(saved['document']['widgets']['steering_wheel']['x'], 1500)
       self.assertTrue((root / 'layouts/split.json').exists())
       self.assertFalse((root / 'layouts/document.json').exists())
+      # Moving the phone carries the layout with the comma part it now sits beside.
+      document = copy.deepcopy(saved['document'])
+      document['widgets']['steering_wheel']['x'] = 500
+      owner.save({'revision': saved['revision'], 'document': document}, session_valid=lambda: True)
+      self.assertTrue(owner.move_to('left'))
+      from openpilot.starpilot.system.phone_projection import settings as projection_settings
+      projection_settings.save(projection_settings.Settings(side='left'), root / 'phone')
+      moved = owner.snapshot()
+      self.assertTrue(moved['valid'])
+      self.assertEqual(moved['document']['widgets']['steering_wheel']['x'], 500 + 960)
+      self.assertEqual(moved['phoneScreen']['x'], 0)
 
 
 def _low_cruise(y):
@@ -273,16 +319,18 @@ class _PreviewHandler:
     self.responses.append((status, args[0]))
 
 
-def test_projection_preview_checks_each_canvas_against_its_own_layout(monkeypatch):
+def test_projection_preview_checks_the_whole_car_canvas(monkeypatch):
   from types import SimpleNamespace as NS
   from openpilot.starpilot.galaxy import batch_routes
+  from openpilot.starpilot.system.starport.projection_layout import default_split_layout, split_viewport
   screen = {'version': 1, 'width': 1920, 'height': 1080, 'margin_width': 0, 'margin_height': 0, 'fps': 60, 'config_index': 0}
+  car = car_layout(projection_geometry(1920, 1080, 0, 0), 'right')
   sent = []
   monkeypatch.setattr(batch_routes, 'request_preview', lambda payload, _socket: sent.append(payload) or b'png')
   with tempfile.TemporaryDirectory() as temp:
     projection = NS(snapshot=lambda: {'available': True, 'reason': None, 'screen': screen, 'metadata': {'width': 1920, 'height': 1080}})
     layouts = NS(params=Params(Path(temp)), parked=lambda: True)
-    split = NS(viewport=lambda _screen: (960, 1080))
+    split = NS(viewport=lambda _screen: split_viewport((1920, 1080), car))
 
     def preview(document, split_owner=lambda: split):
       handler = _PreviewHandler()
@@ -290,14 +338,13 @@ def test_projection_preview_checks_each_canvas_against_its_own_layout(monkeypatc
                                   lambda: projection, lambda: layouts, None, split_owner)
       return handler.responses[-1][0]
 
-    assert preview(default_layout_for_viewport((960, 1080))) == 200
-    assert sent[-1]['document']['layout']['canvas'] == {'width': 960, 'height': 1080}
     assert preview(default_layout_for_viewport((1920, 1080))) == 200
     assert sent[-1]['document']['layout']['canvas'] == {'width': 1920, 'height': 1080}
-    # Without a split owner every layout must be the full car screen.
-    assert preview(default_layout_for_viewport((960, 1080)), None) == 400
-    # A split canvas that is not the current car half is refused.
-    assert preview(default_layout_for_viewport((1000, 1080))) == 400
+    beside_phone = default_split_layout((1920, 1080), car)
+    assert preview(beside_phone) == 200
+    assert preview(beside_phone, None) == 400  # only the split editor's road fits its torque bar
+    # A split layout covers the whole car screen too; a half canvas is refused.
+    assert preview(default_layout_for_viewport((960, 1080))) == 400
     assert len(sent) == 2
 
 
@@ -314,8 +361,9 @@ def test_comma_half_hides_the_developer_sidebar_beside_the_phone():
   state = sample_state('engaged', default_document())
   state = replace(state, appearance=replace(state.appearance, show_developer_sidebar=True))
   with tempfile.TemporaryDirectory() as root:
-    session = NS(_phone_layout=comma_layout.LayoutCache(Path(root)))
+    session = NS(_phone_layout=comma_layout.LayoutCache(Path(root)), phone_split='right')
     split = StarShellSession._phone_split_snapshot(session, Snapshot(state)).onroad
   assert split.appearance.show_developer_sidebar is False
-  assert split.customization['layouts']['large'] == comma_layout.anchored(comma_layout.defaults())
+  expected = comma_layout.customization(state.customization, *comma_layout.checked_defaults(state.customization, 'right'), 'right')
+  assert split.customization['layouts']['large'] == expected['layouts']['large']
   assert state.appearance.show_developer_sidebar is True

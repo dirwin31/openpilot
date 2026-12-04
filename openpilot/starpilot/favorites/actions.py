@@ -14,6 +14,7 @@ DISENGAGE = "__starpilot_controller_action__:disengage_openpilot"
 SET_SPEED = "__starpilot_controller_action__:set_speed"
 SELFIE = "__starpilot_controller_action__:selfie"
 EXPERIMENTAL = "ExperimentalMode"
+PHONE_SCREEN = "__starpilot_controller_action__:phone_screen"
 SCREEN_OFF = "__starpilot_controller_action__:toggle_screen_off"
 TRAFFIC = "__starpilot_controller_action__:traffic_mode"
 SWITCHBACK = "__starpilot_controller_action__:switchback_mode"
@@ -64,7 +65,8 @@ def mapped_actions(feature_snapshot, feature_apply, appearance_snapshot, appeara
   for key, label in ((INCREASE_SPEED, "Increase Set Speed"), (DECREASE_SPEED, "Decrease Set Speed"),
                      (SET_SPEED, "Set Speed To"), (FORCE_COAST, "Force Coasting"),
                      (PULSE_GLIDE, "Pulse and Glide"), (DISENGAGE, "Disengage Openpilot"),
-                     (TRAFFIC, "Traffic Mode"), (SWITCHBACK, "Switchback Mode"), (SCREEN_OFF, "Toggle Screen Off"), (SELFIE, "Selfie")):
-    actions[key] = FavoriteAction(key, label, kind="toggle" if key in (TRAFFIC, SWITCHBACK, SCREEN_OFF) else "action",
+                     (TRAFFIC, "Traffic Mode"), (SWITCHBACK, "Switchback Mode"), (SCREEN_OFF, "Toggle Screen Off"),
+                     (PHONE_SCREEN, "Phone Screen"), (SELFIE, "Selfie")):
+    actions[key] = FavoriteAction(key, label, kind="toggle" if key in (TRAFFIC, SWITCHBACK, SCREEN_OFF, PHONE_SCREEN) else "action",
                                   reason="Use the qualified control on the device", section="Driving")
   return actions if requested_keys is None else {key: action for key, action in actions.items() if key in requested_keys}
