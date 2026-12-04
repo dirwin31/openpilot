@@ -33,13 +33,37 @@ export const NetworksPage = {
   components: { WikiHelp, GxNotice, GxState, GalaxySettingRow, GalaxyHotspot, GxDialog, ConnectionLogs, BluetoothTabs },
   props: { go: { type: Function, required: true }, mode: { type: String, required: true }, unauthorized: { type: Function, required: true } },
   data: () => ({ snapshot: null, busy: false, error: '', openUuid: null, adding: false, joiningSsid: '', joinPassword: '',
-    hiddenOpen: false, hiddenSsid: '', showJoinPassword: false, forgetUuid: null, timer: null, controller: null, generation: 0, active: false, phone: null }),
+    hiddenOpen: false, hiddenSsid: '', showJoinPassword: false, forgetUuid: null, timer: null, controller: null, generation: 0, active: false, phone: null, pan: null }),
   computed: {
     linkName() { return LINKS[this.snapshot?.link.link] || 'Unknown' },
+    panActive() { return !!(this.pan?.enabled && this.pan.carryingDefault && this.pan.internetOk) },
+    panReady() { return !!(this.pan?.enabled && this.pan.connected && this.pan.internetOk && !this.pan.carryingDefault) },
+    panWaiting() { return !!(this.pan?.enabled && !this.panActive && !this.panReady) },
+    panWaitingText() {
+      const pan = this.pan
+      if (!pan?.enabled) return ''
+      if (pan.state === 'connecting') return 'Connecting to iPhone Bluetooth hotspot…'
+      if (pan.state === 'radio_off') return 'Waiting for hotspot · Turn Bluetooth on.'
+      if (pan.errorCode === 'hotspot_unavailable') return 'Waiting for hotspot · Turn on Allow Others to Join on your iPhone.'
+      if (pan.errorCode === 'address_failed') return 'Waiting for hotspot · Address assignment failed.'
+      if (pan.errorCode === 'internet_unavailable') return 'Waiting for hotspot · iPhone has no cellular internet or DNS.'
+      return 'Waiting for hotspot'
+    },
     phoneDetail() {
-      if (!this.phone?.connected) return ''
-      return this.phone.active ? `Active · ${(this.phone.bytes / 1048576).toFixed(1)} MB of the phone's mobile data today`
-        : 'Ready. The comma uses it only when it has no Wi-Fi or cellular internet of its own.'
+      if (this.panActive) {
+        return 'Active · iPhone Bluetooth hotspot' + (this.phone?.connected ? ' (Android companion on standby)' : '')
+      }
+      if (this.phone?.connected) {
+        const base = this.phone.active
+          ? `Active · Android companion · ${(this.phone.bytes / 1048576).toFixed(1)} MB of the phone's mobile data today`
+          : 'Ready · Android companion. The comma uses it only when it has no Wi-Fi or cellular internet of its own.'
+        return this.panWaiting ? `${base} · ${this.panWaitingText}` : base
+      }
+      if (this.panReady) {
+        return 'Ready · iPhone Bluetooth hotspot. The comma uses it only when it has no Wi-Fi or cellular internet of its own.'
+      }
+      if (this.panWaiting) return this.panWaitingText
+      return ''
     },
     availableNetworks() { return this.snapshot?.available || [] },
     joining() { return this.snapshot?.lastJoin?.state === 'joining' },
@@ -69,7 +93,7 @@ export const NetworksPage = {
     start() { if (this.mode === 'local') { this.active = true; this.refresh() } },
     stop() {
       this.active = false; this.generation++; clearTimeout(this.timer); this.controller?.abort()
-      this.snapshot = null; this.phone = null; this.openUuid = null; this.forgetUuid = null; this.adding = false; this.cancelJoin(); this.busy = false
+      this.snapshot = null; this.phone = null; this.pan = null; this.openUuid = null; this.forgetUuid = null; this.adding = false; this.cancelJoin(); this.busy = false
     },
     adopt(value) {
       if (!validNetworks(value)) throw new Error('Invalid network status')
@@ -139,11 +163,13 @@ export const NetworksPage = {
       this.controller = new AbortController()
       try {
         const signal = this.controller.signal
-        const [value, phone] = await Promise.all([requestJson('./api/galaxy/networks', { request: { signal } }),
-          requestJson('./api/companion/status', { request: { signal } }).catch(() => null)])
+        const [value, phone, pan] = await Promise.all([requestJson('./api/galaxy/networks', { request: { signal } }),
+          requestJson('./api/companion/status', { request: { signal } }).catch(() => null),
+          requestJson('./api/bluetooth/pan', { request: { signal } }).catch(() => null)])
         if (!this.active || generation !== this.generation) return
         this.adopt(value); this.error = ''
         this.phone = phone?.protocol === 1 && Number.isSafeInteger(phone.bytes) ? phone : null
+        this.pan = pan?.version === 1 && typeof pan.enabled === 'boolean' ? pan : null
       } catch (error) {
         if (!this.active || generation !== this.generation) return
         if (error.status === 401) { this.stop(); this.unauthorized(); return }
@@ -194,8 +220,8 @@ export const NetworksPage = {
       <GxNotice v-if="snapshot.lastJoin?.state === 'joining'" tone="info" busy>Joining {{ snapshot.lastJoin.ssid }}. The Galaxy hotspot pauses for up to 30 seconds; your phone should reconnect on its own and this page will update.</GxNotice>
       <GxNotice v-else-if="snapshot.lastJoin?.state === 'joined'" tone="success">Joined {{ snapshot.lastJoin.ssid }}.</GxNotice>
       <GxNotice v-else-if="snapshot.lastJoin?.state === 'failed'" tone="danger">Couldn't join {{ snapshot.lastJoin.ssid }}. {{ snapshot.lastJoin.error }}</GxNotice>
-      <section class="gx-card gx-settings__section"><div class="gx-section__header"><i class="bi bi-arrow-left-right" aria-hidden="true"></i><span class="gx-section__title">Connection</span><span v-if="phone?.active" class="gx-starport-pill gx-starport-pill--ready" role="status"><i class="bi bi-phone" aria-hidden="true"></i> Internet from Android app</span><span v-else class="gx-chip">{{ linkName }}<template v-if="changed"> · {{ changed }}</template></span></div>
-        <div v-if="phoneDetail" class="gx-row gx-networks__phone"><div class="gx-row__info"><span class="gx-row__label">Android phone internet</span><span class="gx-row__desc">{{ phoneDetail }}</span></div></div>
+      <section class="gx-card gx-settings__section"><div class="gx-section__header"><i class="bi bi-arrow-left-right" aria-hidden="true"></i><span class="gx-section__title">Connection</span><span v-if="panActive" class="gx-starport-pill gx-starport-pill--ready" role="status"><i class="bi bi-bluetooth" aria-hidden="true"></i> Internet from iPhone hotspot</span><span v-else-if="phone?.active" class="gx-starport-pill gx-starport-pill--ready" role="status"><i class="bi bi-phone" aria-hidden="true"></i> Internet from Android app</span><span v-else class="gx-chip">{{ linkName }}<template v-if="changed"> · {{ changed }}</template></span></div>
+        <div v-if="phoneDetail" class="gx-row gx-networks__phone"><div class="gx-row__info"><span class="gx-row__label">Phone internet</span><span class="gx-row__desc">{{ phoneDetail }}</span></div><button v-if="pan?.enabled" type="button" class="gx-btn gx-btn--tonal" @click="go('/bluetooth')">Bluetooth</button></div>
         <GalaxySettingRow :row="choiceRow('Prefer', snapshot.prefer === 'cellular' ? 'Cellular' : 'Wi-Fi', ['Wi-Fi', 'Cellular'], 'Used when both are available; apps reconnect automatically.')" :index="0"
           :busy="busy" :disabled="!snapshot.editable" :save-value="(index, value) => send({ action: 'prefer', value: value === 'Cellular' ? 'cellular' : 'wifi' })" />
         <GalaxySettingRow :row="switchRow('Cellular data', snapshot.cellular.enabled, cellularDetail)" :index="1"
