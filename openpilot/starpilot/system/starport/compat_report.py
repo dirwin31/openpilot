@@ -21,6 +21,7 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
+from openpilot.starpilot.system.phone_projection import settings as projection_settings
 from openpilot.starpilot.system.starport import identity as identity_store, reachability
 from openpilot.starpilot.system.starport import system_slice, system_snapshot
 from openpilot.starpilot.system.starport.session import describe_video_config
@@ -33,6 +34,11 @@ MAX_SESSION_LOGS = 20
 MAX_EVENTS = 200_000         # a day of 30 s stats is ~3000 lines; this only stops a runaway file
 EXTRA_LOGS = ("render_profile.txt", "render_profile.1.txt", "car_ui.log", "adapter_syslog.txt")
 EXTRA_LOG_BYTES = 1 << 20    # the tail of each extra log kept in a bundle
+# Phone projection (CarPlay / Android Auto into the comma): the daemon's log, its settings and the newest phone sessions.
+PHONE_LOG_DIR = projection_settings.ROOT / "logs"
+PHONE_LOGS = ("projectiond.log", "projectiond.1.log")
+PHONE_SESSION_GLOB = re.compile(r"(?:carplay|android)-\d{8}-\d{6}\.jsonl")
+PHONE_SESSION_LOGS = 3
 
 # Connection stages in the order a session passes them, for "how far did it get".
 STAGE_ORDER = ("connecting_bluetooth", "discovering", "rfcomm", "wifi_start", "wifi_info", "joining_wifi", "connecting_tcp",
@@ -404,8 +410,18 @@ def _captures(path: Path) -> list[tuple[str, bytes]]:
   return found
 
 
+def phone_session_logs(directory: Path) -> list[Path]:
+  """The newest CarPlay / Android Auto session logs from projectiond, newest first."""
+  try:
+    logs = [path for path in directory.iterdir() if PHONE_SESSION_GLOB.fullmatch(path.name) and not path.is_symlink() and path.is_file()]
+  except OSError:
+    return []
+  return sorted(logs, key=lambda path: path.name.split("-", 1)[1], reverse=True)[:PHONE_SESSION_LOGS]
+
+
 def bundle(log_dir: Path | None = None, config_path: Path | None = None, *,
-           snapshot: Callable[[float], dict[str, bytes]] | None = system_snapshot.collect) -> bytes:
+           snapshot: Callable[[float], dict[str, bytes]] | None = system_snapshot.collect,
+           phone_log_dir: Path | None = PHONE_LOG_DIR) -> bytes:
   """A zip for a bug report: every session log with its report, the settings, the renderer logs and a snapshot of the
   device (system journals, kernel log, build, load) under system/; never the identity or a full hardware address."""
   directory = log_dir or identity_store.LOG_DIR
@@ -447,6 +463,14 @@ def bundle(log_dir: Path | None = None, config_path: Path | None = None, *,
       data = _tail(directory / name, EXTRA_LOG_BYTES)
       if data is not None:
         add(f"logs/{name}", data)
+    if phone_log_dir is not None:
+      phone_files = [(phone_log_dir / name, name) for name in PHONE_LOGS]
+      phone_files += [(path, path.name) for path in phone_session_logs(phone_log_dir)]
+      phone_files.append((phone_log_dir.parent / "settings.json", "settings.json"))
+      for path, name in phone_files:
+        phone_data = _tail(path, EXTRA_LOG_BYTES)
+        if phone_data is not None:
+          add(f"phone_projection/{name}", phone_data)
     if snapshot is not None:
       # Optional context: whatever does not fit the size budget is left out rather than failing the download.
       for name, data in snapshot(system_snapshot.window_start(starts)).items():
