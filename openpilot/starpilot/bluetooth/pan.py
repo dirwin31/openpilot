@@ -705,6 +705,7 @@ class BluetoothPanOwner:
     self._internet_ok = False
     self._startup_cleaned = False
     self._last_error_code: str | None = None
+    self._reconcile_error = ''
     self._state: dict[str, Any] = self._build_state()
     with _OWNER_LOCK:
       global _ACTIVE_OWNER
@@ -824,13 +825,16 @@ class BluetoothPanOwner:
       delay: float | None = RECONCILE_INTERVAL_S
       try:
         state = self.reconcile_once()
+        self._reconcile_error = ''
         with self._lock:
           if not self._config['enabled'] and not self._config['profileUuid']:
             delay = None
           elif state['connected']:
             delay = HEALTH_PROBE_INTERVAL_S
-      except Exception:
-        self._emit_log('bt_pan_reconcile_error')
+      except Exception as error:
+        if type(error).__name__ != self._reconcile_error:  # log a repeating failure once
+          self._reconcile_error = type(error).__name__
+          self._emit_log('bt_pan_reconcile_error', error=self._reconcile_error)
       if not self._stop.is_set():
         self._wake.wait(delay)
 

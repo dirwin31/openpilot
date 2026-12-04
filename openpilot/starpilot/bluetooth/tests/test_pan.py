@@ -620,6 +620,23 @@ def test_stable_worker_waits_for_probe_interval_or_user_action(tmp_path, enabled
   assert bus.bluez_owner.call_count == int(enabled)
 
 
+def test_failing_reconcile_logs_once_until_it_recovers(tmp_path):
+  from unittest.mock import Mock
+  owner, _bus, *_, logs = make_owner(tmp_path)
+  passes = iter([OSError('bus'), OSError('bus'), OSError('bus'), None, OSError('bus')])
+
+  def reconcile():
+    error = next(passes)
+    if error is not None:
+      raise error
+    return {'connected': False}
+  owner.reconcile_once = reconcile
+  waits = []
+  owner._wake.wait = Mock(side_effect=lambda timeout: waits.append(timeout) or len(waits) == 5 and owner._stop.set())
+  owner._run()
+  assert [fields for event, fields in logs if event == 'bt_pan_reconcile_error'] == [{'error': 'OSError'}] * 2
+
+
 def test_ipv6_fallback_tracks_phone_gateway_and_preserves_local_routes(tmp_path):
   rows = ['[{"gateway":"fe80::1","metric":200}]']
   commands = []
