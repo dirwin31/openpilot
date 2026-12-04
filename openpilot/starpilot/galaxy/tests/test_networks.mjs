@@ -99,10 +99,38 @@ assert.equal(vm.pan, null)
 assert.equal(vm.error, '')
 assert.ok(NetworksPage.template.includes('Internet from Android app'))
 assert.ok(NetworksPage.template.includes('Internet from iPhone hotspot'))
-assert.ok(NetworksPage.template.includes("go('/bluetooth')"))
+assert.ok(NetworksPage.template.includes("panAction(isPanPeer(phone) ? 'disable' : 'enable'"))
 vm.stop()
 assert.equal(vm.phone, null)
 assert.equal(vm.pan, null)
 
 assert.equal(NetworksPage.components.ConnectionLogs, ConnectionLogs)
 assert.ok(NetworksPage.template.includes("<ConnectionLogs v-if=\"mode === 'local'\" panel"))
+
+// Bluetooth hotspot: one toggle per paired iPhone, and a plain answer when the comma can't do it.
+{
+  const page = instance()
+  Object.defineProperties(page, Object.fromEntries(['panPhones', 'panUnsupported'].map(key => [key, { get: () => NetworksPage.computed[key].call(page) }])))
+  page.active = true
+  const iphone = { address: 'C0:2C:5C:34:CB:DD', name: 'iPhone (204)' }
+  page.pan = { version: 1, enabled: false, address: '', state: 'disabled', parked: true, supported: false, phones: [iphone] }
+  assert.ok(NetworksPage.template.includes('aria-label="Bluetooth hotspot"'))
+  assert.deepEqual(page.panPhones, [iphone])
+  assert.equal(page.panStatusText(iphone), 'Not supported on this comma.')
+  page.pan = { ...page.pan, enabled: true, address: iphone.address, state: 'error', errorCode: 'unsupported' }
+  assert.match(page.panStatusText(iphone), /AGNOS update/)
+  assert.equal(NetworksPage.computed.panWaitingText.call(page), 'Bluetooth hotspot is not supported on this comma.')
+  const calls = []
+  globalThis.fetch = async (url, options) => {
+    calls.push([url, JSON.parse(options.body)])
+    return { ok: true, json: async () => ({ version: 1, enabled: false, address: '', state: 'disabled', parked: true, supported: true }) }
+  }
+  assert.equal(await page.panAction('disable'), true)
+  assert.deepEqual(calls, [['./api/bluetooth/pan', { operation: 'disable' }]])
+  // The hotspot reply carries no phone list; the page keeps the one it had.
+  assert.deepEqual(page.pan.phones, [iphone])
+  assert.equal(page.panStatusText(iphone).startsWith('Uses iPhone data'), true)
+  globalThis.fetch = async () => ({ ok: false, status: 409, json: async () => ({ error: 'refused', code: 'park_required' }) })
+  assert.equal(await page.panAction('enable', { address: iphone.address }), false)
+  assert.equal(page.panError, 'Park before turning on the Bluetooth hotspot.')
+}
