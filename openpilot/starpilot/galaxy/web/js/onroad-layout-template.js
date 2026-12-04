@@ -206,12 +206,12 @@ export const ONROAD_LAYOUT_TEMPLATE = `
                 <text v-if="artLoading" :x="profile.width / 2" :y="profile.height / 2" text-anchor="middle" dominant-baseline="middle"
                   :font-size="state.profile === 'compact' ? 16 : 40" font-weight="600" fill="#d8c8ff" role="status">Loading Widgets</text>
                 ${WIDGETS}
-                <rect v-if="!phoneScreen && !nativeBackdropReady" pointer-events="none" data-preview-source="scene-border"
+                <rect v-if="!phoneScreen && sketchFrame" pointer-events="none" data-preview-source="scene-border"
                   :x="projection ? profile.bounds.x : borderInset" :y="projection ? profile.bounds.y : borderInset"
                   :width="state.profile === 'compact' ? 476 - borderStroke : roadBounds.width + (projection ? 0 : 60 - 2 * borderInset)"
                   :height="projection ? profile.bounds.height : profile.height - 2 * borderInset"
                   :rx="state.profile === 'compact' ? 14 : 61" fill="none" :stroke="sceneBorder" :stroke-width="borderStroke" />
-                <g v-if="projection && !nativeBackdropReady" data-preview-source="fixed-wordmark" role="img" aria-label="StarPilot, fixed logo" pointer-events="none"
+                <g v-if="projection && sketchFrame" data-preview-source="fixed-wordmark" role="img" aria-label="StarPilot, fixed logo" pointer-events="none"
                   :transform="'translate(' + (roadRect.x + roadRect.width - projectionWordmark.right) + ' ' + (profile.height - projectionWordmark.bottom) + ') scale(' + projectionWordmark.scale + ')'">
                   <svg v-for="(glyph, index) in projectionWordmark.glyphs" :key="index" :x="glyph.offsetX" :y="glyph.offsetY"
                     :width="glyph.width" :height="glyph.height" :viewBox="[glyph.x, glyph.y, glyph.width, glyph.height].join(' ')" aria-hidden="true">

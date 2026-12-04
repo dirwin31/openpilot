@@ -802,6 +802,8 @@ export const OnroadLayoutPage = {
     previewDenied() { return [this.state.art, this.state.backdrop].some(feed => feed.status === 'unavailable' && feed.denied) },
     // The last screen for this profile stays up while the next scene renders, instead of flashing the sketch.
     nativeBackdropReady() { return !!this.layers.backdrop.url && this.layers.backdrop.profile === (this.projection ? "projection" : this.state.profile) },
+    // The birds-eye road stands in for the device screen, so the border and wordmark it carried are drawn here.
+    sketchFrame() { return !this.nativeBackdropReady || this.layout?.road_camera?.display === 'birds_eye' },
     layout() { return this.state.draft?.layouts[this.state.profile] },
     projectionHasPipWidget() {
       return ["pip_left", "pip_right"].some(id => this.state.draft?.layouts?.large?.[id]?.enabled === true)
