@@ -87,6 +87,20 @@ def test_prompt_asks_for_transient_duck_focus_plays_and_gives_it_back(tmp_path):
   assert (5, ma.AV_STOP_INDICATION) in session.kinds() and session.focus_requests()[-1] == ma.FOCUS_RELEASE
 
 
+def test_prompt_start_survives_a_slow_focus_answer(tmp_path):
+  stream, session, source, now = make(tmp_path)
+  ready(stream, session)
+  source.data += TONE
+  stream.service()
+  assert stream.state == 'focus_wait'
+  for _ in range(4):  # 0.8 s more of the prompt before the car grants focus
+    now[0] += 0.2
+    source.data += TONE
+    stream.service()
+  stream.handle(0, ma.AUDIO_FOCUS_NOTIFICATION, {1: [ma.STATE_GAIN_TRANSIENT]})
+  assert len(stream.buffer) == len(TONE) * 5  # nothing of the first second was dropped
+
+
 def test_prompt_over_music_does_not_touch_focus(tmp_path):
   stream, session, source, now = make(tmp_path)
   stream.media = Media()
