@@ -1017,7 +1017,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           return
         from openpilot.starpilot.galaxy import phone_projection
         try:
-          self.json(200, phone_projection.snapshot(offroad=parked()))
+          self.json(200, phone_projection.snapshot(offroad=parked(), paired=lambda: bluetooth_owner().snapshot().get('devices', [])))
         except OSError:
           self.json(503, {'error': 'Phone screen settings are unavailable.'})
       elif path == '/api/carplay/setup':
@@ -2216,7 +2216,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         try:
           with effect_lock:
             result = phone_projection.save(payload, offroad=parked(), on_side=lambda side: (
-              phone_layout_owner().move_to(side), projection_split_owner().move_to(side)))
+              phone_layout_owner().move_to(side), projection_split_owner().move_to(side)),
+              paired=lambda: bluetooth_owner().snapshot().get('devices', []))
         except ValueError as error:
           self.json(400, {'error': str(error)})
         except OSError:
