@@ -42,6 +42,7 @@ class AndroidAutoRunner:
     self.listener: socket.socket | None = None
     self.touches = TouchTracker()
     self.lock = threading.Lock()
+    self.connection_lock = threading.Lock()
     self.woken: dict[str, float] = {}
     self.registered = False
     self.thread = threading.Thread(target=self._run, name="projection-android", daemon=True)
@@ -91,9 +92,10 @@ class AndroidAutoRunner:
       self.ctx.bluez.register_android_auto(self._on_bluetooth)
       self.registered = True
     devices = self.ctx.bluez.devices()
-    phones = android_candidates([d for d in devices if d["address"] not in held], self.ctx.settings().android)
+    preferred = self.ctx.settings().android
+    phones = android_candidates([d for d in devices if d["address"] not in held], preferred)
     if not phones:
-      if android_candidates(devices, self.ctx.settings().android):
+      if android_candidates(devices, preferred):
         self._set("waiting_car", "Your phone connects once the car is on.")
       else:
         self._set("waiting_phone", "Pair your Android phone with the comma over Bluetooth.")
@@ -111,16 +113,30 @@ class AndroidAutoRunner:
 
   def _on_bluetooth(self, address: str, sock: socket.socket) -> None:
     """The phone opened our Android Auto service: hand it the hotspot and wait for it on TCP."""
-    spot = self.hotspot_source()
-    if spot is None or (self.session is not None and not self.session.closed.is_set()) or address in self.ctx.held_back():
+    if not self.connection_lock.acquire(blocking=False):
       sock.close()
       return
+    try:
+      self._connect(address, sock)
+    except (OSError, ValueError, RuntimeError) as error:
+      self._set("retrying", f"Android Auto connection failed ({type(error).__name__}).")
+    finally:
+      sock.close()
+      self.connection_lock.release()
+
+  def _connect(self, address: str, sock: socket.socket) -> None:
+    spot = self.hotspot_source()
+    settings = self.ctx.settings()
+    busy = self.session is not None and not self.session.closed.is_set()
+    if self.ctx.stop.is_set() or busy or spot is None or address in self.ctx.held_back() or not settings.accepts_android(address):
+      return
     names = {d["address"]: d["name"] for d in self.ctx.bluez.devices()}
-    self.phone, self.address = names.get(address, address), address
+    self.phone, self.address = names.get(address) or "Android phone", address
     self._set("connecting", f"Connecting to {self.phone}…")
     listener = self._listen()
     setup = WirelessSetup(sock, HOTSPOT_ADDRESS, self.port, spot.ssid, spot.passphrase, spot.bssid_text, log=self.ctx.log)
     self.setup = setup
+    tcp_ready = threading.Event()
     accepted: list[socket.socket] = []
 
     def accept():
@@ -128,13 +144,14 @@ class AndroidAutoRunner:
       try:
         conn, _ = listener.accept()
         accepted.append(conn)
+        tcp_ready.set()
       except OSError:
         pass
 
     acceptor = threading.Thread(target=accept, daemon=True)
     acceptor.start()
     try:
-      setup.run()
+      setup.run(tcp_ready)
     except Exception as error:
       self.ctx.log(f"android: setup channel: {error}")
     acceptor.join(ACCEPT_SECONDS)
@@ -143,14 +160,16 @@ class AndroidAutoRunner:
       self._set("retrying", f"{self.phone} did not connect over Wi-Fi.")
       return
     conn = accepted[0]
+    if self.ctx.stop.is_set() or address in self.ctx.held_back() or not self.ctx.settings().accepts_android(address):
+      conn.close()
+      self._set("waiting_phone")
+      return
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     try:
       self.ctx.phone_joined(address, conn.getpeername()[0])
     except OSError:
       pass
-    threading.Thread(target=setup.hold, args=(lambda: self.session is None or self.session.closed.is_set(),),
-                     daemon=True).start()
-    self._serve(conn)
+    self._serve(conn, setup)
 
   def _listen(self) -> socket.socket:
     if self.listener is None:
@@ -161,7 +180,7 @@ class AndroidAutoRunner:
       self.listener = listener
     return self.listener
 
-  def _serve(self, conn: socket.socket) -> None:
+  def _serve(self, conn: socket.socket, setup: WirelessSetup) -> None:
     margin_w, margin_h = android_margins(self.ctx.panel)
     index, (width, height) = android_mode(self.ctx.panel)
     cfg = HeadUnitConfig(resolution=index, width=width, height=height, margin_width=margin_w,
@@ -176,6 +195,7 @@ class AndroidAutoRunner:
     with self.lock:
       self.session = session
       old, self.trace = self.trace, trace
+    threading.Thread(target=setup.hold, args=(session.closed.is_set,), daemon=True).start()
     if old is not None:
       old.close("replaced")
     try:

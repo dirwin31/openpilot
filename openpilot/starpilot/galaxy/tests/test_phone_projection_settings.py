@@ -4,11 +4,11 @@ from openpilot.starpilot.galaxy import phone_projection
 from openpilot.starpilot.system.phone_projection import settings
 
 
-class Reader:
+class Reader(phone_projection.StatusReader):
   def __init__(self, status):
     self.status = status
 
-  def read(self):
+  def read(self, now=None):
     return self.status
 
 
@@ -122,3 +122,35 @@ def test_drive_only_controls_hotspot_and_phone_runners_together(started):
     ordinary = settings.Settings(enabled=enabled)
     assert ordinary.projection_allowed(started) is enabled
     assert ordinary.hotspot_override(params) is None
+
+
+def test_preferred_phone_and_offroad_status(tmp_path):
+  phone = {"address": "AA:BB:CC:DD:EE:FF", "kind": "android"}
+  value = phone_projection.save({"preferredPhone": phone, "enabled": True}, root=tmp_path)
+  assert value["preferredPhone"] == phone["address"]
+  assert settings.load(tmp_path).preferred_kind == "android"
+  reader = Reader({"state": "connecting", "message": "Connecting to Pixel"})
+  value = phone_projection.snapshot(reader, root=tmp_path, offroad=True)
+  assert (value["state"], value["message"]) == ("connecting", "Connecting to Pixel")
+  phone_projection.save({"onroadDisconnect": True}, root=tmp_path)
+  value = phone_projection.snapshot(reader, root=tmp_path, offroad=True)
+  assert (value["state"], value["message"]) == ("idle", "")
+  assert phone_projection.save({"preferredPhone": None}, root=tmp_path)["preferredPhone"] == ""
+
+
+def test_legacy_preference_matches_visible_selection(tmp_path):
+  import json
+  phone = "AA:BB:CC:DD:EE:FF"
+  for fields, selected in [({"android": phone}, phone), ({"iphone": phone}, phone),
+                           ({"android": phone, "iphone": "11:22:33:44:55:66"}, ""), ({"android": ":" * 17}, "")]:
+    (tmp_path / "settings.json").write_text(json.dumps(fields))
+    assert phone_projection.snapshot(root=tmp_path)["preferredPhone"] == selected
+    saved = settings.load(tmp_path)
+    assert (saved.iphone or saved.android) == selected
+
+
+def test_preferred_android_unavailable():
+  from openpilot.starpilot.system.phone_projection.daemon import build_status
+  status = build_status(settings.Settings(enabled=True, preferred_kind="android"), (640, 480), {}, None)
+  assert status["android"]["state"] == "unavailable"
+  assert "unavailable" in status["message"]
