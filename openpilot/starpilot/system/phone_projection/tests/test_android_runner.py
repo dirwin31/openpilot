@@ -3,10 +3,12 @@ import threading
 import time
 from functools import partial
 
+import pytest
+
 from openpilot.starpilot.system.phone_projection.android import runner as runner_module
 from openpilot.starpilot.system.phone_projection.android.session import HeadUnitSession
 from openpilot.starpilot.system.phone_projection.android.wireless import (FrameReader, INFO_REQUEST, INFO_RESPONSE,
-                                                                          START_REQUEST, START_RESPONSE, frame)
+                                                                          PING_REQUEST, PING_RESPONSE, START_REQUEST, START_RESPONSE, frame)
 from openpilot.starpilot.system.phone_projection.bluez import HFP_AG_UUID
 from openpilot.starpilot.system.phone_projection.ipc import Touch
 from openpilot.starpilot.system.phone_projection.runtime import Context, Hotspot
@@ -77,7 +79,7 @@ class FakePipe:
     pass
 
 
-def phone_bluetooth(sock, joined):
+def phone_bluetooth(sock, joined, report_join):
   reader = FrameReader()
   endpoint, network = None, None
   while network is None or endpoint is None:
@@ -89,11 +91,13 @@ def phone_bluetooth(sock, joined):
       elif kind == INFO_RESPONSE:
         network = (text(fields, 1), text(fields, 2), text(fields, 3))
   joined.append((endpoint, network))
-  sock.sendall(frame(START_RESPONSE, field(3, 0)))
+  if report_join:
+    sock.sendall(frame(START_RESPONSE, field(3, 0)))
   return endpoint
 
 
-def test_android_phone_connects_over_bluetooth_and_wifi(tmp_path, monkeypatch):
+@pytest.mark.parametrize("report_join", [True, False])
+def test_android_phone_connects_over_bluetooth_and_wifi(tmp_path, monkeypatch, report_join):
   identity = make_identity(tmp_path)
   monkeypatch.setattr(runner_module, "VideoPipe", FakePipe)
   bluez, audio = FakeBluez(), FakeAudio()
@@ -113,7 +117,7 @@ def test_android_phone_connects_over_bluetooth_and_wifi(tmp_path, monkeypatch):
     phone_bt, comma_bt = socket.socketpair()
     threading.Thread(target=bluez.on_connection, args=(PHONE["address"], comma_bt), daemon=True).start()
     joined = []
-    ip, tcp_port = phone_bluetooth(phone_bt, joined)
+    ip, tcp_port = phone_bluetooth(phone_bt, joined, report_join)
     assert joined[0][1] == ("StarPilot-Test", "secret-pass", "02:11:22:33:44:55")
     assert tcp_port == port
 
@@ -126,6 +130,15 @@ def test_android_phone_connects_over_bluetooth_and_wifi(tmp_path, monkeypatch):
     while not runner.active and time.monotonic() < deadline:
       phone.pump(0.1)
     assert runner.active and runner.status()["phone"] == "Pixel"
+    phone_bt.settimeout(2)
+    phone_bt.sendall(frame(PING_REQUEST, b"probe"))
+    reply = FrameReader()
+    replies: list[tuple[int, bytes]] = []
+    while not replies:
+      chunk = phone_bt.recv(4096)
+      assert chunk
+      replies = reply.feed(chunk)
+    assert replies == [(PING_RESPONSE, b"probe")]
     assert audio.requests[-1] is True
     phone.send_frame(b"\x00\x00\x00\x01\x65frame", 1000, keyframe=True)
     deadline = time.monotonic() + 3

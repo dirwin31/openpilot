@@ -27,22 +27,33 @@ def _phones(value, car_only) -> list[dict]:
   return phones
 
 
-def snapshot(reader: StatusReader | None = None, root=projection_settings.ROOT) -> dict:
+def snapshot(reader: StatusReader | None = None, root=projection_settings.ROOT, *, offroad=False) -> dict:
   settings = projection_settings.load(root)
   status = (reader or StatusReader()).read() if settings.enabled else {}
   state = status.get("state") if status.get("state") in STATES else ("starting" if settings.enabled else "off")
-  return {"enabled": settings.enabled, "side": settings.side, "audio": settings.audio,
+  if settings.enabled and not settings.projection_allowed(started=not offroad) and state != "active":
+    state = "idle"
+  return {"preferredPhone": getattr(settings, settings.preferred_kind, ""), "enabled": settings.enabled, "side": settings.side, "audio": settings.audio,
           "onroadDisconnect": settings.onroad_disconnect, "sides": list(projection_settings.SIDES), "audioRoutes": list(projection_settings.AUDIO_ROUTES),
           "state": state, "kind": str(status.get("kind") or ""), "phone": str(status.get("phone") or "")[:64],
-          "message": str(status.get("message") or "")[:200], "carplay": _runner(status.get("carplay")),
+          "message": "" if state == "idle" else str(status.get("message") or "")[:200], "carplay": _runner(status.get("carplay")),
           "android": _runner(status.get("android")), "phones": _phones(status.get("phones"), settings.car_only),
           "carOn": status.get("carOn") if isinstance(status.get("carOn"), bool) else None}
 
 
-def save(payload, root=projection_settings.ROOT) -> dict:
+def save(payload, root=projection_settings.ROOT, *, offroad=False) -> dict:
   if not isinstance(payload, dict):
     raise ValueError("Expected phone screen settings.")
-  changes = {}
+  changes: dict[str, object] = {}
+  if "preferredPhone" in payload:
+    choice = payload["preferredPhone"]
+    if choice is None:
+      changes.update(preferred_kind="", iphone="", android="")
+    elif isinstance(choice, dict) and choice.get("kind") in ("iphone", "android") and (address := projection_settings.parse_address(choice.get("address"))):
+      changes.update(preferred_kind=choice["kind"], iphone="", android="")
+      changes[choice["kind"]] = address
+    else:
+      raise ValueError("Choose a paired phone.")
   if "enabled" in payload:
     if not isinstance(payload["enabled"], bool):
       raise ValueError("Phone screen on/off must be true or false.")
@@ -72,4 +83,4 @@ def save(payload, root=projection_settings.ROOT) -> dict:
   if not changes:
     raise ValueError("Nothing to change.")
   projection_settings.update(root, **changes)
-  return snapshot(root=root)
+  return snapshot(root=root, offroad=offroad)
