@@ -128,7 +128,8 @@ export class BluetoothFeed {
     return true
   }
 
-  async run(url, options, timeout, background = false) {
+  // valid checks the reply; only a full Bluetooth status replaces this.status (the hotspot route answers with its own state).
+  async run(url, options, timeout, background = false, valid = validBluetoothStatus) {
     if (!this.active || this.busy || background && this.request !== null) return null
     if (!background) {
       // The user action supersedes any in-flight poll, including its JSON body.
@@ -159,8 +160,8 @@ export class BluetoothFeed {
         this.stop(); this.unauthorized(); return null
       }
       if (!response.ok) throw new Error(bluetoothError(data?.code))
-      if (!validBluetoothStatus(data)) throw new Error("Galaxy received an invalid Bluetooth response. Refresh to reconnect.")
-      this.status = { ...data, devices: this.deviceList.update(data.devices) }
+      if (!valid(data)) throw new Error("Galaxy received an invalid Bluetooth response. Refresh to reconnect.")
+      if (valid === validBluetoothStatus) this.status = { ...data, devices: this.deviceList.update(data.devices) }
       this.error = ""
       return data
     } catch (error) {
@@ -193,7 +194,7 @@ export class BluetoothFeed {
     if (!PAN_OPERATIONS.has(operation) || !this.active || this.busy) return false
     const result = await this.run("./api/bluetooth/pan", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operation, ...fields }),
-    }, operation === "enable" ? 20000 : 12000)
+    }, operation === "enable" ? 20000 : 12000, false, validBluetoothPan)
     if (result) await this.refresh()
     return !!result
   }
