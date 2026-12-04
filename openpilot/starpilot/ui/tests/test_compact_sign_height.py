@@ -46,16 +46,16 @@ def test_sign_layout_and_tap_area_stay_fixed_with_or_without_offset(profile, off
   else:
     historical_outline.assert_not_called()
     widget.shapes.outline.assert_called_once()
-    sign_scale = (160 if offset else 150) / SIGN_HEIGHT
     if profile == Profile.LARGE:
-      # The number sits on SET's shared row; without an offset the outline centers on the heading and number.
-      from openpilot.starpilot.ui.onroad_state import SIGN_PADDING
-      from openpilot.starpilot.ui.speed_limit_widget import SHARED_NUMBER_ROW
-      center = bounds[1]+SIGN_PADDING[profile][0]+(SHARED_NUMBER_ROW-76+(SIGN_HEIGHT*sign_scale/2-9 if offset else 54.5))*scale
+      outline_scale = 244 / SIGN_HEIGHT
+      width_scale = (212 / SIGN_WIDTH) / outline_scale
+      assert widget.shapes.outline.call_args.args[:2] == pytest.approx(((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2))
+      assert widget.shapes.outline.call_args.kwargs == {'scale': pytest.approx(outline_scale), 'width_scale': pytest.approx(width_scale)}
     else:
-      center = bounds[1]+12+(SIGN_HEIGHT*sign_scale/2-9)*scale
-    assert widget.shapes.outline.call_args.args[:2] == pytest.approx((bounds[0]+12+SIGN_WIDTH/2*scale, center))
-    assert widget.shapes.outline.call_args.kwargs == {'scale': scale * sign_scale, 'width_scale': .9}
+      sign_scale = (160 if offset else 150) / SIGN_HEIGHT
+      center = bounds[1] + 12 + (SIGN_HEIGHT * sign_scale / 2 - 9) * scale
+      assert widget.shapes.outline.call_args.args[:2] == pytest.approx((bounds[0] + 12 + SIGN_WIDTH / 2 * scale, center))
+      assert widget.shapes.outline.call_args.kwargs == {'scale': scale * sign_scale, 'width_scale': .9}
   assert ('+5' in [call.args[0] for call in foreground_calls(widget.fonts.draw)]) == offset
 
 
@@ -138,7 +138,8 @@ def test_only_the_displayed_ranges_configured_offset_expands_the_sign(profile, m
   widget.shapes = Mock()
   widget.render(current)
   visible_offset = configured_offset != 0 and shown.offset_text is not None
-  assert widget.shapes.outline.call_args.kwargs['scale'] == pytest.approx(widget.scale * (160 if visible_offset else 150) / SIGN_HEIGHT)
+  expected_scale = 244 / SIGN_HEIGHT if profile == Profile.LARGE else widget.scale * (160 if visible_offset else 150) / SIGN_HEIGHT
+  assert widget.shapes.outline.call_args.kwargs['scale'] == pytest.approx(expected_scale)
   assert [call.args[0] for call in foreground_calls(widget.fonts.draw)] == (
     ['VISION', shown.posted_text] + ([shown.offset_text] if visible_offset else []))
 
@@ -166,9 +167,10 @@ def test_mutcd_preserves_text_sizes_and_fits_both_sizes_with_real_fonts(profile)
             last_received_source='vision', session_id='drive'))
         with patch.object(font, 'draw') as drawn, patch.object(widget.shapes, 'outline') as outline:
           widget.render(current)
-        scale = widget.scale * (160 if adjustment else 150) / SIGN_HEIGHT
+        scale = 244 / SIGN_HEIGHT if profile == Profile.LARGE else widget.scale * (160 if adjustment else 150) / SIGN_HEIGHT
+        width_scale = (212 / SIGN_WIDTH) / scale if profile == Profile.LARGE else .9
         cx, cy = outline.call_args.args[:2]
-        half_width, half_height = (SIGN_WIDTH / 2 - 4) * .9 * scale, (SIGN_HEIGHT / 2 - 4) * scale
+        half_width, half_height = (SIGN_WIDTH / 2 - 4) * width_scale * scale, (SIGN_HEIGHT / 2 - 4) * scale
         boxes = []
         for call in foreground_calls(drawn):
           text, role, size, x, y, _ = call.args
@@ -187,7 +189,7 @@ def test_mutcd_preserves_text_sizes_and_fits_both_sizes_with_real_fonts(profile)
         assert all(a[3] + 4 * widget.scale <= b[1] for a, b in zip(boxes, boxes[1:], strict=False))
         bounds = speed_limit_bounds(profile, current)
         assert bounds is not None
-        outer_width, outer_height = (SIGN_WIDTH / 2 - 2) * .9 * scale + scale, (SIGN_HEIGHT / 2 - 2) * scale + scale
+        outer_width, outer_height = (SIGN_WIDTH / 2 - 2) * width_scale * scale + scale, (SIGN_HEIGHT / 2 - 2) * scale + scale
         assert bounds[0] <= cx - outer_width and cx + outer_width <= bounds[2]
         assert bounds[1] <= cy - outer_height and cy + outer_height <= bounds[3]
       widget.close()

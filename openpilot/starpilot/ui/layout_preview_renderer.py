@@ -386,6 +386,9 @@ class _Canvas:
         height = math.ceil(max(position['y'] + logical_height, area[3]) - crop_y)
         offset_x, offset_y = crop_x - position['x'], crop_y - position['y']
       if state.speed_limit.pending_speed_limit_mps is not None and (area := widget.get('confirmation')) is not None:
+        if key == 'cruise_limits':
+          from openpilot.starpilot.ui.large_speed_geometry import confirmation_footprint
+          area = confirmation_footprint('large', position)
         crop_x = math.floor(min(crop_x, position['x'] + area['x']))
         crop_y = math.floor(min(crop_y, position['y'] + area['y']))
         width = math.ceil(max(position['x'] + logical_width, position['x'] + area['x'] + area['width']) - crop_x)

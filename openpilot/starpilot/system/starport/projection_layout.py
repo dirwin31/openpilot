@@ -16,7 +16,9 @@ from openpilot.starpilot.ui.onroad_stopped_timer import timer_size
 from openpilot.starpilot.ui.onroad_torque_geometry import maximum_footprint
 from openpilot.starpilot.ui.onroad_customization import (SPEED_LAYOUT_V7, migrate_speed_layout, migrate_large_sign_layout,
                                                         migrate_confirmation_layout)
-from openpilot.starpilot.ui.large_speed_geometry import sources_extent
+from openpilot.starpilot.ui.large_speed_geometry import (CARD_HEIGHT, CARD_HEIGHT_LEGACY, CRUISE_OPACITY_RANGE,
+                                                         CRUISE_SCALE_RANGE, CRUISE_SIZES, cruise_size,
+                                                         sources_extent, valid_cruise_scale)
 from openpilot.starpilot.ui.narrow_layout import arrange_narrow
 
 MAX_BYTES = 16384
@@ -184,9 +186,6 @@ def layout_metadata_for_viewport(viewport):
     opacity = 75 if key == CAR_EXIT else 100
     widgets[key].update(opacity={'min': CAR_EXIT_MIN_OPACITY if key == CAR_EXIT else 0, 'max': 100, 'default': opacity}, backgroundToggle=True)
     widgets[key]['default'].update(opacity=opacity, background=key != CAR_EXIT)
-  # Background opacity for the cruise and speed-limit card; its text stays solid.
-  widgets['cruise_limits'].update(opacity={'min': 0, 'max': 100, 'default': 100})
-  widgets['cruise_limits']['default'].update(opacity=100)
   cameras = ('pip_left', 'pip_right')
   profile["widgetOrder"] = ['road_camera', BIRDS_EYE, NAV_MAP,
                             *[key for key in profile["widgetOrder"] if key not in ('road_camera', NAV_MAP, NAV_CARD, STOPPED_TIMER_WIDGET, *cameras)],
@@ -206,7 +205,7 @@ def layout_metadata_for_viewport(viewport):
 DISPLAY_DEFAULTS = {'blindSpotBorder': False, 'signalBorder': False, 'blindSpotCamera': False,
                     'hidePersonalityAlerts': False, 'wheelPedalFeedback': False,
                     'leadIndicator': False, 'leadInfo': 'Off', 'speedSources': False,
-                    'speedSourcesCard': False, 'speedAlign': 'left'}
+                    'speedSourcesCard': False, 'speedAlign': 'left', 'showMaxSpeed': True}
 # Lead info shown below the lead line, in LeadInfoMode order.
 LEAD_INFO_CHOICES = ('Off', 'Distance', 'Speed', 'Relative speed')
 
@@ -257,6 +256,8 @@ def now_playing_size(placement):
 
 
 def placement_size(key, widget, placement):
+  if key == 'cruise_limits':
+    return cruise_size(placement)
   if key == NOW_PLAYING_WIDGET:
     return now_playing_size(placement)
   if key == SIGNAL_WIDGET:
@@ -335,7 +336,15 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
       placement.setdefault('opacity', 100)
       placement.setdefault('background', True)
     if key == 'cruise_limits' and type(placement) is dict:
-      placement.setdefault('opacity', 100)
+      legacy_cruise = 'size' not in placement
+      placement.setdefault('size', 'horizontal')
+      placement.setdefault('scale', CRUISE_SCALE_RANGE[2])
+      if legacy_cruise and placement.get('opacity') == 100:
+        placement['opacity'] = CRUISE_OPACITY_RANGE[2]
+      placement.setdefault('opacity', CRUISE_OPACITY_RANGE[2])
+      if legacy_cruise and value['version'] >= 6 and type(placement.get('y')) in (int, float) and math.isfinite(placement['y']):
+        if bounds['y'] + bounds['height'] - CARD_HEIGHT < placement['y'] <= bounds['y'] + bounds['height'] - CARD_HEIGHT_LEGACY:
+          placement['y'] = bounds['y'] + bounds['height'] - CARD_HEIGHT
     if key in CARD_WIDGETS and type(placement) is dict:
       placement.setdefault('opacity', CARD_WIDGETS[key][2])
     if key == NOW_PLAYING_WIDGET and type(placement) is dict:
@@ -362,7 +371,8 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
     fields = ({'x', 'y', 'enabled'} | ({'size'} if widget.get('resizable') else set()) |
               ({'display'} if key in DISPLAY_WIDGETS else set()) |
               ({'opacity', 'background'} if key in ACTION_WIDGETS else set()) |
-              ({'opacity'} if key == 'cruise_limits' or key in CARD_WIDGETS else set()) |
+              ({'opacity'} if key in CARD_WIDGETS else set()) |
+              ({'opacity', 'size', 'scale'} if key == 'cruise_limits' else set()) |
               ({'collapse', 'size'} if key == NOW_PLAYING_WIDGET else set()) |
               ({'size', 'scale', 'bluetooth', 'wifiName'} if key == SIGNAL_WIDGET else set()) |
               (UNIDEN_DISPLAY_FIELDS if key == UNIDEN_WIDGET else set()) |
@@ -384,6 +394,10 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
       raise ValueError('Invalid action widget appearance')
     if key == 'cruise_limits' and (type(placement['opacity']) is not int or not 0 <= placement['opacity'] <= 100):
       raise ValueError('Invalid cruise card opacity')
+    if key == 'cruise_limits' and (type(placement['size']) is not str or placement['size'] not in CRUISE_SIZES):
+      raise ValueError('Invalid cruise layout style')
+    if key == 'cruise_limits' and not valid_cruise_scale(placement):
+      raise ValueError('Invalid cruise scale')
     if key in CARD_WIDGETS and (type(placement['opacity']) is not int or
                                 not CARD_WIDGETS[key][0] <= placement['opacity'] <= CARD_WIDGETS[key][1]):
       raise ValueError('Invalid card opacity')
@@ -620,14 +634,7 @@ def projection_customization(document, base_customization):
   for key, placement in document['widgets'].items():
     dx, dy = shifts.get(key, (0, 0))
     result['layouts']['large'][key] = {**placement, 'x': placement['x'] - dx, 'y': placement['y'] - dy}
-  from openpilot.starpilot.ui.onroad_customization import rgba
-  # Card opacity is a color, not a placement: fold it into the fill and keep the native placement shape.
-  opacity = result['layouts']['large'].get('cruise_limits', {}).pop('opacity', 100)
-  if opacity != 100:
-    red, green, blue, alpha = rgba(result, 'cardFill', 'large', 'cruise_limits')
-    fill = f'#{red:02X}{green:02X}{blue:02X}{round(alpha * opacity / 100):02X}'
-    result['widgetColors']['large'].setdefault('cruise_limits', {})['cardFill'] = fill
-  for key in ('speedSources', 'speedSourcesCard', 'speedAlign'):
+  for key in ('speedSources', 'speedSourcesCard', 'speedAlign', 'showMaxSpeed'):
     if key in document:
       result[key] = document[key]
   return result

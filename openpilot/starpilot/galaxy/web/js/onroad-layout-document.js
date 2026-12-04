@@ -64,7 +64,7 @@ export function placementLimits(profile, id, layout = null) {
     minY: bounds.y, maxY: bounds.y + bounds.height - height
   }
   const confirmation = widget.confirmation
-  if (confirmation && (layout?.[id]?.enabled ?? widget.default.enabled)) {
+  if (confirmation && !(widget.kind === "cruise_limits" && widget.sizes) && (layout?.[id]?.enabled ?? widget.default.enabled)) {
     limits.minX = Math.max(limits.minX, bounds.x - confirmation.x)
     limits.maxX = Math.min(limits.maxX, bounds.x + bounds.width - confirmation.x - confirmation.width)
     limits.minY = Math.max(limits.minY, bounds.y - confirmation.y)
@@ -102,14 +102,17 @@ export function overlapsReserved(profile, id, x, y, layout = null) {
   const owner = Object.keys(profile.widgets).find(key => profile.widgets[key].confirmation)
   const positions = layout || Object.fromEntries(Object.entries(profile.widgets).map(([key, item]) => [key, item.default]))
   if (owner && positions[owner]?.enabled) {
-    const area = profile.widgets[owner].confirmation, at = positions[owner]
+    const at = positions[owner], ownerWidget = profile.widgets[owner]
+    const [ownerWidth, ownerHeight] = widgetSize(ownerWidget, at)
+    const area = owner === "cruise_limits" && ownerWidget.sizes
+      ? { x: 0, y: 0, width: ownerWidth, height: ownerHeight }
+      : ownerWidget.confirmation
     const critical = owner === "speed_limit" ? ["max_speed", "torque_bar"] : ["torque_bar"]
     const overlaps = (a, b) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
     const panel = { x: (id === owner ? x : at.x) + area.x, y: (id === owner ? y : at.y) + area.y, width: area.width, height: area.height }
-    const ownerHeight = profile.widgets[owner].height
     if (ownerHeight > area.y + area.height) {
       panel.x = id === owner ? x : at.x
-      panel.width = Math.max(area.x + area.width, profile.widgets[owner].width)
+      panel.width = Math.max(area.x + area.width, ownerWidth)
       panel.height = ownerHeight - area.y
     }
     if (critical.some(key => {
@@ -278,7 +281,7 @@ export function validSnapshot(data) {
         widget.box.minHeight > widget.box.maxHeight || widget.box.maxWidth > area.width || widget.box.maxHeight > area.height)) return false
       if (widget.aspectRatio != null && (!projection || !widget.box || !["nav_card", "pip_camera"].includes(widget.kind) ||
         !positive(widget.aspectRatio) || widget.aspectRatio !== widget.width / widget.height)) return false
-      if (widget.opacity && (!(["nav_map", "jetlink_status", "network_signal"].includes(widget.kind) || projection && widget.kind === "birds_eye" || projection && ["nav_home", "nav_work", "bookmark", "settings", "car_exit", "cruise_limits", "now_playing"].includes(widget.kind)) ||
+      if (widget.opacity && (!(["nav_map", "jetlink_status", "network_signal", "cruise_limits"].includes(widget.kind) || projection && widget.kind === "birds_eye" || projection && ["nav_home", "nav_work", "bookmark", "settings", "car_exit", "now_playing"].includes(widget.kind)) ||
         !object(widget.opacity) || ![widget.opacity.min, widget.opacity.max, widget.opacity.default].every(Number.isInteger) ||
         widget.opacity.min < 0 || widget.opacity.max > 100 || widget.opacity.min > widget.opacity.default ||
         widget.opacity.default > widget.opacity.max)) return false
@@ -289,12 +292,12 @@ export function validSnapshot(data) {
       if (widget.collapseToggle != null && (!projection || widget.kind !== "now_playing" || widget.collapseToggle !== true)) return false
       if (widget.bluetoothToggle != null && (widget.kind !== "network_signal" || widget.bluetoothToggle !== true)) return false
       if (widget.wifiNameHeight != null && (widget.kind !== "network_signal" || !positive(widget.wifiNameHeight))) return false
-      if (widget.sizes != null && (!(projection && widget.kind === "now_playing" || widget.kind === "network_signal") || !object(widget.sizes) ||
+      if (widget.sizes != null && (!(projection && widget.kind === "now_playing" || ["network_signal", "cruise_limits"].includes(widget.kind)) || !object(widget.sizes) ||
         !Object.values(widget.sizes).every(size => Array.isArray(size) && size.length === 2 && size.every(positive) &&
           size[0] <= area.width && size[1] <= area.height))) return false
-      if (widget.scale != null && (widget.kind !== "network_signal" || !widget.sizes || !object(widget.scale) ||
+      if (widget.scale != null && (!["network_signal", "cruise_limits"].includes(widget.kind) || !widget.sizes || !object(widget.scale) ||
         ![widget.scale.min, widget.scale.max, widget.scale.default].every(Number.isInteger) || widget.scale.min < 10 ||
-        widget.scale.max > 100 || widget.scale.min > widget.scale.default || widget.scale.default > widget.scale.max)) return false
+        widget.scale.max > (widget.kind === "cruise_limits" ? 150 : 100) || widget.scale.min > widget.scale.default || widget.scale.default > widget.scale.max)) return false
       if (widget.backgroundToggle != null && (!projection || !["nav_home", "nav_work", "bookmark", "settings", "car_exit"].includes(widget.kind) ||
         widget.backgroundToggle !== true || !widget.opacity)) return false
       if (widget.resizable && (!["steering_wheel", "driver_monitor"].includes(widget.kind) || !Number.isInteger(widget.resizable.min) ||

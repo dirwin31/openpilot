@@ -14,7 +14,7 @@ from typing import Protocol
 
 from openpilot.starpilot.ui.presentation import Profile
 from openpilot.starpilot.ui.weather import WeatherReading
-from openpilot.starpilot.ui.large_speed_geometry import LIMIT_RECTS, confirmation_bounds, confirmation_buttons
+from openpilot.starpilot.ui.large_speed_geometry import LIMIT_RECTS, confirmation_bounds, confirmation_buttons, large_sign_rect
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice, OnroadAppearance
 from openpilot.starpilot.curve_speed.status import CurveObservation
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
@@ -311,11 +311,17 @@ def slc_controls(profile: Profile, state: OnroadState) -> tuple[SlcControl, ...]
     bounds = speed_limit_bounds(profile, state)
     if bounds is None:
       return ()
+    if profile == Profile.LARGE:
+      saved = placement(state.customization, profile, 'cruise_limits')
+      show_max = state.customization.get('showMaxSpeed', True) is not False
+      areas = confirmation_buttons(profile, bounds, placement=saved, show_max=show_max)
+    else:
+      areas = confirmation_buttons(profile, bounds)
     return tuple(SlcControl(SlcUiRequest(kind, obs.session_id or '', obs.decision_id or 0,
                                         obs.presentation_id or 0, obs.pending_speed_limit_mps or 0), label, area,
                             kind == SlcActionKind.REJECT or slc_accept_available(state))
                  for kind, label, area in zip((SlcActionKind.ACCEPT, SlcActionKind.REJECT), ('Accept', 'Reject'),
-                                             confirmation_buttons(profile, bounds), strict=True))
+                                             areas, strict=True))
   return ()
 
 
@@ -344,21 +350,27 @@ SIGN_PADDING = {Profile.LARGE: (19, 26), Profile.COMPACT: (12, 8)}
 
 def speed_limit_bounds(profile: Profile, state: OnroadState) -> tuple[float, float, float, float] | None:
   from openpilot.starpilot.ui.unified_speed_presentation import displayed_limit_mps
-  if (displayed_limit_mps(state.speed_limit) is None or
+  confirming = manual_slc_confirmation(profile, state)
+  if (displayed_limit_mps(state.speed_limit) is None and not confirming or
       not state.appearance.show_speed_limit_sign and not state.speed_limit.action_enabled):
     return None
   widget = 'speed_limit' if profile == Profile.COMPACT else 'cruise_limits'
   saved = placement(state.customization, profile, widget)
   if not saved['enabled']:
     return None
-  if manual_slc_confirmation(profile, state):
+  if profile == Profile.LARGE:
+    show_max = state.customization.get('showMaxSpeed', True) is not False
+    if confirming:
+      return confirmation_bounds(profile, saved['x'], saved['y'], opened=state.slc_prompt_open, placement=saved, show_max=show_max)
+    return large_sign_rect(saved['x'], saved['y'], placement=saved, show_max=show_max)
+  if confirming:
     bounds = confirmation_bounds(profile, saved['x'], saved['y'], opened=state.slc_prompt_open)
   else:
     x, y, width, height = LIMIT_RECTS[profile]
     dx, dy = offset(state.customization, profile, widget)
     top, bottom = SIGN_PADDING[profile]
     bounds = x + dx - 12, y + dy - top, x + dx + width + 12, y + dy + height + bottom
-    if profile == Profile.COMPACT and bounds[1] < 12:
+    if bounds[1] < 12:
       shift = 12 - bounds[1]
       bounds = bounds[0], bounds[1] + shift, bounds[2], bounds[3] + shift
   return bounds

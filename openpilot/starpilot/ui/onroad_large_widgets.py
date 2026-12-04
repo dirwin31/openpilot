@@ -11,14 +11,16 @@ import math
 
 from openpilot.starpilot.ui.raylib import rl
 
+from openpilot.starpilot.ui.large_speed_geometry import (GAP, HORIZONTAL_DIVIDER_X, PADDING, SOURCE_ROW_HEIGHT, VERTICAL_DIVIDER_Y,
+                                                         card_dimensions, cruise_opacity, cruise_scale, cruise_style)
 from openpilot.starpilot.ui.onroad_customization import offset, placement, rgba, widget_size
 from openpilot.starpilot.ui.onroad_state import OnroadState, manual_slc_confirmation, slc_action_occludes
-from openpilot.starpilot.ui.onroad_widget_style import draw_control_card
+from openpilot.starpilot.ui.onroad_widget_style import draw_control_card, roundness_for
 from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile
 from openpilot.starpilot.ui.wheel_feedback import WheelFeedbackFade
 from openpilot.starpilot.ui.unified_speed_presentation import resolve_unified_speed
 from openpilot.starpilot.ui.speed_limit_widget import (OVERRIDE, SpeedLimitWidget, draw_set_speed, draw_set_status, draw_text,
-                                                       set_speed_status)
+                                                       set_speed_status, slc_prompt_active)
 
 
 ENGAGED = rl.Color(128, 216, 166, 255)
@@ -41,57 +43,94 @@ class UnifiedSpeedWidget:
   def close(self):
     self.sign.close()
 
-  def _draw_sources(self, rect, state):
+  def _draw_sources(self, rect, state, *, scale=1.0):
     """Each enabled source as a small label over its reading; the selected source is highlighted."""
-    from openpilot.starpilot.ui.large_speed_geometry import PADDING
     rows = [row for row in state.speed_limit.source_readings if row.enabled]
     if not rows:
       text = 'No sources enabled' if state.speed_limit.source_readings else 'No speed limit'
-      width = self.fonts.measure(text, FontRole.NORMAL, 26).width
-      draw_text(self.fonts, text, FontRole.NORMAL, 26, rect.x + (rect.width - width) / 2, rect.y + 22, rl.WHITE)
+      font_size = max(12, round(24 * scale))
+      while font_size > 10 and self.fonts.measure(text, FontRole.NORMAL, font_size).width > rect.width - 16 * scale:
+        font_size -= 1
+      width = self.fonts.measure(text, FontRole.NORMAL, font_size).width
+      draw_text(self.fonts, text, FontRole.NORMAL, font_size, rect.x + (rect.width - width) / 2, rect.y + 22 * scale, rl.WHITE)
       return
     observation = state.speed_limit
     active = observation.source if str(observation.kind) == 'valid' and observation.status != 'display_hold' else observation.accepted_source
     labels = {'dashboard': 'Dash', 'map': 'Map', 'vision': 'Vision', 'online': 'Online'}
-    cell = (rect.width - 2 * PADDING) / len(rows)
+    pad = (14 if rect.width < 320 * scale else PADDING) * scale
+    cell = (rect.width - 2 * pad) / len(rows)
     for index, row in enumerate(rows):
       color = rl.WHITE if row.source == active else rl.Color(170, 179, 174, 255)
       value = str(round(row.speed_mps * (3.6 if state.metric else 2.2369362921))) if row.kind == 'valid' and row.speed_mps is not None else '–'
-      box = rl.Rectangle(rect.x + PADDING + index * cell, rect.y, cell, rect.height)
-      size = 22
-      while size > 12 and self.fonts.measure(labels[row.source], FontRole.NORMAL, size).width > cell - 4:
-        size -= 1
-      for text, role, font_size, y in ((labels[row.source], FontRole.NORMAL, size, rect.y + 10),
-                                     (value, FontRole.MEDIUM if row.source == active else FontRole.NORMAL, 30, rect.y + 36)):
+      box = rl.Rectangle(rect.x + pad + index * cell, rect.y, cell, rect.height)
+      label_size = max(10, round(22 * scale))
+      while label_size > 9 and self.fonts.measure(labels[row.source], FontRole.NORMAL, label_size).width > cell - 4 * scale:
+        label_size -= 1
+      val_role = FontRole.MEDIUM if row.source == active else FontRole.NORMAL
+      val_size = max(12, round(30 * scale))
+      while val_size > 10 and self.fonts.measure(value, val_role, val_size).width > cell - 4 * scale:
+        val_size -= 1
+      for text, role, font_size, y in ((labels[row.source], FontRole.NORMAL, label_size, rect.y + 10 * scale),
+                                       (value, val_role, val_size, rect.y + 36 * scale)):
         width = self.fonts.measure(text, role, font_size).width
         draw_text(self.fonts, text, role, font_size, box.x + (box.width - width) / 2, y, color)
 
   def render(self, content: rl.Rectangle, state: OnroadState) -> None:
-    from openpilot.starpilot.ui.large_speed_geometry import GAP, WIDTH, SOURCE_ROW_HEIGHT, SOURCE_TOP, card_height
-    from openpilot.starpilot.ui.onroad_customization import placement
-    shown = resolve_unified_speed(state)
+    shown = resolve_unified_speed(state, confirmation=manual_slc_confirmation(Profile.LARGE, state))
     if shown.mode == 'hidden':
       return
     saved = placement(state.customization, 'large', 'cruise_limits')
-    height = card_height(shown.mode)
-    rect = rl.Rectangle(saved['x'], saved['y'], WIDTH, height)
+    s, style, opacity = cruise_scale(saved), cruise_style(saved), cruise_opacity(saved)
+    card_w, card_h = card_dimensions(shown.mode, saved)
     sources = state.customization.get('speedSources') is True
     separate = state.customization.get('speedSourcesCard') is True
-    fill = rl.Color(*rgba(state.customization, 'cardFill', 'large', 'cruise_limits'))
-    border = rl.Color(*rgba(state.customization, 'cardBorder', 'large', 'cruise_limits'))
-    text = rl.Color(*rgba(state.customization, 'text', 'large', 'cruise_limits'))
-    if shown.mode != 'limit_only':
-      draw_set_speed(self.fonts, shown, rect.x + 92, rect.y, text)
+    open_prompt = slc_prompt_active(state, Profile.LARGE)
+    full_card_prompt = open_prompt and style == 'horizontal' and shown.mode == 'split'
+    src_h, src_gap = SOURCE_ROW_HEIGHT * s, GAP * s
+    bg_alpha = round(255 * opacity / 100)
+    bg_fill = rl.Color(0, 0, 0, bg_alpha)
+    bg_border = rl.Color(255, 255, 255, round(255 * 0.14 * min(1.0, opacity / 60.0)))
+    bg_divider = rl.Color(255, 255, 255, round(255 * 0.12 * min(1.0, opacity / 60.0)))
+
+    if opacity > 0:
+      total_h = card_h + (src_h if sources and not separate else 0)
+      bg_rect = rl.Rectangle(saved['x'], saved['y'], card_w, total_h)
+      roundness = roundness_for(bg_rect, 22 * s)
+      rl.draw_rectangle_rounded(bg_rect, roundness, 16, bg_fill)
+      rl.draw_rectangle_rounded_lines_ex(bg_rect, roundness, 16, max(1.0, 1.25 * s), bg_border)
+      if shown.mode == 'split' and not full_card_prompt:
+        if style == 'horizontal':
+          div_x = saved['x'] + HORIZONTAL_DIVIDER_X * s
+          rl.draw_line_ex(rl.Vector2(div_x, saved['y'] + 22 * s), rl.Vector2(div_x, saved['y'] + card_h - 22 * s),
+                          max(1.0, 1.0 * s), bg_divider)
+        else:
+          div_y = saved['y'] + VERTICAL_DIVIDER_Y * s
+          rl.draw_line_ex(rl.Vector2(saved['x'] + 22 * s, div_y), rl.Vector2(saved['x'] + card_w - 22 * s, div_y),
+                          max(1.0, 1.0 * s), bg_divider)
+
+    if shown.mode != 'limit_only' and not full_card_prompt:
+      text = rl.Color(*rgba(state.customization, 'text', 'large', 'cruise_limits'))
+      set_cx = saved['x'] + (108 if style == 'horizontal' else 128) * s
+      draw_set_speed(self.fonts, shown, set_cx, saved['y'], text, scale=s, style=style)
       if label := set_speed_status(state, Profile.LARGE, shown):
-        draw_set_status(self.fonts, label, rect.x + 92, rect.y, OVERRIDE)
+        draw_set_status(self.fonts, label, set_cx, saved['y'], OVERRIDE, scale=s, style=style)
     self.sign.render(state, defer_confirmation=True)
     if sources:
-      row = rl.Rectangle(rect.x, rect.y + max(height, SOURCE_TOP) + (GAP if separate else 0), WIDTH, SOURCE_ROW_HEIGHT)
+      row = rl.Rectangle(saved['x'], saved['y'] + card_h + (src_gap if separate else 0), card_w, src_h)
       if separate:
-        draw_control_card(row, fill=fill, border=border, border_width=1, roundness=.2)
+        if opacity > 0:
+          draw_control_card(row, fill=bg_fill, border=bg_border, border_width=max(1.0, 1.25 * s),
+                            roundness=roundness_for(row, 18 * s))
+        else:
+          fill = rl.Color(*rgba(state.customization, 'cardFill', 'large', 'cruise_limits'))
+          border = rl.Color(*rgba(state.customization, 'cardBorder', 'large', 'cruise_limits'))
+          draw_control_card(row, fill=fill, border=border, border_width=1, roundness=.2)
       else:
-        rl.draw_line_ex(rl.Vector2(rect.x + 1, row.y), rl.Vector2(rect.x + WIDTH - 1, row.y), 1, border)
-      self._draw_sources(row, state)
+        border = rl.Color(*rgba(state.customization, 'cardBorder', 'large', 'cruise_limits'))
+        inset = 16 * s if opacity > 0 else 1
+        rl.draw_line_ex(rl.Vector2(saved['x'] + inset, row.y), rl.Vector2(saved['x'] + card_w - inset, row.y),
+                        max(1.0, 1.0 * s), bg_divider if opacity > 0 else border)
+      self._draw_sources(row, state, scale=s)
 
 
 class CurrentSpeedHud:
