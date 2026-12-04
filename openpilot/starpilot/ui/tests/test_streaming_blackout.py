@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from openpilot.starpilot.ui import drive_render, onroad, onroad_state, streaming_blackout
+from openpilot.starpilot.ui import onroad, onroad_state, streaming_blackout
 from openpilot.starpilot.ui.developer_preview import OnroadVisualPreview
 from openpilot.starpilot.ui.onroad_customization import default_document, fit_to_road, validate_document
 from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, OnroadState, SpeedLimitObservation
@@ -130,7 +130,8 @@ def test_black_screen_wins_over_the_drive_render():
   v.drive_render = Mock()
   v.drive_render.ready.return_value = True
   document = default_document()
-  document.update({streaming_blackout.FIELD: True, drive_render.FIELD: True})
+  document[streaming_blackout.FIELD] = True
+  document["layouts"]["large"]["road_camera"]["display"] = "birds_eye"
   current = replace(state(), customization=document)
   assert v.streaming_blackout_active(current)
   v._large = Mock()

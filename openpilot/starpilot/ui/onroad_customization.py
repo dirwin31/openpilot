@@ -54,10 +54,11 @@ class WidgetPlacement(TypedDict):
   bluetooth: NotRequired[bool]
   wifiName: NotRequired[bool]
   rotate: NotRequired[bool]
-  scale: NotRequired[int]
+  display: NotRequired[str]
 
 
 class Widget(TypedDict):
+  displayModes: NotRequired[list[str]]
   label: str
   kind: str
   width: float
@@ -320,6 +321,15 @@ for _profile, _geometry in {"large": (112, 70, 165, 294), "compact": (45, 28, 22
   PROFILES[_profile]["widgets"]["rear_fog"] = _widget("Rear fog indicator", "rear_fog", *_geometry)
 
 ROAD_BASE_WIDTH = 1860
+ROAD_CAMERA = 'road_camera'
+# Widgets with onroad gesture handlers: over a phone screen they take touches before the phone.
+TOUCH_WIDGETS = frozenset(('steering_wheel', 'following_distance', 'cruise_limits', 'uniden_alerts', 'nav_card'))
+# The projected directions card has no collapse gesture. Its map has an end-route button.
+PROJECTION_TOUCH_WIDGETS = (TOUCH_WIDGETS - {'nav_card'}) | {'nav_map', 'birds_eye', 'now_playing', 'car_exit', 'nav_home', 'nav_work', 'bookmark', 'settings'}
+PROFILES['large']['widgets'][ROAD_CAMERA] = _widget('Road camera', ROAD_CAMERA, 96, 64, 30, 30)
+PROFILES['large']['widgets'][ROAD_CAMERA]['default']['display'] = 'camera'
+PROFILES['large']['widgets'][ROAD_CAMERA]['displayModes'] = ['camera', 'birds_eye']
+
 SIDEBAR_EXTRA = 300
 ANCHOR_SHIFT = {"steering_wheel": 1.0, "pip_right": 1.0, NAV_CARD_WIDGET: 1.0, NAV_MAP_WIDGET: 1.0,
                 "current_speed": .5, "torque_bar": .5, NOTIFICATION_WIDGET: .5, MODE_WIDGET: .5, CLOCK_WIDGET: .5, WEATHER_WIDGET: .5}
@@ -330,7 +340,7 @@ for _key, _widget_data in PROFILES["large"]["widgets"].items():
   _widget_data["bounds"] = {**_base, "x": _base["x"] - ANCHOR_SHIFT.get(_key, 0) * SIDEBAR_EXTRA, "width": _base["width"] + SIDEBAR_EXTRA}
   _widget_data["expandable"] = True
 # Older documents retain every saved placement and gain this independent widget.
-OPTIONAL_WIDGETS = frozenset({NOTIFICATION_WIDGET, WEATHER_WIDGET, MODE_WIDGET, CLOCK_WIDGET, STOPPED_TIMER_WIDGET, CEM_GAUGE_WIDGET,
+OPTIONAL_WIDGETS = frozenset({ROAD_CAMERA, NOTIFICATION_WIDGET, WEATHER_WIDGET, MODE_WIDGET, CLOCK_WIDGET, STOPPED_TIMER_WIDGET, CEM_GAUGE_WIDGET,
                               NAV_CARD_WIDGET, NAV_MAP_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, "rear_fog"})
 
 # The torque arc grows when the developer sidebar closes; protect both road widths.
@@ -394,7 +404,7 @@ def _fit_legacy_signal(placement: dict, bounds: Bounds) -> None:
 
 # Back-to-front order used when a layout first opts into custom layers.
 DEFAULT_WIDGET_ORDER = {
-  "large": (NAV_MAP_WIDGET, "cruise_limits", CEM_GAUGE_WIDGET, "current_speed",
+  "large": (ROAD_CAMERA, NAV_MAP_WIDGET, "cruise_limits", CEM_GAUGE_WIDGET, "current_speed",
             "steering_wheel", "torque_bar", "following_distance", "driver_monitor", MODE_WIDGET, CLOCK_WIDGET, WEATHER_WIDGET,
             STOPPED_TIMER_WIDGET, NAV_CARD_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, "rear_fog", "pip_left", "pip_right", NOTIFICATION_WIDGET),
   "compact": ("speed_limit", "max_speed", "steering_wheel", "torque_bar",
@@ -428,7 +438,7 @@ def customization_metadata():
   profiles["large"]["inputZones"] = [{"id": "favorites_drawer", "label": "Quick Select drawer",
                                     "x": 30, "y": 900, "width": 340, "height": 150,
                                     "excludes": [key for key in profiles["large"]["widgets"]
-                                                 if key not in ("torque_bar", "pip_left", "pip_right", "nav_map")]}]
+                                                 if key not in ("torque_bar", "pip_left", "pip_right", "nav_map", ROAD_CAMERA)]}]
   profiles["large"]["quickSelectShelves"] = shelf_metadata()
   profiles["compact"]["inputZones"] = [
     {"id": f"favorite_{index + 1}", "label": f"Quick Select {index + 1}",
@@ -717,6 +727,8 @@ def validate_document(value):
       if missing and missing <= OPTIONAL_WIDGETS:
         for optional in missing:
           layouts[profile][optional] = dict(data["widgets"][optional]["default"])
+        if profile == 'large' and ROAD_CAMERA in missing and value.get('driveRender') is True:
+          layouts[profile][ROAD_CAMERA]['display'] = 'birds_eye'
   if value['version'] < 11:
     old_defaults = {'large': {CEM_GAUGE_WIDGET: (56, 452)}, 'compact': {'clock': (168, 92), MODE_WIDGET: (162, 22)}}
   result = default_document()
@@ -793,6 +805,10 @@ def validate_document(value):
         placement['y'] = bounds['y'] + bounds['height'] - JETLINK_SIZE[1]
       scalable = key == 'driver_monitor' or key == 'steering_wheel' and value['version'] >= 4
       expected = {"x", "y", "enabled"} | ({"size"} if scalable else set())
+      if key == ROAD_CAMERA:
+        expected.add('display')
+        if not isinstance(placement, dict) or placement.get('display') not in ('camera', 'birds_eye'):
+          raise ValueError('Invalid road camera display')
       has_rotation = widget.get('rotateToggle') and type(placement) is dict and 'rotate' in placement
       if has_rotation:
         expected.add('rotate')
@@ -879,6 +895,8 @@ def validate_document(value):
     result['widgetOrder'] = {}
     for profile, order in orders.items():
       if type(order) is list:
+        if profile == "large" and ROAD_CAMERA not in order:
+          order = [ROAD_CAMERA, *order]
         order = [*order, *(key for key in PROFILES[profile]['widgets']
                           if (key in OPTIONAL_WIDGETS or profile == 'large' and key == 'following_distance') and key not in order)]
       result['widgetOrder'][profile] = validate_widget_order(order, PROFILES[profile]['widgets'])
@@ -1082,3 +1100,8 @@ def fit_road_snapshot(snapshot, width):
   if state.viewport_width != width or fitted is not state.customization:
     return replace(snapshot, onroad=replace(state, viewport_width=width, customization=fitted))
   return snapshot
+
+
+def border_stroke(document) -> int:
+  """Large-screen border width in pixels; rounds half up like the Galaxy preview."""
+  return (30 * document.get("borderWidth", 100) + 50) // 100

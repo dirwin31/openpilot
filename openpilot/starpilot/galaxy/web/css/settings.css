@@ -516,16 +516,10 @@ input[type="range"].gx-slider:active::-moz-range-thumb {
 .gx-layout__preview { display: block; width: 100%; height: auto; border-block: 1px solid var(--glass-border); touch-action: pan-y; user-select: none; }
 /* Beside a phone screen: the editable comma half and a stand-in for the phone half, in screen proportion. */
 .gx-layout__screen { display: contents; }
-.gx-layout__screen.gx-layout__split { display: flex; align-items: stretch; width: 100%; }
-.gx-layout__split--left { flex-direction: row-reverse; }
-.gx-layout__preview-card .gx-layout__split > .gx-layout__preview { flex-basis: 0; min-width: 0; max-width: none; margin: 0; }
-.gx-layout__phone { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px;
-  border-block: 1px solid var(--glass-border); background: var(--surface-container-high); color: var(--on-surface-variant); text-align: center; font-size: var(--fs-sm); }
-.gx-layout__split--right .gx-layout__phone { border-left: 1px solid var(--glass-border); }
-.gx-layout__split--left .gx-layout__phone { border-right: 1px solid var(--glass-border); }
-.gx-layout__phone > .bi { font-size: 1.6rem; color: var(--primary); }
-.gx-layout__phone > strong { color: var(--on-surface); }
-.gx-layout__phone > small { font-size: var(--fs-xs); }
+.gx-layout__screen.gx-layout__split::after { content: ""; position: absolute; inset: 0; border: 4px solid var(--split-border); border-radius: 10px; pointer-events: none; }
+.gx-layout__screen.gx-layout__split { position: relative; width: 100%; }
+.gx-layout__phone { position: absolute; bottom: 8%; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; pointer-events: none; }
+.gx-layout__phone > .gx-btn { pointer-events: auto; }
 .gx-layout__widget { cursor: grab; outline: none; }
 .gx-layout__widget:active { cursor: grabbing; }
 .gx-layout-widget-art { pointer-events: none; font-family: var(--font-body); }

@@ -4,7 +4,7 @@ import { StarPortTabs } from "./starport-tabs.js"
 import { beginSave, finishSave } from "./save-feedback.js"
 import { CarPlayKey } from "./carplay-key.js"
 
-const STATES = { off: "Off", idle: "Idle", starting: "Starting…", waiting: "Waiting for a phone", connecting: "Connecting…", active: "Showing" }
+const STATES = { paused: "Disconnected for this drive", off: "Off", idle: "Idle", starting: "Starting…", waiting: "Waiting for a phone", connecting: "Connecting…", active: "Showing" }
 
 // Setup steps in the order projectiond checks them; a runner's blocked state names the first step still to do
 const STEPS = {
@@ -115,6 +115,9 @@ export const PhoneScreenPage = {
           <div class="gx-panel gx-stack">
             <div class="gx-row gx-row--borderless"><div class="gx-row__info"><span class="gx-row__label">Display phone screen</span><span class="gx-row__desc">{{ summary }}</span></div>
               <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Display phone screen" :checked="status.enabled" :disabled="busy" @change="save({ enabled: $event.target.checked })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
+            <div v-if="status.enabled" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">This drive</span>
+              <span class="gx-row__desc">Disconnect until the next drive, or reconnect here at any time.</span></div>
+              <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="save({ sessionPaused: !status.sessionPaused })">{{ status.sessionPaused ? 'Reconnect phone' : 'Disconnect phone' }}</button></div>
             <div v-if="status.enabled" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Onroad disconnect</span><span class="gx-row__desc">When a drive starts, leave home Wi-Fi and start the Galaxy hotspot for the phone. When parked, stop phone projection and turn off the hotspot so the comma can rejoin saved Wi-Fi.</span></div>
               <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Onroad disconnect" :checked="status.onroadDisconnect" :disabled="busy" @change="save({ onroadDisconnect: $event.target.checked })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
             <div v-if="status.enabled" class="gx-row"><label for="gx-preferred-phone" class="gx-row__info"><span class="gx-row__label">Preferred phone</span><span class="gx-row__desc">Choose the phone for the next projection session.</span></label>

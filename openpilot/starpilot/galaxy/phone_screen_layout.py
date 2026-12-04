@@ -21,7 +21,7 @@ def _revision(raw: bytes | None) -> str:
 
 
 def _document(base: dict, layout: dict, order: list | None) -> dict:
-  """The editor's document: the shared theme with only the Big layout, arranged for the comma half."""
+  """The editor's document: the shared theme with only the Big layout, arranged over the whole screen."""
   document = {key: copy.deepcopy(base[key]) for key in SHARED_FIELDS if key in base}
   document.update(layouts={'large': copy.deepcopy(layout)}, widgetColors={'large': copy.deepcopy(base['widgetColors']['large'])},
                   roadColors={'large': copy.deepcopy(base['roadColors']['large'])})
@@ -40,24 +40,24 @@ class PhoneScreenLayoutOwner:
   def snapshot(self) -> dict:
     raw, readable = read_saved(self.source, comma_layout.DOCUMENT_KEY, comma_layout.MAX_BYTES)
     base = read_customization(self.params)
-    (layout, order), valid = comma_layout.checked_defaults(base), readable
+    current = projection_settings.load(self.settings_root)
+    (layout, order), valid = comma_layout.checked_defaults(base, current.side), readable
     if readable and raw is not None:
       try:
-        layout, order = comma_layout.decode(raw, base)
+        layout, order = comma_layout.decode(raw, base, current.side)
       except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
         valid = False
-    metadata = comma_layout.metadata()
+    metadata = comma_layout.metadata(current.side)
     from openpilot.starpilot.car.ford.rear_fog import main_bus
     metadata['profiles']['large']['widgets']['rear_fog']['hidden'] = main_bus(self.vehicle_params()) is None
     large = self.large_screen()
-    current = projection_settings.load(self.settings_root)
-    return {'document': _document(base, layout, order), 'defaults': _document(base, *comma_layout.checked_defaults(base)),
+    return {'document': _document(base, layout, order), 'defaults': _document(base, *comma_layout.checked_defaults(base, current.side)),
             'revision': _revision(raw), 'metadata': metadata, 'editable': bool(readable and large and self.parked()),
             'valid': valid, 'split': True, 'activeProfile': 'large', 'supportedProfiles': ['large'] if large else [],
             'reason': None if large else 'The phone screen shares the comma screen only on a comma 3 or 3X.',
             'display': {'rows': [], 'values': {}, 'defaults': {}}, 'failed': [],
-            'phoneScreen': {'enabled': current.enabled, 'side': current.side,
-                            'width': 2160 - comma_layout.WIDTH, 'height': comma_layout.HEIGHT}}
+            'phoneScreen': {'enabled': current.enabled, 'side': current.side, 'sessionPaused': projection_settings.session_paused(self.settings_root),
+                            **comma_layout.phone_rect(current.side)}}
 
   def save(self, payload: dict, *, session_valid: Callable[[], bool]) -> dict:
     if (type(payload) is not dict or set(payload) != {'revision', 'document'} or type(payload['revision']) is not str or
@@ -84,13 +84,17 @@ class PhoneScreenLayoutOwner:
       raise LayoutChanged('Layout could not be saved; check that the device is parked and reload')
     return self.snapshot()
 
+  def move_to(self, side: str) -> bool:
+    """Move the saved layout with the phone to side."""
+    return comma_layout.move_saved(self.source, read_customization(self.params), side)
+
   def disable_map(self, session_valid: Callable[[], bool]) -> bool:
     """Turn this layout's map off when the car screen has taken it; True when it was on."""
     raw, readable = read_saved(self.source, comma_layout.DOCUMENT_KEY, comma_layout.MAX_BYTES)
     if not readable or raw is None:
       return False
     try:
-      layout, order = comma_layout.decode(raw, read_customization(self.params))
+      layout, order = comma_layout.decode(raw, read_customization(self.params), projection_settings.load(self.settings_root).side)
     except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
       return False
     if layout.get('nav_map', {}).get('enabled') is not True:

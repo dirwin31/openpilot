@@ -1,3 +1,36 @@
+const WIDGETS = `
+<g v-for="widget in artLoading ? [] : renderWidgets" :key="widget.id" class="gx-layout__widget" :class="{'is-selected': state.drag?.id === widget.id, 'is-armed': state.touchArmed === widget.id, 'is-editing': state.showEditingAids && state.inspectorPanel === 'edit' && state.selected === widget.id}"
+  :transform="'translate(' + previewX(widget.id) + ' ' + layout[widget.id].y + ')'" tabindex="0" role="button"
+  :aria-label="widget.label + ', x ' + previewX(widget.id) + ', y ' + layout[widget.id].y +
+    (widget.frontmost ? '. Arrow keys move; Shift moves ten pixels; required and always frontmost widget.' :
+      widget.required ? '. Arrow keys move; Shift moves ten pixels; required widget.' : '. Arrow keys move; Shift moves ten pixels; Delete removes.')"
+  :aria-pressed="state.selected === widget.id" @focus="state.selected = widget.id" @keydown="onKey(widget.id, $event)"
+  @pointerdown="startDrag(widget.id, $event)">
+  <use v-if="widget.kind === 'road_camera'" :href="widget.display === 'birds_eye' ? '#gx-birds-eye-backdrop' : '#gx-camera-backdrop'"
+    :transform="'translate(' + -previewX(widget.id) + ' ' + -layout[widget.id].y + ')'" :clip-path="phoneScreen ? 'url(#gx-road-clip)' : null" pointer-events="none" />
+  <template v-else>
+    <template v-if="widget.hitBands"><rect v-for="band in widget.hitBands" :key="band.x" class="gx-layout__hit" v-bind="band" fill="transparent" /></template>
+    <rect v-else class="gx-layout__hit" :y="-(widget.visualInsetTop || 0)" :width="widget.width" :height="widget.height + (widget.visualInsetTop || 0) + (widget.visualInsetBottom || 0)" fill="transparent" />
+    <LayoutWidgetPreview :widget="widget" pointer-events="none" :palette="widgetColors(widget.id)" :profile="state.profile" :scene="state.scene" :clock24-hour="!!state.draft.clock24Hour" :native="profile.runtimePreviewWidgets?.includes(widget.id)" :art="layers.art" />
+    <rect class="gx-layout__selection" v-bind="widget.outline" fill="none" stroke="#b799ff" :stroke-width="state.profile === 'large' ? 5 : 1.5" stroke-dasharray="6 4" />
+    <g v-if="widget.box && state.selected === widget.id && editable" class="gx-layout__resize" role="button" :aria-label="'Resize ' + widget.label"
+      :transform="'translate(' + widget.width + ' ' + widget.height + ')'" @pointerdown="startResize(widget.id, $event)">
+      <circle r="34" fill="transparent" /><circle r="16" fill="#b799ff" stroke="#16121f" stroke-width="4" />
+      <path d="M-6 6 L6 -6 M0 6 L6 0" stroke="#16121f" stroke-width="3" stroke-linecap="round" />
+    </g>
+  </template>
+</g>
+`
+
+const EDITING_AIDS = `
+<g v-if="state.showEditingAids && state.snapGuides.length" class="gx-layout__guides" aria-hidden="true" pointer-events="none">
+  <line v-for="guide in state.snapGuides" :key="guide.axis + guide.value" :class="'gx-layout__guide gx-layout__guide--' + guide.kind"
+    :x1="guide.axis === 'x' ? guide.value + previewShift(state.drag?.id) : 0" :x2="guide.axis === 'x' ? guide.value + previewShift(state.drag?.id) : profile.width"
+    :y1="guide.axis === 'y' ? guide.value : 0" :y2="guide.axis === 'y' ? guide.value : profile.height" vector-effect="non-scaling-stroke" />
+</g>
+<rect v-if="state.showEditingAids && selectionBox && !artLoading" class="gx-layout__outline" :x="selectionBox.x" :y="selectionBox.y" :width="selectionBox.width" :height="selectionBox.height" rx="4" fill="none" stroke="#d4baff" stroke-width="2" vector-effect="non-scaling-stroke" />
+`
+
 export const ONROAD_LAYOUT_TEMPLATE = `
     <section class="gx-settings gx-layout" aria-label="Colors and layout" :aria-busy="busy || undefined" :class="{'is-shrunk': state.shrunk}">
       <div class="gx-settings__header gx-page-header"><div><h2>{{ split ? (projection ? 'StarPort Phone Screen Layout' : 'Phone Screen Layout') : projection ? 'StarPort Layout' : 'Colors & Layout' }}</h2></div>
@@ -83,11 +116,13 @@ export const ONROAD_LAYOUT_TEMPLATE = `
               </template>
               <span v-if="state.showEditingAids && state.snapGuides.length && !snapInBar" class="gx-layout__stage-chip gx-layout__stage-chip--start" :class="{'gx-layout__stage-chip--with-tap-areas': !projection && state.showFavoriteZones && state.profile !== 'compact'}" aria-hidden="true">{{ snapSummary }}</span>
               <span v-if="!projection && state.showFavoriteZones && state.showEditingAids && state.profile !== 'compact'" class="gx-layout__stage-chip" aria-hidden="true"><i class="bi bi-grid-3x3-gap"></i>Tap areas</span>
-              <div class="gx-layout__screen" :class="phoneScreen ? ['gx-layout__split', 'gx-layout__split--' + phoneScreen.side] : null">
-              <svg ref="preview" class="gx-layout__preview" :style="{'--layout-glow': state.profile === 'compact' ? '4px' : '14px', ...(phoneScreen ? {flexGrow: profile.width} : {})}" :viewBox="'0 0 ' + profile.width + ' ' + profile.height" :width="profile.width" :height="profile.height"
+              <div class="gx-layout__screen" :style="phoneScreen ? {'--split-border': sceneBorder} : null" :class="phoneScreen ? ['gx-layout__split', 'gx-layout__split--' + phoneScreen.side] : null">
+              <svg ref="preview" class="gx-layout__preview" :style="{'--layout-glow': state.profile === 'compact' ? '4px' : '14px'}" :viewBox="'0 0 ' + profile.width + ' ' + profile.height" :width="profile.width" :height="profile.height"
                 @pointerdown="previewPointerDown" @pointermove="moveDrag" @pointerup="endDrag" @pointercancel="cancelDrag" @lostpointercapture="cancelDrag"
                 role="group" :aria-label="projection ? 'StarPort layout preview' : (state.profile === 'large' ? 'Big' : 'Small') + ' layout preview'">
                 <g id="gx-layout-stage">
+                <rect width="100%" height="100%" fill="#122839" />
+                <defs><g id="gx-camera-backdrop">
                 <image v-if="nativeBackdropReady" :href="layers.backdrop.url" :width="profile.width" :height="profile.height" preserveAspectRatio="none" data-preview-source="device-backdrop" />
                 <template v-else>
                 <rect width="100%" height="100%" fill="#252b32" />
@@ -117,14 +152,18 @@ export const ONROAD_LAYOUT_TEMPLATE = `
                   </g>
                 </g>
                 </template>
-                <defs v-if="!nativeBackdropReady && fallbackBorderStops"><linearGradient id="gx-fallback-border" x2="100%" y2="100%">
-                  <stop v-for="(color, index) in fallbackBorderStops" :key="color" :offset="index / 3" :stop-color="color" />
-                </linearGradient></defs>
-                <rect v-if="!nativeBackdropReady" data-preview-source="scene-border"
-                  :x="projection ? profile.bounds.x : borderInset" :y="projection ? profile.bounds.y : borderInset"
-                  :width="state.profile === 'compact' ? 476 - borderStroke : roadBounds.width + (projection ? 0 : 60 - 2 * borderInset)"
-                  :height="projection ? profile.bounds.height : profile.height - 2 * borderInset"
-                  :rx="state.profile === 'compact' ? 14 : 61" fill="none" :stroke="fallbackBorderStops ? 'url(#gx-fallback-border)' : sceneBorder" :stroke-width="borderStroke" />
+                </g>
+                <g id="gx-birds-eye-backdrop">
+                  <rect width="100%" height="100%" fill="#122839" />
+                  <path d="M 0 -550 V 550 M 170 -550 V 550 M -170 -550 V 550" :transform="'translate(' + (roadRect.x + roadRect.width / 2) + ' ' + profile.height / 2 + ')'" fill="none" stroke="#81909e" stroke-width="6" />
+                </g>
+                <clipPath v-if="phoneScreen" id="gx-road-clip"><rect :x="roadRect.x" y="0" :width="roadRect.width" :height="profile.height" /></clipPath></defs>
+                <g v-if="phoneScreen" data-preview-source="phone-backdrop" aria-hidden="true" pointer-events="none">
+                  <rect :x="phoneScreen.x" :y="phoneScreen.y" :width="phoneScreen.width" :height="phoneScreen.height" fill="#1b1f27" />
+                  <text :x="phoneScreen.x + phoneScreen.width / 2" :y="phoneScreen.y + phoneScreen.height / 2" text-anchor="middle" font-size="44" font-weight="600" fill="#8a93a3">Phone screen</text>
+                  <text :x="phoneScreen.x + phoneScreen.width / 2" :y="phoneScreen.y + phoneScreen.height / 2 + 54" text-anchor="middle" font-size="30" fill="#6b7383">CarPlay or Android Auto</text>
+                </g>
+                <use v-if="!layout.road_camera" href="#gx-camera-backdrop" :clip-path="phoneScreen ? 'url(#gx-road-clip)' : null" />
                 <rect v-if="!projection" class="gx-layout__widget" role="button" tabindex="0" style="cursor: pointer"
                   :class="{'is-editing': state.inspectorPanel === 'border'}" aria-label="Edit Screen Border"
                   :aria-pressed="state.inspectorPanel === 'border'" :x="borderInset" :y="borderInset"
@@ -171,41 +210,30 @@ export const ONROAD_LAYOUT_TEMPLATE = `
                 </g>
                 <text v-if="artLoading" :x="profile.width / 2" :y="profile.height / 2" text-anchor="middle" dominant-baseline="middle"
                   :font-size="state.profile === 'compact' ? 16 : 40" font-weight="600" fill="#d8c8ff" role="status">Loading Widgets</text>
-                <g v-for="widget in artLoading ? [] : renderWidgets" :key="widget.id" class="gx-layout__widget" :class="{'is-selected': state.drag?.id === widget.id, 'is-armed': state.touchArmed === widget.id, 'is-editing': state.showEditingAids && state.inspectorPanel === 'edit' && state.selected === widget.id}"
-                  :transform="'translate(' + previewX(widget.id) + ' ' + layout[widget.id].y + ')'" tabindex="0" role="button"
-                  :aria-label="widget.label + ', x ' + previewX(widget.id) + ', y ' + layout[widget.id].y +
-                    (widget.frontmost ? '. Arrow keys move; Shift moves ten pixels; required and always frontmost widget.' :
-                      widget.required ? '. Arrow keys move; Shift moves ten pixels; required widget.' : '. Arrow keys move; Shift moves ten pixels; Delete removes.')"
-                  :aria-pressed="state.selected === widget.id" @focus="state.selected = widget.id" @keydown="onKey(widget.id, $event)"
-                  @pointerdown="startDrag(widget.id, $event)">
-                  <template v-if="widget.hitBands"><rect v-for="band in widget.hitBands" :key="band.x" class="gx-layout__hit" v-bind="band" fill="transparent" /></template>
-                  <rect v-else class="gx-layout__hit" :y="-(widget.visualInsetTop || 0)" :width="widget.width" :height="widget.height + (widget.visualInsetTop || 0) + (widget.visualInsetBottom || 0)" fill="transparent" />
-                  <LayoutWidgetPreview :widget="widget" pointer-events="none" :palette="widgetColors(widget.id)" :profile="state.profile" :scene="state.scene" :clock24-hour="!!state.draft.clock24Hour" :native="profile.runtimePreviewWidgets?.includes(widget.id)" :art="layers.art" />
-                  <rect class="gx-layout__selection" v-bind="widget.outline" fill="none" stroke="#b799ff" :stroke-width="state.profile === 'large' ? 5 : 1.5" stroke-dasharray="6 4" />
-                  <g v-if="widget.box && state.selected === widget.id && editable" class="gx-layout__resize" role="button" :aria-label="'Resize ' + widget.label"
-                    :transform="'translate(' + widget.width + ' ' + widget.height + ')'" @pointerdown="startResize(widget.id, $event)">
-                    <circle r="34" fill="transparent" /><circle r="16" fill="#b799ff" stroke="#16121f" stroke-width="4" />
-                    <path d="M-6 6 L6 -6 M0 6 L6 0" stroke="#16121f" stroke-width="3" stroke-linecap="round" />
-                  </g>
-                </g>
+                ${WIDGETS}
+                <defs v-if="!nativeBackdropReady && fallbackBorderStops"><linearGradient id="gx-fallback-border" x2="100%" y2="100%">
+                  <stop v-for="(color, index) in fallbackBorderStops" :key="color" :offset="index / 3" :stop-color="color" />
+                </linearGradient></defs>
+                <rect v-if="!phoneScreen && !nativeBackdropReady" pointer-events="none" data-preview-source="scene-border"
+                  :x="projection ? profile.bounds.x : borderInset" :y="projection ? profile.bounds.y : borderInset"
+                  :width="state.profile === 'compact' ? 476 - borderStroke : roadBounds.width + (projection ? 0 : 60 - 2 * borderInset)"
+                  :height="projection ? profile.bounds.height : profile.height - 2 * borderInset"
+                  :rx="state.profile === 'compact' ? 14 : 61" fill="none" :stroke="fallbackBorderStops ? 'url(#gx-fallback-border)' : sceneBorder" :stroke-width="borderStroke" />
                 <g v-if="projection && !nativeBackdropReady" data-preview-source="fixed-wordmark" role="img" aria-label="StarPilot, fixed logo" pointer-events="none"
-                  :transform="'translate(' + (profile.width - projectionWordmark.right) + ' ' + (profile.height - projectionWordmark.bottom) + ') scale(' + projectionWordmark.scale + ')'">
+                  :transform="'translate(' + (roadRect.x + roadRect.width - projectionWordmark.right) + ' ' + (profile.height - projectionWordmark.bottom) + ') scale(' + projectionWordmark.scale + ')'">
                   <svg v-for="(glyph, index) in projectionWordmark.glyphs" :key="index" :x="glyph.offsetX" :y="glyph.offsetY"
                     :width="glyph.width" :height="glyph.height" :viewBox="[glyph.x, glyph.y, glyph.width, glyph.height].join(' ')" aria-hidden="true">
                     <image href="./assets/starpilot-wordmark.png" width="1024" height="512" />
                   </svg>
                 </g>
-                <g v-if="state.showEditingAids && state.snapGuides.length" class="gx-layout__guides" aria-hidden="true" pointer-events="none">
-                  <line v-for="guide in state.snapGuides" :key="guide.axis + guide.value" :class="'gx-layout__guide gx-layout__guide--' + guide.kind"
-                    :x1="guide.axis === 'x' ? guide.value + previewShift(state.drag?.id) : 0" :x2="guide.axis === 'x' ? guide.value + previewShift(state.drag?.id) : profile.width"
-                    :y1="guide.axis === 'y' ? guide.value : 0" :y2="guide.axis === 'y' ? guide.value : profile.height" vector-effect="non-scaling-stroke" />
-                </g>
-                <rect v-if="state.showEditingAids && selectionBox && !artLoading" class="gx-layout__outline" :x="selectionBox.x" :y="selectionBox.y" :width="selectionBox.width" :height="selectionBox.height" rx="4" fill="none" stroke="#d4baff" stroke-width="2" vector-effect="non-scaling-stroke" />
+                ${EDITING_AIDS}
                 </g>
               </svg>
-              <div v-if="phoneScreen" class="gx-layout__phone" :style="{flexGrow: phoneScreen.width, aspectRatio: phoneScreen.width + ' / ' + phoneScreen.height}" role="img" aria-label="Phone screen half">
-                <i class="bi bi-phone" aria-hidden="true"></i><strong>Phone screen</strong><small>CarPlay or Android Auto</small>
-                <button class="gx-btn gx-btn--tonal" type="button" :disabled="state.phoneSideBusy || !!state.drag" @click="setPhoneSide(phoneScreen.side === 'left' ? 'right' : 'left')">
+              <div v-if="phoneScreen" class="gx-layout__phone" role="group" aria-label="Phone screen"
+                :style="{left: 100 * phoneScreen.x / profile.width + '%', width: 100 * phoneScreen.width / profile.width + '%'}">
+                <button class="gx-btn gx-btn--tonal" type="button" :disabled="state.phoneSideBusy || !!state.drag" @pointerdown.stop @click="togglePhoneSession">
+                  {{ !phoneScreen.enabled ? 'Enable phone screen' : phoneScreen.sessionPaused ? 'Reconnect phone' : 'Disconnect this drive' }}</button>
+                <button class="gx-btn gx-btn--tonal" type="button" :disabled="state.phoneSideBusy || !!state.drag || dirty" :title="dirty ? 'Save or undo your changes first' : null" @pointerdown.stop @click="setPhoneSide(phoneScreen.side === 'left' ? 'right' : 'left')">
                   <i :class="phoneScreen.side === 'left' ? 'bi bi-arrow-right' : 'bi bi-arrow-left'" aria-hidden="true"></i> Move to {{ phoneScreen.side === 'left' ? 'right' : 'left' }}</button>
               </div>
               </div>
@@ -238,7 +266,7 @@ export const ONROAD_LAYOUT_TEMPLATE = `
               <div ref="widgetsHelp" class="gx-layout__subhead gx-layout__help-anchor"><h3>Widgets</h3><span>{{ activeWidgets.length }} active</span>
                 <button class="gx-icon-btn gx-layout__info" type="button" :aria-expanded="state.widgetsHelpOpen" aria-controls="gx-layout-widgets-help" aria-label="How the widget list works" title="How the widget list works" @click="toggleFloating('widgetsHelpOpen', 'widgetsHelp')"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                 <GxCollapse><div v-show="state.widgetsHelpOpen" id="gx-layout-widgets-help" class="gx-layout__popover" @click="closeFloating('widgetsHelpOpen')" @keydown.esc="closeFloating('widgetsHelpOpen')">
-                  <p>Tap a widget to edit it.</p><p>Drag ⠿ to reorder. The top row is in front, and alerts stay above all widgets. Each Adj Spot Camera can be locked to the front; unlock it to move widgets above.</p><p>The eyes follow the chosen scene. Choose General edit to arrange every enabled widget. Hiding a widget with the eye affects only this scene's preview.</p>
+                  <p>Tap a widget to edit it.</p><p v-if="phoneScreen">Widgets can sit anywhere, over the phone screen too; it always stays behind them.</p><p>Drag ⠿ to reorder. The top row is in front, and alerts stay above all widgets. Each Adj Spot Camera can be locked to the front; unlock it to move widgets above.</p><p>The eyes follow the chosen scene. Choose General edit to arrange every enabled widget. Hiding a widget with the eye affects only this scene's preview.</p>
                 </div></GxCollapse>
               </div>
               <div v-if="!projection && leadRows.length" class="gx-actions">
@@ -289,7 +317,7 @@ export const ONROAD_LAYOUT_TEMPLATE = `
               <button class="gx-btn gx-btn--tonal gx-layout__reset" type="button" :disabled="!editAvailable || !!state.drag" @click="resetLayout">Reset this layout</button>
               </div>
               <div v-show="state.inspectorPanel === 'edit'" ref="editPanel" class="gx-layout__panel gx-layout__edit">
-                <label class="gx-layout__widget-picker"><span class="gx-layout__picker-head">Selected widget<span v-if="selectedWidget && selectedPosition.enabled" class="gx-note">{{ selectedSize[0] }} × {{ selectedSize[1] + (selectedWidget.box ? 0 : selectedWidget.visualInsetTop || 0) }} px</span></span><GalaxySelect class="gx-field gx-field--full" :value="state.selected" :disabled="!!state.drag" @change="state.selected = $event.target.value">
+                <label class="gx-layout__widget-picker"><span class="gx-layout__picker-head">Selected widget<span v-if="selectedWidget && selectedPosition.enabled && selectedWidget.kind !== 'road_camera'" class="gx-note">{{ selectedSize[0] }} × {{ selectedSize[1] + (selectedWidget.box ? 0 : selectedWidget.visualInsetTop || 0) }} px</span></span><GalaxySelect class="gx-field gx-field--full" :value="state.selected" :disabled="!!state.drag" @change="state.selected = $event.target.value">
                   <option v-for="widget in widgets" :key="widget.id" :value="widget.id">{{ widget.label }}{{ layout[widget.id].enabled ? '' : ' · Inactive' }}</option>
                 </GalaxySelect></label>
                 <div v-if="selectedWidget && !selectedPosition.enabled" class="gx-layout__panel"><p class="gx-note">Add this widget to edit its position and colors.</p><button class="gx-btn" :disabled="!editAvailable" @click="add(state.selected)">Add to layout</button></div>
@@ -369,13 +397,13 @@ export const ONROAD_LAYOUT_TEMPLATE = `
                   </div>
                 </div>
                 <p v-if="!projection && stockConfidence && selectedWidget.kind === 'conditional_mode'" class="gx-note">Hidden while Model confidence uses the stock confidence ball.</p>
-                <div v-if="projection && selectedWidget.displayModes" class="gx-layout__favorite-display">
+                <div v-if="selectedWidget.displayModes" class="gx-layout__favorite-display">
                   <span>Show as</span>
                   <div class="gx-segment" role="group" :aria-label="selectedWidget.label + ' display'">
                     <button v-for="mode in selectedWidget.displayModes" :key="mode" class="gx-btn" type="button"
                       :class="selectedPosition.display === mode ? 'gx-btn--primary' : 'gx-btn--tonal'"
                       :aria-pressed="selectedPosition.display === mode" :disabled="!editAvailable || !!state.drag || !!state.layerDrag"
-                      @click="setDisplayMode(mode)">{{ mode === 'full' ? 'Full screen' : 'Panel' }}</button>
+                      @click="setDisplayMode(mode)">{{ ({ full: 'Full screen', overlay: 'Panel', camera: 'Camera', birds_eye: 'Birds-eye view' })[mode] }}</button>
                   </div>
                 </div>
                 <div v-if="projection && selectedWidget.iconSize" class="gx-layout__favorite-display">
@@ -387,7 +415,7 @@ export const ONROAD_LAYOUT_TEMPLATE = `
                       @click="setFavoriteDisplay(display)">{{ display === 'icons' ? 'Icons' : 'Words' }}</button>
                   </div>
                 </div>
-                <div class="gx-layout__coordinates"><label>X<input class="gx-field" type="number" step="1" :min="limits.minX" :max="limits.maxX" :value="selectedPosition.x" :disabled="!editAvailable || !!state.drag" @change="positionInput('x', $event)"></label>
+                <div v-if="selectedWidget.kind !== 'road_camera'" class="gx-layout__coordinates"><label>X<input class="gx-field" type="number" step="1" :min="limits.minX" :max="limits.maxX" :value="selectedPosition.x" :disabled="!editAvailable || !!state.drag" @change="positionInput('x', $event)"></label>
                   <label>Y<input class="gx-field" type="number" step="1" :min="limits.minY" :max="limits.maxY" :value="selectedPosition.y" :disabled="!editAvailable || !!state.drag" @change="positionInput('y', $event)"></label><template v-if="selectedWidget.box">
                   <label>Width<input class="gx-field" type="number" step="10" :min="selectedWidget.box.minWidth" :max="selectedWidget.box.maxWidth" :value="selectedPosition.width" :disabled="!editAvailable || !!state.drag" @change="boxInput('width', $event)"></label>
                   <label>Height<input class="gx-field" type="number" step="10" :min="selectedWidget.box.minHeight" :max="selectedWidget.box.maxHeight" :value="selectedPosition.height" :disabled="!editAvailable || !!state.drag" @change="boxInput('height', $event)"></label></template></div>

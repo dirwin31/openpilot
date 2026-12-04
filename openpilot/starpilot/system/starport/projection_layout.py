@@ -6,7 +6,8 @@ from pathlib import Path
 
 from openpilot.starpilot.system.starport.identity import DATA_DIR
 from openpilot.starpilot.system.starport.display_profile import screen_geometry
-from openpilot.starpilot.ui.onroad_customization import (CEM_GAUGE_WIDGET, CLOCK_WIDGET, NOTIFICATION_WIDGET, JETLINK_WIDGET, MODE_WIDGET, SIGNAL_OPACITY, SIGNAL_WIDGET,
+from openpilot.starpilot.ui.onroad_customization import (CEM_GAUGE_WIDGET, CLOCK_WIDGET, NOTIFICATION_WIDGET, JETLINK_WIDGET, MODE_WIDGET,
+                                                         PROJECTION_TOUCH_WIDGETS, SIGNAL_OPACITY, SIGNAL_WIDGET,
                                                          SIGNAL_SCALE_RANGE, SIGNAL_SIZES, UNIDEN_WIDGET, UNIDEN_DISPLAY_FIELDS, scaled_size, uniden_display,
                                                          STOPPED_TIMER_WIDGET, WEATHER_WIDGET, CEM_GAUGE_FRAME, CEM_GAUGE_INSET, MAP_MIN_SIZE, NAV_CARD_SIZE,
                                                          SPEED_ALIGNMENTS, customization_metadata, signal_size, valid_signal_scale, valid_uniden_display,
@@ -55,8 +56,9 @@ BIRDS_EYE_MIN_SIZE = (240, 240)
 BIRDS_EYE_OPACITY = (20, 100, 90)
 BIRDS_EYE_DISPLAYS = ('overlay', 'full')
 BOX_WIDGETS = (NAV_MAP, BIRDS_EYE)
-PROJECTION_WIDGETS = (NOTIFICATION_WIDGET, NAV_CARD, NAV_MAP, *DISPLAY_WIDGETS, STOPPED_TIMER_WIDGET, NOW_PLAYING_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, CAR_EXIT,
-                      'following_distance', BIRDS_EYE)
+PROJECTION_WIDGETS = (NOTIFICATION_WIDGET, NAV_CARD, NAV_MAP, *DISPLAY_WIDGETS, STOPPED_TIMER_WIDGET,
+                      NOW_PLAYING_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, CAR_EXIT,
+                      'following_distance', 'road_camera', BIRDS_EYE)
 
 
 class ProjectionLayoutSource:
@@ -78,9 +80,17 @@ def layout_metadata(screen):
   return layout_metadata_for_viewport((geometry.logical_width, geometry.logical_height))
 
 
+def split_viewport(canvas, split):
+  """The whole car canvas beside a phone: (width, height, road x, road width), the road being the comma part."""
+  return (*canvas, round(split.comma.x), split.viewport[0])
+
+
 def layout_metadata_for_viewport(viewport):
-  width, height = viewport
-  if any(type(n) is not int for n in viewport) or not MIN_WIDTH <= width <= 4096 or not 1080 <= height <= 2160:
+  """viewport is (width, height), or a split_viewport: the same canvas with the road-sized widgets fit to its road."""
+  width, height = viewport[:2]
+  road_x, road_width = viewport[2:] if len(viewport) == 4 else (0, width)
+  if (len(viewport) not in (2, 4) or any(type(n) is not int for n in viewport) or not MIN_WIDTH <= width <= 4096 or
+      not 1080 <= height <= 2160 or not 0 <= road_x < road_x + road_width <= width):
     raise ValueError('Invalid projection canvas')
   profile = copy.deepcopy(customization_metadata()['profiles']['large'])
   profile.update(label='Android Auto', width=width, height=height,
@@ -104,10 +114,10 @@ def layout_metadata_for_viewport(viewport):
   widgets[SIGNAL_WIDGET]['default']['x'] += width - 1860
   widgets['driver_monitor']['default']['y'] += height - 1080
   widgets['following_distance']['default']['y'] += height - 1080
-  x, y, w, h = maximum_footprint(30, 30, width - 60, height - 60, width)
+  x, y, w, h = maximum_footprint(30, 30, road_width - 60, height - 60, road_width)
   widgets['torque_bar'].update(width=w, height=h)
   widgets['torque_bar'].pop('confirmationObstacle', None)
-  widgets['torque_bar']['default'].update(x=x, y=y)
+  widgets['torque_bar']['default'].update(x=x + road_x, y=y)
   timer_w, _ = timer_size('large')
   widgets[STOPPED_TIMER_WIDGET]['default'].update(x=(width - timer_w) / 2, y=520)
   card_w, card_h = NAV_CARD_SIZE
@@ -178,8 +188,8 @@ def layout_metadata_for_viewport(viewport):
     widgets[key].update(opacity={'min': CAR_EXIT_MIN_OPACITY if key == CAR_EXIT else 0, 'max': 100, 'default': opacity}, backgroundToggle=True)
     widgets[key]['default'].update(opacity=opacity, background=key != CAR_EXIT)
   cameras = ('pip_left', 'pip_right')
-  profile["widgetOrder"] = [BIRDS_EYE, NAV_MAP,
-                            *[key for key in profile["widgetOrder"] if key not in (NAV_MAP, NAV_CARD, STOPPED_TIMER_WIDGET, *cameras)],
+  profile["widgetOrder"] = ['road_camera', BIRDS_EYE, NAV_MAP,
+                            *[key for key in profile["widgetOrder"] if key not in ('road_camera', NAV_MAP, NAV_CARD, STOPPED_TIMER_WIDGET, *cameras)],
                             STOPPED_TIMER_WIDGET, NAV_CARD, *DISPLAY_WIDGETS, NOW_PLAYING_WIDGET, JETLINK_WIDGET, *cameras, CAR_EXIT]
   profile["runtimePreviewWidgets"].extend(key for key in SPRITE_WIDGETS if key in widgets and key not in profile["runtimePreviewWidgets"])
   if width < 1860:
@@ -309,9 +319,9 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
     order = value['widgetOrder']
     if type(order) is list:
       # The birds-eye view is a backdrop: a layout saved before it existed gains it underneath, not on top.
-      order = [*([BIRDS_EYE] if BIRDS_EYE not in order else []), *order,
+      order = [*(['road_camera'] if 'road_camera' not in order else []), *([BIRDS_EYE] if BIRDS_EYE not in order else []), *order,
                *(key for key in (CEM_GAUGE_WIDGET, MODE_WIDGET, CLOCK_WIDGET, WEATHER_WIDGET, *PROJECTION_WIDGETS)
-                 if key not in order and key != BIRDS_EYE)]
+                 if key not in order and key not in (BIRDS_EYE, 'road_camera'))]
     order = validate_widget_order(order, metadata['widgets'])
     # Older or hand-edited documents may put the escape control underneath
     # another widget. Preserve their order while restoring this safety layer.
@@ -365,7 +375,9 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
               (UNIDEN_DISPLAY_FIELDS if key == UNIDEN_WIDGET else set()) |
               ({'width', 'height'} if widget.get('box') else set()) |
               ({'opacity'} if key in BOX_WIDGETS else set()) |
-              ({'display'} if key == BIRDS_EYE else set()))
+              ({'display'} if key in (BIRDS_EYE, 'road_camera') else set()))
+    if key == 'road_camera' and (not isinstance(placement, dict) or placement.get('display') not in ('camera', 'birds_eye')):
+      raise ValueError('Invalid road camera display')
     if type(placement) is not dict or set(placement) != fields or type(placement['enabled']) is not bool:
       raise ValueError('Invalid projection widget')
     if key == UNIDEN_WIDGET and not valid_uniden_display(placement):
@@ -455,12 +467,65 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
   return result
 
 
+def split_layout(document, viewport, dx):
+  """A layout moved dx across the whole car canvas (a split_viewport), each widget kept inside the screen; not validated."""
+  result = copy.deepcopy(document)
+  result['canvas'] = {'width': viewport[0], 'height': viewport[1]}
+  metadata = layout_metadata_for_viewport(viewport)
+  for key, placement in result['widgets'].items():
+    widget = metadata['widgets'][key]
+    bounds = widget.get('bounds') or metadata['bounds']
+    placement['x'] += dx
+    # Some widgets size to the canvas, so a spot from a smaller one can overhang; pull it back in.
+    for (axis, extent), size in zip((('x', 'width'), ('y', 'height')), placement_size(key, widget, placement), strict=True):
+      placement[axis] = min(max(placement[axis], bounds[axis]), bounds[axis] + bounds[extent] - size)
+  return result
+
+
+def default_split_layout(canvas, split, display=None):
+  """A first car layout beside a phone (split: a CarSplit): the comma part's defaults placed in it on the whole car canvas."""
+  viewport = split_viewport(canvas, split)
+  return validate_layout_for_viewport(split_layout(default_layout_for_viewport(split.viewport, display), viewport, round(split.comma.x)),
+                                      viewport)
+
+
+def decode_split_layout(raw, canvas, split, legacy_birds_eye=False):
+  """The saved car layout beside a phone; one saved for the comma part alone moves into it."""
+  viewport = split_viewport(canvas, split)
+  try:
+    return decode_layout_for_viewport(raw, viewport, legacy_birds_eye)
+  except ValueError:
+    old = decode_layout_for_viewport(raw, split.viewport, legacy_birds_eye)
+    return validate_layout_for_viewport(split_layout(old, viewport, round(split.comma.x)), viewport)
+
+
+def local_layout(document, split):
+  """The whole-canvas layout in the coordinates of the comma view drawn in its part."""
+  result = copy.deepcopy(document)
+  result['canvas'] = dict(zip(('width', 'height'), split.viewport, strict=True))
+  for placement in result['widgets'].values():
+    placement['x'] -= round(split.comma.x)
+  return result
+
+
+def touch_widget_at(document, x, y):
+  """An enabled widget with a touch handler covers (x, y) in the document's canvas units."""
+  metadata = layout_metadata_for_viewport((document['canvas']['width'], document['canvas']['height']))['widgets']
+  for key in PROJECTION_TOUCH_WIDGETS:
+    placement = document['widgets'].get(key)
+    if key in metadata and placement is not None and placement.get('enabled'):
+      width, height = placement_size(key, metadata[key], placement)
+      if placement['x'] <= x < placement['x'] + width and placement['y'] <= y < placement['y'] + height:
+        return True
+  return False
+
+
 def decode_layout(raw, screen):
   geometry = screen_geometry(screen)
   return decode_layout_for_viewport(raw, (geometry.logical_width, geometry.logical_height))
 
 
-def decode_layout_for_viewport(raw, viewport):
+def decode_layout_for_viewport(raw, viewport, legacy_birds_eye=False):
   def unique(pairs):
     result = {}
     for key, value in pairs:
@@ -473,6 +538,8 @@ def decode_layout_for_viewport(raw, viewport):
   value = json.loads(raw, object_pairs_hook=unique)
   # Lift older saved escape controls to the new minimum without losing the layout.
   widgets = value.get('widgets') if type(value) is dict else None
+  if isinstance(widgets, dict) and 'road_camera' not in widgets and legacy_birds_eye:
+    widgets['road_camera'] = {**layout_metadata_for_viewport(viewport)['widgets']['road_camera']['default'], 'display': 'birds_eye'}
   exit_placement = widgets.get(CAR_EXIT) if type(widgets) is dict else None
   if type(exit_placement) is dict and type(exit_placement.get('opacity')) is int and 0 <= exit_placement['opacity'] < CAR_EXIT_MIN_OPACITY:
     exit_placement['opacity'] = CAR_EXIT_MIN_OPACITY
