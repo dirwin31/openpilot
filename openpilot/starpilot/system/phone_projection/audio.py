@@ -3,7 +3,7 @@
 Wherever music is set to play (a Bluetooth speaker or the car through StarPort), phone audio follows.
 While a phone wants this, projectiond holds a request file so the music supervisor keeps the server up
 even when Spotify itself is not running. Each audio type (media, alerts, navigation…) is its own Pulse
-stream, so the server mixes them.
+stream, so the server mixes them; navigation prompts use the guidance sink while the car's guidance channel is ready.
 """
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ from pathlib import Path
 
 REQUEST_PATH = Path("/tmp/starpilot-projection-audio")
 RETRY_SECONDS = 3.0
+ROUTE_CHECK_SECONDS = 1.0
+GUIDANCE_FRESH_SECONDS = 5.0
 QUEUE_PACKETS = 50  # about half a second; when the output stalls the oldest audio is dropped
 STOP = object()
 SAMPLE_S16LE = 3
@@ -33,6 +35,26 @@ class BufferAttr(C.Structure):
 def music_socket() -> Path:
   from openpilot.starpilot.soloist import backend
   return backend.runtime_paths(backend.Layout.default())["socket"]
+
+
+def is_guidance(name: str) -> bool:
+  """Streams a phone speaks navigation on: Android Auto's speech channel, CarPlay's prompts, alerts and Siri."""
+  source, _, kind = name.partition("-")
+  if source == "android":
+    return kind == "speech"
+  if source == "carplay":
+    return kind.removeprefix("alt-") not in ("media", "telephony")
+  return False
+
+
+def car_guidance_ready(path: Path | None = None) -> bool:
+  if path is None:
+    from openpilot.starpilot.soloist import backend
+    path = backend.GUIDANCE_READY_PATH
+  try:
+    return time.time() - path.stat().st_mtime < GUIDANCE_FRESH_SECONDS  # noqa: TID251 (compared with a file time)
+  except OSError:
+    return False
 
 
 def music_library_dir() -> Path:
@@ -77,7 +99,12 @@ class StreamWriter:
     self.output, self.name = output, name
     self.queue: queue.Queue = queue.Queue(QUEUE_PACKETS)
     self.stream = None
+    self.sink = output.sink
     self.retry_at = 0.0
+    self.guidance = is_guidance(name)
+    self.guidance_retry_at = 0.0
+    self.guidance_failed = False
+    self.route_checked = 0.0
     self.thread = threading.Thread(target=self._run, name=f"projection-audio-{name}", daemon=True)
     self.thread.start()
 
@@ -107,8 +134,39 @@ class StreamWriter:
       self.stream.close()
       self.stream = None
 
+  def _wanted_sink(self) -> str:
+    out = self.output
+    if self.guidance and time.monotonic() >= self.guidance_retry_at and out.guidance_ready():
+      return out.guidance_sink
+    return out.sink
+
+  def _open(self, server: str, rate: int, channels: int):
+    out = self.output
+    if self.sink != out.sink:
+      try:
+        stream = out.stream_factory(server, self.name, rate, channels, self.sink)
+        out.log(f"projection audio: {self.name} playing through the car's guidance channel")
+        self.guidance_failed = False
+        return stream
+      except OSError as error:  # no guidance sink on this server: prompts stay in the music mix for now
+        if not self.guidance_failed:
+          out.log(f"projection audio: {self.name} guidance output unavailable: {error}")
+        self.guidance_failed = True
+        self.guidance_retry_at = time.monotonic() + RETRY_SECONDS * 10
+        self.sink = out.sink
+    stream = out.stream_factory(server, self.name, rate, channels, self.sink)
+    out.log(f"projection audio: {self.name} playing through the music output")
+    return stream
+
   def _write(self, rate: int, channels: int, pcm: bytes) -> None:
     out = self.output
+    now = time.monotonic()
+    if self.guidance and (self.stream is None or now - self.route_checked >= ROUTE_CHECK_SECONDS):
+      self.route_checked = now
+      wanted = self._wanted_sink()
+      if wanted != self.sink:
+        self._close()
+        self.sink = wanted
     if self.stream is not None and self.stream.format != (rate, channels):
       self._close()
     if self.stream is None:
@@ -119,8 +177,7 @@ class StreamWriter:
         self.retry_at = time.monotonic() + RETRY_SECONDS
         return
       try:
-        self.stream = out.stream_factory(str(server), self.name, rate, channels, out.sink)
-        out.log(f"projection audio: {self.name} playing through the music output")
+        self.stream = self._open(str(server), rate, channels)
       except OSError as error:
         self.retry_at = time.monotonic() + RETRY_SECONDS
         out.log(f"projection audio: {self.name} unavailable: {error}")
@@ -135,8 +192,10 @@ class StreamWriter:
 
 class MusicOutput:
   def __init__(self, log: Callable[[str], None] = print, socket_path: Callable[[], Path] = music_socket,
-               stream_factory=PulseStream, request_path: Path = REQUEST_PATH, sink: str = "spotify"):
+               stream_factory=PulseStream, request_path: Path = REQUEST_PATH, sink: str = "spotify",
+               guidance_sink: str = "guidance", guidance_ready: Callable[[], bool] = car_guidance_ready):
     self.log, self.socket_path, self.stream_factory, self.request_path, self.sink = log, socket_path, stream_factory, request_path, sink
+    self.guidance_sink, self.guidance_ready = guidance_sink, guidance_ready
     self.writers: dict[str, StreamWriter] = {}
     self.lock = threading.Lock()
     self.wanted = False

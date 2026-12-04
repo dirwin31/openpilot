@@ -352,6 +352,58 @@ def test_a_stalled_audio_stream_does_not_hold_up_the_others(tmp_path):
     output.close()
 
 
+def test_navigation_prompts_follow_the_car_guidance_channel(tmp_path):
+  from openpilot.starpilot.system.phone_projection.audio import MusicOutput, is_guidance
+  assert is_guidance("android-speech") and is_guidance("carplay-default") and is_guidance("carplay-alt-default")
+  assert not any(is_guidance(n) for n in ("android-media", "android-system", "carplay-media", "carplay-telephony"))
+  server = tmp_path / "pulse.sock"
+  server.touch()
+  opened, ready, logs = [], [True], []
+
+  class FakeStream:
+    def __init__(self, server, name, rate, channels, sink):
+      if sink == "guidance" and not ready[0]:
+        raise OSError("no such sink")
+      self.format = (rate, channels)
+      opened.append((name, sink))
+
+    def write(self, pcm):
+      pass
+
+    def close(self):
+      pass
+
+  output = MusicOutput(log=logs.append, socket_path=lambda: server, stream_factory=FakeStream, request_path=tmp_path / "req",
+                       guidance_ready=lambda: True)
+  output.request(True)
+  try:
+    output.write("android-speech", 16000, 1, b"s")
+    output.write("android-media", 48000, 2, b"m")
+    assert _wait(lambda: ("android-speech", "guidance") in opened and ("android-media", "spotify") in opened)
+    ready[0] = False  # a server started before the guidance sink existed: prompts fall back to the music mix
+    output.write("carplay-default", 48000, 2, b"c")
+    assert _wait(lambda: ("carplay-default", "spotify") in opened)
+    writer = output.writers["carplay-default"]
+    writer.guidance_retry_at = 0.0
+    writer.stream = None
+    output.write("carplay-default", 48000, 2, b"c")
+    assert _wait(lambda: opened.count(("carplay-default", "spotify")) == 2)
+    assert sum("guidance output unavailable" in m for m in logs) == 1  # a retry that fails the same way is not logged again
+  finally:
+    output.close()
+
+
+def test_car_guidance_marker_counts_only_while_fresh(tmp_path):
+  from openpilot.starpilot.system.phone_projection.audio import GUIDANCE_FRESH_SECONDS, car_guidance_ready
+  marker = tmp_path / "ready"
+  assert not car_guidance_ready(marker)
+  marker.write_text("1")
+  assert car_guidance_ready(marker)
+  old = time.time() - GUIDANCE_FRESH_SECONDS - 1  # noqa: TID251
+  os.utime(marker, (old, old))
+  assert not car_guidance_ready(marker)
+
+
 def test_a_stale_target_falls_back(tmp_path):
   path = tmp_path / "target.json"
   write_target((640, 720), path)
