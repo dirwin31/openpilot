@@ -96,10 +96,14 @@ def _payload(value: object) -> dict:
     if value['profile'] == 'projection':
       from openpilot.starpilot.system.starport.projection_layout import validate_layout_for_viewport
       source = value['document']
-      if type(source) is not dict or set(source) != {'layout', 'base'}:
+      if type(source) is not dict or set(source) not in ({'layout', 'base'}, {'layout', 'base', 'road'}):
         raise ValueError('Invalid projection preview')
       canvas = source['layout']['canvas']
-      document = {'layout': validate_layout_for_viewport(source['layout'], (canvas['width'], canvas['height'])),
+      # Beside a phone, road is the comma part [x, width] the road-sized widgets fit to.
+      road = tuple(source['road']) if 'road' in source and type(source['road']) is list and len(source['road']) == 2 else ()
+      if 'road' in source and not road:
+        raise ValueError('Invalid projection road')
+      document = {'layout': validate_layout_for_viewport(source['layout'], (canvas['width'], canvas['height'], *road)),
                   'base': validate_document(source['base'])}
     else:
       document = validate_preview_document(value['document'])

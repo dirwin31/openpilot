@@ -346,7 +346,9 @@ def test_projection_preview_checks_the_whole_car_canvas(monkeypatch):
   screen = {'version': 1, 'width': 1920, 'height': 1080, 'margin_width': 0, 'margin_height': 0, 'fps': 60, 'config_index': 0}
   car = car_layout(projection_geometry(1920, 1080, 0, 0), 'right')
   sent = []
-  monkeypatch.setattr(batch_routes, 'request_preview', lambda payload, _socket: sent.append(payload) or b'png')
+  from openpilot.starpilot.ui.layout_preview_transport import _payload
+  # The comma UI checks the same request again before drawing it.
+  monkeypatch.setattr(batch_routes, 'request_preview', lambda payload, _socket: sent.append(_payload(payload)) or b'png')
   with tempfile.TemporaryDirectory() as temp:
     projection = NS(snapshot=lambda: {'available': True, 'reason': None, 'screen': screen, 'metadata': {'width': 1920, 'height': 1080}})
     layouts = NS(params=Params(Path(temp)), parked=lambda: True)
@@ -362,6 +364,7 @@ def test_projection_preview_checks_the_whole_car_canvas(monkeypatch):
     assert sent[-1]['document']['layout']['canvas'] == {'width': 1920, 'height': 1080}
     beside_phone = default_split_layout((1920, 1080), car)
     assert preview(beside_phone) == 200
+    assert sent[-1]['document']['layout']['widgets'] == beside_phone['widgets']
     assert preview(beside_phone, None) == 400  # only the split editor's road fits its torque bar
     # A split layout covers the whole car screen too; a half canvas is refused.
     assert preview(default_layout_for_viewport((960, 1080))) == 400
