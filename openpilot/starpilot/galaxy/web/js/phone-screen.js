@@ -4,19 +4,19 @@ import { StarPortTabs } from "./starport-tabs.js"
 import { beginSave, finishSave } from "./save-feedback.js"
 import { CarPlayKey } from "./carplay-key.js"
 
-const STATES = { off: "Off", starting: "Starting…", waiting: "Waiting for a phone", connecting: "Connecting…", active: "Showing" }
+const STATES = { off: "Off", idle: "Idle", starting: "Starting…", waiting: "Waiting for a phone", connecting: "Connecting…", active: "Showing" }
 
 // Setup steps in the order projectiond checks them; a runner's blocked state names the first step still to do
 const STEPS = {
   carplay: [
     { id: "key", blocked: "unavailable", title: "Add the CarPlay key", hint: "Once per comma, from the CarLink app" },
     { id: "hotspot", blocked: "waiting_hotspot", title: "Turn on the Galaxy hotspot", hint: "The iPhone joins it for the picture" },
-    { id: "pair", blocked: "waiting_phone", title: "Pair your iPhone", hint: "In Galaxy Bluetooth, once" },
+    { id: "pair", blocked: "waiting_phone", title: "Pair your iPhone", hint: "Complete Music pairing with the comma" },
     { id: "connect", title: "Get in with your iPhone", hint: "CarPlay starts by itself" },
   ],
   android: [
     { id: "hotspot", blocked: "waiting_hotspot", title: "Turn on the Galaxy hotspot", hint: "The phone joins it for the picture" },
-    { id: "pair", blocked: "waiting_phone", title: "Pair your Android phone", hint: "In Galaxy Bluetooth, once" },
+    { id: "pair", blocked: "waiting_phone", title: "Pair your Android phone", hint: "Complete Music pairing with the comma" },
     { id: "wireless", blocked: "waiting_projection", title: "Turn on wireless Android Auto", hint: "On the phone, once" },
     { id: "connect", title: "Get in with your phone", hint: "Android Auto starts by itself" },
   ],
@@ -24,8 +24,8 @@ const STEPS = {
 
 export function connectSteps(status, kind) {
   const steps = STEPS[kind] || []
-  const state = status?.enabled ? status?.[kind]?.state || "" : ""
-  const known = state && state !== "starting"
+  const state = status?.enabled && status.state !== "idle" ? status?.[kind]?.state || "" : ""
+  const known = state && state !== "starting" && !(kind === "android" && state === "unavailable")
   const at = !known ? -1 : Math.max(0, steps.findIndex(step => step.blocked === state))
   const finished = known && !steps.some(step => step.blocked === state)
   return steps.map((step, index) => {
@@ -57,10 +57,11 @@ export const PhoneScreenPage = {
       if (s.state === "active") return `Showing ${s.phone || "your phone"} with ${s.kind === "android" ? "Android Auto" : "CarPlay"}`
       return s.message || this.stateLabel
     },
-    kind() { return this.phoneKind || (this.status?.kind === "android" ? "android" : "carplay") },
+    selectedPhone() { return this.phones.find(phone => phone.address === this.status?.preferredPhone) },
+    kind() { return this.phoneKind || this.status?.kind || (this.selectedPhone?.kind === "android" ? "android" : "carplay") },
     steps() { return connectSteps(this.status, this.kind) },
     runnerMessage() {
-      const runner = this.status?.enabled ? this.status?.[this.kind] : null
+      const runner = this.status?.enabled && this.status.state !== "idle" ? this.status?.[this.kind] : null
       return runner && !["active", "starting", ""].includes(runner.state) ? runner.message : ""
     },
     chipTone() { return this.status?.state === "active" ? "gx-starport-pill--ready" : "gx-starport-pill--none" },
@@ -116,11 +117,18 @@ export const PhoneScreenPage = {
               <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Display phone screen" :checked="status.enabled" :disabled="busy" @change="save({ enabled: $event.target.checked })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
             <div v-if="status.enabled" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Onroad disconnect</span><span class="gx-row__desc">When a drive starts, leave home Wi-Fi and start the Galaxy hotspot for the phone. When parked, stop phone projection and turn off the hotspot so the comma can rejoin saved Wi-Fi.</span></div>
               <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Onroad disconnect" :checked="status.onroadDisconnect" :disabled="busy" @change="save({ onroadDisconnect: $event.target.checked })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
+            <div v-if="status.enabled" class="gx-row"><label for="gx-preferred-phone" class="gx-row__info"><span class="gx-row__label">Preferred phone</span><span class="gx-row__desc">Choose the phone for the next projection session.</span></label>
+              <select id="gx-preferred-phone" class="gx-field" :value="status.preferredPhone || ''" :disabled="busy"
+                @change="save({ preferredPhone: phones.find(phone => phone.address === $event.target.value) || null })">
+                <option value="">Any paired phone</option>
+                <option v-if="status.preferredPhone && !selectedPhone" :value="status.preferredPhone">{{ status.preferredPhone }}</option>
+                <option v-for="phone in phones" :key="phone.address" :value="phone.address">{{ phone.name }}</option>
+              </select></div>
             <div class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Phone side</span><span class="gx-row__desc">Which half the phone uses, on the comma screen and on the car screen.</span></div>
               <nav class="gx-settings-tabs" aria-label="Phone screen side">
                 <button v-for="side in ['left', 'right']" :key="side" type="button" class="gx-chip" :aria-pressed="status.side === side" :disabled="busy" @click="save({ side })">{{ side === 'left' ? 'Left' : 'Right' }}</button>
               </nav></div>
-            <div class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Phone audio</span><span class="gx-row__desc">Keep audio on the phone, or play it where music plays (Bluetooth speaker or StarPort).</span></div>
+            <div class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Phone audio</span><span class="gx-row__desc">Wireless Android Auto and CarPlay both require <strong>Music pairing</strong> with the comma, whichever audio output you choose. Choose <strong>Phone</strong> to keep music on your phone’s current audio output. Choose <strong>Music output</strong> to play through the comma’s configured speaker or StarPort.</span></div>
               <nav class="gx-settings-tabs" aria-label="Phone audio">
                 <button v-for="route in [['phone', 'Phone'], ['music', 'Music output']]" :key="route[0]" type="button" class="gx-chip" :aria-pressed="status.audio === route[0]" :disabled="busy" @click="save({ audio: route[0] })">{{ route[1] }}</button>
               </nav></div>
@@ -166,12 +174,11 @@ export const PhoneScreenPage = {
                 <div v-if="step.progress !== 'done' || step.id === 'key'" class="gx-step-card__body">
                   <CarPlayKey v-if="step.id === 'key'" :unauthorized="unauthorized" />
                   <template v-else-if="step.id === 'hotspot'">
-                    <p class="gx-note">Enable <strong>Onroad disconnect</strong> for automatic hotspot startup while driving, or turn on <strong>Galaxy Wi-Fi Hotspot</strong> in Networks.</p>
+                    <p class="gx-note">Your phone joins the comma’s Wi-Fi for projection. The iPhone Bluetooth hotspot supplies internet to the comma. Enable <strong>Onroad disconnect</strong> for automatic hotspot startup while driving, or turn on <strong>Galaxy Wi-Fi Hotspot</strong> in Networks.</p>
                     <div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/networks')"><i class="bi bi-broadcast-pin" aria-hidden="true"></i> Open Networks</button></div>
                   </template>
                   <template v-else-if="step.id === 'pair'">
-                    <p class="gx-note">In <strong>Bluetooth</strong>, tap <strong>Add a device</strong> while parked. Then tap the comma in the phone’s Bluetooth settings and confirm the code.</p>
-                    <p v-if="kind === 'carplay'" class="gx-note">Pair in the iPhone’s <strong>Settings → Bluetooth</strong>. Pairing only in the StarPilot app is not enough for CarPlay.</p>
+                    <p class="gx-note">In <strong>Bluetooth</strong>, tap <strong>Add a device</strong> while parked. <span v-if="kind === 'carplay'">Open <strong>Settings → Bluetooth</strong> on the iPhone, tap the comma and confirm the code to complete <strong>Music pairing</strong>, even if the StarPilot app is already paired.</span><span v-else>Android usually completes <strong>Music pairing</strong> automatically. If prompted, confirm the code in the phone’s Bluetooth settings.</span></p>
                     <div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/bluetooth')"><i class="bi bi-bluetooth" aria-hidden="true"></i> Open Bluetooth</button></div>
                   </template>
                   <p v-else-if="step.id === 'wireless'" class="gx-note">On the phone, open <strong>Settings</strong>, search for <strong>Android Auto</strong>, and turn on <strong>Wireless Android Auto</strong>. Keep Bluetooth and Wi-Fi on.</p>

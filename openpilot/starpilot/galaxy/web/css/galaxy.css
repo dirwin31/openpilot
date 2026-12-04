@@ -916,6 +916,7 @@ line-height: 1.2;
 vertical-align: middle;
 }
 button.gx-chip {
+gap: var(--sp-2);
 -webkit-appearance: none;
 appearance: none;
 background: var(--surface-container-high);
