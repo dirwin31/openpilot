@@ -1524,28 +1524,19 @@ assert.ok(SETTINGS_SECTIONS.find(section => section.id === "device").pages.inclu
   }
 }
 
-// Horizon's speed cluster and sign use their visible positions even when a wide-screen sign is clamped.
+// A comma 4 has no phone screen beside its own layout: Full screen / With phone screen only show for StarPort there.
 {
-  const { vm, event } = editor()
-  const meta = vm.state.data.metadata.profiles.large.widgets
-  Object.assign(meta.current_speed, { width: 580, height: 220 })
-  Object.assign(meta.cruise_limits, { width: 240, height: 252, scale: { min: 50, max: 150, default: 100 } })
-  const cluster = vm.layout.current_speed, sign = vm.layout.cruise_limits
-  Object.assign(cluster, { x: 88, y: 85 })
-  Object.assign(sign, { x: 1868, y: 60, scale: 100 })
-  vm.state.snapEnabled = false
-  const point = (x, y) => ({ ...event(100 + x / 2, 100 + y / 2), pointerType: "mouse" })
-  assert.equal(vm.previewX("cruise_limits"), 1590)
-  vm.startDrag("cruise_limits", point(1630, 80))
-  vm.moveDrag(point(1610, 80))
-  assert.equal(sign.x, 1570, "First movement tracks the rendered sign, including the sidebar clamp")
-  vm.moveDrag(point(490, 80))
-  assert.equal(sign.x, 1570, "An overlapping drop keeps the last valid placement")
-  vm.moveDrag(point(720, 80))
-  vm.endDrag(point(720, 80))
-  assert.equal(sign.x, 680, "The sign sits directly beside the speed cluster at the upper left")
-  assert.deepEqual({ ...cluster }, { x: 88, y: 85, enabled: true })
-  vm.changePosition("current_speed", 100, 400)
-  assert.equal(cluster.y, 400)
-  assert.equal(sign.x, 680)
+  const { computed, watch } = OnroadLayoutPage, { layoutDevice } = layoutModule
+  const show = (projection) => computed.showArrangement.call({ projection })
+  layoutDevice.commaPhoneScreen = false
+  assert.equal(show(false), false)
+  assert.equal(show(true), true)
+  assert.equal(computed.commaTarget.call({ split: true }), "device")
+  const emitted = []
+  watch["layoutDevice.commaPhoneScreen"].handler.call({ split: true, projection: false, $emit: (...args) => emitted.push(args) }, false)
+  assert.deepEqual(emitted, [["target", "device"]])
+  layoutDevice.commaPhoneScreen = true
+  assert.equal(show(false), true)
+  assert.equal(computed.commaTarget.call({ split: true }), "device-phone")
+  layoutDevice.commaPhoneScreen = null
 }

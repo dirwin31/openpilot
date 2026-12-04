@@ -1766,7 +1766,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(401, {'error': 'Sign in to Galaxy'})
           return
         try:
-          result = projection_layout_owner().snapshot()
+          result = {**projection_layout_owner().snapshot(), 'commaPhoneScreen': phone_layout_owner().large_screen()}
         except (OSError, ValueError, RuntimeError):
           self.json(503, {'error': 'StarPort layout is unavailable'})
         else:
@@ -1782,7 +1782,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(401, {'error': 'Sign in to Galaxy'})
           return
         try:
-          result = (phone_layout_owner() if path == '/api/ui/layout/split' else projection_split_owner()).snapshot()
+          result = {**(phone_layout_owner() if path == '/api/ui/layout/split' else projection_split_owner()).snapshot(),
+                    'commaPhoneScreen': phone_layout_owner().large_screen()}
         except (OSError, ValueError, RuntimeError):
           self.json(503, {'error': 'Phone screen layout is unavailable'})
         else:
@@ -1799,6 +1800,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           return
         try:
           result = layout_owner().snapshot()
+          result['commaPhoneScreen'] = phone_layout_owner().large_screen()
           result['activeProfile'] = request_profile(layout_preview_socket)
           if result['activeProfile'] is None:
             from openpilot.common.hardware import HARDWARE
