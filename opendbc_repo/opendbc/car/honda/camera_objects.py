@@ -5,8 +5,8 @@ Decoded from drives with the camera's stock ACC; distance and lateral were check
 every 0.2 s (groups 0-3 are successive refreshes). Bytes 1-6, read as one big-endian 48-bit value:
   bits 47-43  camera track id, kept while the camera follows the same vehicle
   bits 42-24  flags (not decoded; no speed field was found in them)
-  bits 23-12  distance: 0.0498 * raw - 14.85 m matches 0x1C9, which is ~1 m short of radard's camera - 1.52 m
-  bits 11-0   lateral, signed, 0.15 m per unit, left positive
+  bits 23-12  distance: 0.0498 * raw - 13.85 m matches 0x1C9, which is ~1 m short of radard's camera - 1.52 m
+  bits 11-0   lateral, signed, 0.11 m per unit, left positive (fit to the model's adjacent lane centres at 4-35 m)
 The message has no speed, so vRel is the slope of each track's recent distances, and a vehicle is published only once
 it has that slope (~0.4 s after the camera first lists it) rather than as if it moved with the car. Slot 1 is the camera's highest
 priority vehicle (its ACC target when it has one); an idle slot reads 00 f0 80 ff c7 ff.
@@ -20,7 +20,7 @@ SLOTS = (1, 2, 3)
 IDLE = bytes.fromhex("00f080ffc7ff")
 
 DIST_SCALE, DIST_OFFSET = 0.0498, -13.85
-LAT_SCALE = 0.15
+LAT_SCALE = 0.11
 MIN_D_REL = 0.5
 STALE_NS = 500_000_000       # a slot not refreshed for this long is dropped
 TRACK_JUMP_M = 8.0           # the same camera id this far from its last distance is a new vehicle
