@@ -75,6 +75,9 @@ def build_status(settings, panel, runners, active) -> dict:
     connecting = next((s for s in waiting if s["state"] == "connecting"), None)
     status["state"] = "connecting" if connecting else "waiting"
     status["message"] = (connecting or {}).get("message") or "Connect your iPhone or Android phone."
+  if not runners and settings.preferred_kind == "android":
+    status["message"] = "Android Auto is unavailable on this build."
+    status["android"] = {"state": "unavailable", "message": status["message"]}
   return status
 
 
@@ -99,10 +102,13 @@ def main() -> int:
   touches = ipc.TouchReceiver()
   runners = {}
   from openpilot.starpilot.system.phone_projection.carplay_runner import CarPlayRunner
-  runners["carplay"] = CarPlayRunner(ctx).start()
+  preferred = settings().preferred_kind
+  if preferred != "android":
+    runners["carplay"] = CarPlayRunner(ctx).start()
   try:
-    from openpilot.starpilot.system.phone_projection.android.runner import AndroidAutoRunner
-    runners["android"] = AndroidAutoRunner(ctx).start()
+    if preferred != "iphone":
+      from openpilot.starpilot.system.phone_projection.android.runner import AndroidAutoRunner
+      runners["android"] = AndroidAutoRunner(ctx).start()
   except ImportError as error:
     log(f"android auto unavailable: {error}")
   log(f"projectiond started panel={panel[0]}x{panel[1]} side={settings().side} audio={settings().audio}")
@@ -128,6 +134,8 @@ def main() -> int:
         if not settings().enabled:
           log("phone projection turned off")
           break
+        if active is None and preferred != settings().preferred_kind:
+          break  # manager restarts the daemon with the selected phone protocol
         target = ipc.read_target() or panel_size(device)
         if target != panel:
           log(f"phone half is now {target[0]}x{target[1]}; restarting at that size")

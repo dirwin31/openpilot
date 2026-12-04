@@ -28,4 +28,7 @@ assert.deepEqual(progress(on('android', 'waiting_projection'), 'android'), ['don
 const base = { enabled: true, side: 'right', audio: 'phone', state: 'waiting', phone: '', message: '', kind: '' }
 assert.equal(validPhoneScreen(base), true)
 assert.deepEqual(progress(base, 'carplay'), ['todo', 'todo', 'todo', 'todo'])
+assert.deepEqual(progress({ ...on('android', 'connecting'), state: 'idle' }, 'android'), ['todo', 'todo', 'todo', 'todo'])
+assert.deepEqual(progress({ ...on('android', 'waiting_hotspot'), state: 'waiting' }, 'android'), ['current', 'todo', 'todo', 'todo'])
+assert.deepEqual(progress(on('android', 'unavailable'), 'android'), ['todo', 'todo', 'todo', 'todo'])
 console.log('phone screen steps ok')
