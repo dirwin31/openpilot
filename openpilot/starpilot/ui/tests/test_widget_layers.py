@@ -156,12 +156,12 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
   document['widgetOrder'] = {profile: order}
   state = NS(customization=document, camera_available=True, viewport_width=1860, alert=NS(size='none'), stopped_duration_s=65,
              appearance=NS(camera_view='road'))
-  namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state)
-  assert seen == order
+  namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state, road_layer=lambda: seen.append('road_camera'))
+  assert seen == [key for key in order if key != 'phone_notification']  # Toasts draw after the HUD.
   view.pip_layer.assert_called_once()  # Acquire the camera frame once, then draw each side at its layer.
-  for selected in order:
+  for selected in (key for key in order if key != 'phone_notification'):
     seen.clear()
-    namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state, only_widget=selected)
+    namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state, only_widget=selected, road_layer=lambda: seen.append('road_camera'))
     assert seen == [selected]
   seen.clear()
   namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state, only_widget='not_a_widget')

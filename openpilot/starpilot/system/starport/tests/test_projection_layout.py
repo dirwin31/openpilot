@@ -607,7 +607,7 @@ class TestProjectionBirdsEyeLayout(unittest.TestCase):
           ow, oh = placement_size(key, metadata['widgets'][key], other)
           overlaps = not (box[2] <= other['x'] or other['x'] + ow <= box[0] or box[3] <= other['y'] or other['y'] + oh <= box[1])
           self.assertFalse(overlaps, key)
-        self.assertEqual(metadata['widgetOrder'][0], self.KEY, 'drawn under every other widget')
+        self.assertEqual(metadata['widgetOrder'][:2], ['road_camera', self.KEY])
         widget = metadata['widgets'][self.KEY]
         self.assertEqual((widget['label'], widget['kind'], widget['layer']), ('Birds-eye view', self.KEY, 'underlay'))
         self.assertEqual(widget['displayModes'], ['overlay', 'full'])

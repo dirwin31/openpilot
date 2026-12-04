@@ -735,9 +735,14 @@ export const OnroadLayoutPage = {
     expandedRoad() { return !this.projection && !this.split && this.state.profile === "large" && this.displayValue("DeveloperSidebar") !== "On" },
     phoneScreen() {
       const phone = this.split ? this.state.data?.phoneScreen : null
-      return phone && Number.isFinite(phone.width) && phone.width > 0 ? phone : null
+      return phone && [phone.x, phone.y, phone.width, phone.height].every(Number.isFinite) && phone.width > 0 ? phone : null
     },
-    stageRatio() { return (this.profile.width + (this.phoneScreen?.width || 0)) / this.profile.height },
+    roadRect() {
+      const phone = this.phoneScreen, width = this.profile.width
+      if (!phone) return { x: 0, width }
+      return phone.x > 0 ? { x: 0, width: phone.x } : { x: phone.x + phone.width, width: width - phone.x - phone.width }
+    },
+    stageRatio() { return this.profile.width / this.profile.height },
     // Theme-wide choices (colors, clock, speed card options) live in the full-screen comma layout.
     sharedThemeControls() { return !this.split || this.projection },
     roadBounds() { return this.expandedRoad ? { ...this.profile.bounds, width: this.profile.bounds.width + 300 } : this.profile.bounds },
@@ -969,11 +974,12 @@ export const OnroadLayoutPage = {
       return Math.max(road.x, Math.min(x, road.x + road.width - widgetSize(widget, this.layout[id])[0]))
     },
     previewSnapTargets(id) {
-      if (!this.expandedRoad) return snapTargets(this.limitProfile, this.layout, id, key => !this.previewHidden(key))
+      const visible = key => !this.previewHidden(key)
+      if (!this.expandedRoad) return snapTargets(this.limitProfile, this.layout, id, visible)
       const widget = this.profile.widgets[id], bounds = widget.bounds || this.profile.bounds, shift = this.previewShift(id)
       const profile = { ...this.profile, widgets: { ...this.profile.widgets, [id]: { ...widget, bounds: { ...bounds, x: bounds.x + shift } } } }
       const layout = Object.fromEntries(Object.entries(this.layout).map(([key, at]) => [key, { ...at, x: this.previewX(key) }]))
-      return snapTargets(profile, layout, id, key => !this.previewHidden(key))
+      return snapTargets(profile, layout, id, visible)
         .map(target => ({ ...target, value: target.value - (target.axis === "x" ? shift : 0) }))
     },
     switchRow,
@@ -1730,7 +1736,8 @@ export const OnroadLayoutPage = {
       }
       const drag = this.state.drag
       if (!drag || drag.pointerId !== event.pointerId) return
-      const rect = this.$refs.preview.getBoundingClientRect(), point = previewPoint(event, rect, this.profile)
+      const size = this.profile, rect = this.$refs.preview.getBoundingClientRect()
+      const point = previewPoint(event, rect, size)
       this.state.snapGuides = []
       if (!point) return
       const snapping = this.state.snapEnabled && !event.altKey
@@ -1738,7 +1745,7 @@ export const OnroadLayoutPage = {
         const raw = { width: point.x - drag.offsetX, height: point.y - drag.offsetY }, position = this.layout[drag.id]
         if (snapping) {
           drag.targets ||= this.previewSnapTargets(drag.id)
-          const snapped = snapResize({ x: position.x, y: position.y, ...raw }, drag.targets, snapThreshold(this.profile, rect, event.pointerType))
+          const snapped = snapResize({ x: position.x, y: position.y, ...raw }, drag.targets, snapThreshold(size, rect, event.pointerType))
           if (this.resizeBox(drag.id, snapped.width, snapped.height)) {
             if (position.width === snapped.width && position.height === snapped.height) this.state.snapGuides = snapped.guides
             return
@@ -1752,7 +1759,7 @@ export const OnroadLayoutPage = {
       drag.moved = true
       drag.clientX = event.clientX
       drag.clientY = event.clientY
-      drag.inside = point.x >= 0 && point.y >= 0 && point.x <= this.profile.width && point.y <= this.profile.height
+      drag.inside = point.x >= 0 && point.y >= 0 && point.x <= size.width && point.y <= size.height
       if (!drag.fromTray || drag.inside) {
         const raw = { x: point.x - drag.offsetX, y: point.y - drag.offsetY }
         let next = raw
@@ -1762,7 +1769,7 @@ export const OnroadLayoutPage = {
           // Pushing past an edge parks the widget on it, so snap from where the clamp will leave it.
           const { minX, maxX, minY, maxY } = placementLimits(this.limitProfile, drag.id, this.layout)
           const inside = { x: Math.max(minX, Math.min(maxX, raw.x)), y: Math.max(minY, Math.min(maxY, raw.y)) }
-          const snapped = snapMove({ ...inside, width, height }, drag.targets, snapThreshold(this.profile, rect, event.pointerType))
+          const snapped = snapMove({ ...inside, width, height }, drag.targets, snapThreshold(size, rect, event.pointerType))
           const clamped = clampPlacement(this.limitProfile, drag.id, snapped.x, snapped.y, this.layout)
           if (clamped) {
             next = snapped
@@ -1787,7 +1794,7 @@ export const OnroadLayoutPage = {
       const drag = this.state.drag
       if (!drag || drag.pointerId !== event.pointerId) return
       this.moveDrag(event)
-      if (drag.fromTray && !drag.inside) Object.assign(this.layout[drag.id], drag.before)
+      if (drag.fromTray && !drag.inside) this.layout[drag.id] = { ...drag.before }
       const before = drag.historyBefore, position = this.layout[drag.id]
       if (!drag.fromTray && !drag.resize && !drag.moved) this.openEditPanel()
       this.releaseDrag()
@@ -1804,7 +1811,7 @@ export const OnroadLayoutPage = {
     cancelDrag() {
       if (this.state.layerDrag) this.endLayerDrag({ pointerId: this.state.layerDrag.pointerId }, true)
       const drag = this.state.drag
-      if (drag) Object.assign(this.layout[drag.id], drag.before)
+      if (drag) this.layout[drag.id] = { ...drag.before }
       this.releaseDrag()
     },
     resetLayout() {
@@ -1935,19 +1942,34 @@ export const OnroadLayoutPage = {
     },
     save() { if (this.editable && this.dirty && !this.state.drag && !this.state.layerDrag) return this.feed.save(this.state.draft) },
     async setPhoneSide(side) {
-      if (!this.phoneScreen || this.state.phoneSideBusy || !["left", "right"].includes(side)) return
+      if (!this.phoneScreen || this.state.phoneSideBusy || this.dirty || !["left", "right"].includes(side)) return
+      // The saved layout moves with the phone; reload it to edit it where it now is.
+      if (await this.changePhoneScreen({ side }, "Phone screen moved to the " + side + ".")) this.feed.load()
+    },
+    togglePhoneSession() {
+      if (!this.phoneScreen) return
+      if (!this.phoneScreen.enabled) return this.changePhoneScreen({ enabled: true }, "Phone screen enabled.")
+      const sessionPaused = !this.phoneScreen.sessionPaused
+      return this.changePhoneScreen({ sessionPaused }, sessionPaused ? "Phone disconnected until the next drive." : "Phone connection resumed.")
+    },
+    async changePhoneScreen(change, notice) {
+      if (this.state.phoneSideBusy) return
       this.state.phoneSideBusy = true
       try {
         const response = await fetch("./api/phone-projection", { method: "POST", credentials: "same-origin", cache: "no-store",
-          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ side }) })
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) })
         if (response.status === 401) { this.unauthorized(); return }
         const value = await response.json().catch(() => null)
-        if (!response.ok || value?.side !== side) throw new Error(value?.error || "The phone screen side could not be changed.")
-        this.state.data = { ...this.state.data, phoneScreen: { ...this.state.data.phoneScreen, side } }
-        this.state.notice = "Phone screen moved to the " + side + "."
+        if (!response.ok || !Object.entries(change).every(([key, expected]) => value?.[key] === expected))
+          throw new Error(value?.error || "The phone screen setting could not be changed.")
+        this.state.data = { ...this.state.data, phoneScreen: { ...this.phoneScreen, enabled: value.enabled, sessionPaused: value.sessionPaused, side: value.side } }
+        this.state.placementError = ""
+        this.state.notice = notice
+        return true
       } catch (error) {
         this.state.notice = ""
         this.state.placementError = error.message
+        return false
       } finally { this.state.phoneSideBusy = false }
     },
     async saveAndLeave() {

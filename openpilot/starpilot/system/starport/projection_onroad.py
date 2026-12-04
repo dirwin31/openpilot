@@ -182,17 +182,21 @@ def galaxy_logo_loader(rl):
   return galaxy_logo
 
 
+def _road_birds_eye(customization, default=False) -> bool:
+  camera = (customization or {}).get('widgets', {}).get('road_camera')
+  return camera.get('display') == 'birds_eye' if camera else default
+
+
 class ProjectionOnroad:
   """Separate renderer with projected actions; native UIState stays read-only.
 
-  ``render_layer`` (Galaxy's "Birds-eye view instead of camera") draws the birds-eye view in the camera's place, whatever
-  the layout's birds-eye widget says; the layout's widgets still draw over it.
+  A road camera shown as birds-eye (``render_layer``, the legacy default) draws the birds-eye view in the camera's place.
   """
 
   def __init__(self, *, dependencies=None, viewport=None, customization=None, certificate_days=None, native_focus=None,
                layout_watcher=None, render_layer=False, reconnect_notice="", streaming: Callable[[], bool] | None = None,
                stream_lease_path: str | None = None):
-    self.render_layer = bool(render_layer)
+    self.render_layer = _road_birds_eye(customization, bool(render_layer))
     viewport = FALLBACK_VIEWPORT if viewport is None else viewport
     self.width, self.height = viewport
     self.customization = customization
@@ -507,6 +511,7 @@ class ProjectionOnroad:
     if invalidate is not None:
       invalidate()
     self._ensure_map()
+    self.render_layer = _road_birds_eye(customization)
     self._birds_eye_display = None  # a newly saved layout's display choice wins over an earlier tap
     self._ensure_birds_eye()
 
@@ -846,24 +851,10 @@ class ProjectionOnroad:
       self.onroad.navigation_favorites.settings_hint_until = time.monotonic() + 2.0
     return False
 
-  def _notification_toast(self, now_ns, *, alert=None):
-    """The latest phone notification for a few seconds; a real alert always wins."""
-    toast = self.notification_feed.snapshot() if self.notification_feed is not None else None
-    if toast is None:
-      return
-    native = self.native
-    ui = native.ui_state
-    started, speed = bool(ui.started), None
-    if started and alert is not None and alert.size != native.alert_size.NONE:
-      return
-    if started and toast.hide_while_moving:
-      car = native.display_message(ui.sm, 'carState', now_ns, after_frame=ui.started_frame)
-      speed = float(car.vEgo) if car is not None else None
-    if toast_visible(toast, now_ns, started=started, speed=speed):
-      self._draw_toast(toast)
-
-  def _draw_toast(self, toast):
-    self._toast_painter.draw(self.native.rl, self.fonts, self.native.font_role, toast, self.width, self.height)
+  def touch_widget_at(self, x, y) -> bool:
+    """A widget with a touch handler is at (x, y) in view units; over a phone it takes the touch first."""
+    from openpilot.starpilot.system.starport.projection_layout import touch_widget_at
+    return self.customization is not None and touch_widget_at(self.customization, x, y)
 
   def handle_touches(self, events):
     placed = self.exit.document_placement(self.customization)

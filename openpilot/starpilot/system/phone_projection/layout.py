@@ -27,6 +27,10 @@ class Rect:
   width: float
   height: float
 
+  def inside_border(self, stroke: float, left_side: bool) -> Rect:
+    return Rect(self.x + (stroke if left_side else 0), self.y + stroke,
+                self.width - stroke, self.height - 2 * stroke)
+
   def contains(self, x: float, y: float) -> bool:
     return self.x <= x < self.x + self.width and self.y <= y < self.y + self.height
 

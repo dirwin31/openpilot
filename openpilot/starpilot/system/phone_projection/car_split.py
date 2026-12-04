@@ -1,4 +1,4 @@
-"""The StarPort car screen split: the comma view gets one half of the car canvas, the phone the other."""
+"""The StarPort car screen split: the phone fills one half of the car canvas behind the layout, the comma view the other."""
 from __future__ import annotations
 
 import math
@@ -6,6 +6,9 @@ from dataclasses import dataclass
 
 from openpilot.starpilot.system.phone_projection import settings as projection_settings
 from openpilot.starpilot.system.phone_projection.layout import Rect
+
+
+RELOAD_PHONE_LAYOUT = 4  # Renderer exit status for a user-requested layout change.
 
 
 @dataclass(frozen=True)
@@ -17,6 +20,7 @@ class CarSplit:
   scale: float = 1.0
   left: float = 0.0
   top: float = 0.0
+  side: str = 'right'
 
   @property
   def viewport(self) -> tuple[int, int]:
@@ -26,20 +30,25 @@ class CarSplit:
   def target(self) -> tuple[int, int]:
     return int(self.phone.width), int(self.phone.height)
 
-  def route(self, events, phone) -> list:
-    """Touches normalized over the car canvas: the phone takes its own, the rest are renormalized for the comma view."""
+  def route(self, events, phone, claims=lambda x, y: False) -> list:
+    """Touches normalized over the car canvas, renormalized for the comma view.
+
+    claims(x, y) in comma view units is a gesture widget there: it takes a touch before the phone under it. The phone
+    keeps every touch it was given at down; the comma view gets the rest that start in its part or on such a widget.
+    """
     routed = []
     for event in events:
       x, y = event.x * self.width, event.y * self.height
-      if phone.touch(event.kind, 0, self.left + x * self.scale, self.top + y * self.scale):
+      local_x, local_y = x - self.comma.x, y - self.comma.y
+      claimed = event.kind == "down" and claims(local_x, local_y)
+      if not claimed and phone.touch(event.kind, 0, self.left + x * self.scale, self.top + y * self.scale):
         continue
       if event.kind == "cancel":
         routed.append(event)
         continue
-      if event.kind == "down" and not self.comma.contains(x, y):
+      if event.kind == "down" and not claimed and not self.comma.contains(x, y):
         continue
-      routed.append(type(event)(event.kind, min(max((x - self.comma.x) / self.comma.width, 0.0), 1.0),
-                                min(max((y - self.comma.y) / self.comma.height, 0.0), 1.0)))
+      routed.append(type(event)(event.kind, local_x / self.comma.width, local_y / self.comma.height))
     return routed
 
 
@@ -65,17 +74,12 @@ def car_layout(geometry, side: str, origin: tuple[int, int] = (0, 0)) -> CarSpli
   else:
     x0 = down(left + width, ox) - phone_w
     comma = Rect(0, 0, (x0 - left) / scale, geometry.logical_height)
-  return CarSplit(comma, Rect(x0, y0, phone_w, y1 - y0), geometry.logical_width, geometry.logical_height, scale, left, top)
-
-
-def layout_viewport(geometry) -> tuple[int, int]:
-  """The saved split layout's canvas: the same for either side and any frame origin."""
-  return car_layout(geometry, 'right').viewport
+  return CarSplit(comma, Rect(x0, y0, phone_w, y1 - y0), geometry.logical_width, geometry.logical_height, scale, left, top, side)
 
 
 def car_split(geometry, origin: tuple[int, int] = (0, 0), settings: projection_settings.Settings | None = None) -> CarSplit | None:
   """The split for this car geometry, or None while phone projection is off."""
   settings = settings or projection_settings.load()
-  if not settings.enabled:
+  if not settings.enabled or projection_settings.session_paused():
     return None
   return car_layout(geometry, settings.side, origin)
