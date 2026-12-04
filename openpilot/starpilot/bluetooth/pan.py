@@ -72,6 +72,8 @@ PAN_RULE_TABLE_PRIO = 17991
 
 STATUS_PATH = Path('/dev/shm/starpilot-bt-pan.json')
 OWNED_PATH = Path('/dev/shm/starpilot-bt-pan.policy')
+# The kernel lists BNEP sockets here only when it was built with Bluetooth networking (CONFIG_BT_BNEP).
+BNEP_PROC = Path('/proc/net/bnep')
 DEFAULT_CONFIG = {'version': 1, 'enabled': False, 'address': '', 'profileUuid': ''}
 
 BACKOFF_SECONDS = (5.0, 10.0, 20.0, 40.0, 60.0)
@@ -85,6 +87,11 @@ IGNORED_PRIMARY_PREFIXES = ('lo', 'spuplink', 'galaxy', 'aa', 'bnep')
 _STATUS_CACHE: dict[str, tuple[tuple[int, int, int], dict[str, Any]]] = {}
 _OWNER_LOCK = threading.Lock()
 _ACTIVE_OWNER: BluetoothPanOwner | None = None
+
+
+def bnep_supported(path: Path = BNEP_PROC) -> bool:
+  """Whether this kernel can carry a phone's hotspot over Bluetooth; BlueZ drops PAN without it."""
+  return path.exists()
 
 
 def redact_address(address: str) -> str:
@@ -671,8 +678,10 @@ class BluetoothPanOwner:
                probe_tcp_fn: Callable[[str], bool] = probe_tcp,
                probe_dns_fn: Callable[[str, list[str]], bool] = probe_dns,
                clock: Callable[[], float] = time.monotonic,
-               log: Callable[..., None] | None = None) -> None:
+               log: Callable[..., None] | None = None,
+               supported: Callable[[], bool] = bnep_supported) -> None:
     self.parked = parked
+    self.supported = supported
     self.root = root
     self.status_path = status_path
     self.radio_preference = radio_preference if radio_preference is not None else RadioPreference()
@@ -747,6 +756,7 @@ class BluetoothPanOwner:
       'detail': detail if enabled else '',
       'retrying': retrying if enabled else False,
       'parked': bool(self.parked()),
+      'supported': bool(self.supported()),
     }
 
   def _publish_status(self, state: dict[str, Any]) -> None:
@@ -840,13 +850,15 @@ class BluetoothPanOwner:
 
   def snapshot(self) -> dict[str, Any]:
     with self._lock:
-      return dict(self._state, parked=bool(self.parked()))
+      return dict(self._state, parked=bool(self.parked()), supported=bool(self.supported()))
 
   def enable(self, address: str) -> dict[str, Any]:
     address = normalized_address(address)
     with self._lock:
       if not self.parked():
         raise BluetoothRejected('Park before enabling Bluetooth hotspot', code='park_required')
+      if not self.supported():
+        raise BluetoothRejected('This comma cannot use a Bluetooth hotspot', code='unsupported')
       bus = self._bus_client()
       bluez = bus.bluez_state()
       peer = bluez['devices'].get(address)
@@ -1024,6 +1036,13 @@ class BluetoothPanOwner:
       if not self._config.get('enabled'):
         self._deactivate_owned(bus, self._config.get('profileUuid', ''), delete=True)
         state = self._build_state(state='disabled')
+        self._publish_status(state)
+        return dict(state)
+
+      if not self.supported():
+        self.route_policy.clear_stale()
+        state = self._build_state(state='error', error_code='unsupported',
+                                  detail='This comma cannot use a Bluetooth hotspot until AGNOS adds Bluetooth networking.')
         self._publish_status(state)
         return dict(state)
 

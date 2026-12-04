@@ -401,6 +401,7 @@ class BluetoothCompact(NavScroller):
         "address_failed": "address assignment failed",
         "internet_unavailable": "internet unavailable",
         "service_unavailable": "service starting",
+        "unsupported": "not supported yet",
       }.get(pan.get("errorCode") or "", "hotspot error")
     return "waiting for phone"
 
