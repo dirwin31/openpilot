@@ -20,6 +20,8 @@ NEAR_M = 300.0            # tiles this close to the car are drawn
 MAX_DEAD_RECKON_S = 1.5
 FEED_PERIOD_S = 0.1       # GPS is read at 10 Hz; frames between reads dead-reckon from the last fix
 KEYS_PERIOD_S = 0.5
+BLEND_TAU_S = 0.25        # a new fix's disagreement with the shown position eases out this fast instead of jumping
+BLEND_MAX_M = 15.0        # a bigger disagreement is a real relocation: shown at once
 MIN_BEARING_SPEED = 1.5   # m/s: slower than this the GPS bearing is noise, so the last good one is kept
 TILE_CACHE = 12           # decoded tiles kept: the ring around the car plus a few just left behind
 WIDTHS = {MOTORWAY: 11.0, MAJOR: 8.0, STREET: 6.5, LINK: 5.0, MINOR: 4.0}  # m
@@ -313,6 +315,9 @@ class MapUnderlay:
     self._keys_at = -math.inf
     self._building = False
     self._car: tuple | None = None   # (world x, world y, metres ahead north, metres ahead east, bearing) this frame
+    self._blend_key: tuple | None = None   # the fix the correction below was taken against
+    self._blend: tuple = (0.0, 0.0, 0.0)  # (metres north, metres east, when): shown minus that fix's own position
+    self._blend_from: tuple | None = None  # (world x, world y, speed, course, fix time) to dead-reckon that fix to now
     self._route: tuple = ((), None)  # (route, its Anchor)
     self.building_reader: BuildingReader | None = None
 
@@ -348,7 +353,7 @@ class MapUnderlay:
       self._read_at, self._fix = now, self._feed.read().fix
     fix = self._fix
     if fix is None:
-      self._car = None
+      self._car = self._blend_key = self._blend_from = None
       return None
     speed = fix.speed if math.isfinite(fix.speed) else 0.0
     if fix.bearing is not None and math.isfinite(fix.bearing) and (speed >= MIN_BEARING_SPEED or self._bearing is None):
@@ -374,6 +379,26 @@ class MapUnderlay:
     wx, wy = world_xy(fix.latitude, fix.longitude)
     course = math.radians(fix.bearing) if fix.bearing is not None and math.isfinite(fix.bearing) and speed >= MIN_BEARING_SPEED else b
     dn, de = ahead * math.cos(course), ahead * math.sin(course)
+    key = (fix.latitude, fix.longitude, fix.monotonic)
+    if key != self._blend_key:
+      # Ease from where the previous fix would show the car now to where this one does, rather than jumping.
+      cn = ce = 0.0
+      if self._blend_from is not None:
+        pwx, pwy, pspeed, pcourse, pat = self._blend_from
+        pahead = pspeed * min(max(now - pat, 0.0), MAX_DEAD_RECKON_S)
+        bn, be, since = self._blend
+        pkeep = math.exp(-max(0.0, now - since) / BLEND_TAU_S)
+        m = meters_per_tile(fix.latitude)
+        cn = (wy - pwy) * m + pahead * math.cos(pcourse) + bn * pkeep - dn
+        ce = (pwx - wx) * m + pahead * math.sin(pcourse) + be * pkeep - de
+        if not math.hypot(cn, ce) <= BLEND_MAX_M:
+          cn = ce = 0.0
+      self._blend_key, self._blend = key, (cn, ce, now)
+      self._blend_from = (wx, wy, speed, course, fix.monotonic)
+    cn, ce, since = self._blend
+    if cn or ce:
+      keep = math.exp(-max(0.0, now - since) / BLEND_TAU_S)
+      dn, de = dn + cn * keep, de + ce * keep
     self._car = (wx, wy, dn, de, b)
     placed = []
     for anchor in list(self.geometry.values()):
