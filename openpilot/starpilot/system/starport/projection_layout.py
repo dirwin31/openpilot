@@ -468,14 +468,14 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
 
 
 def split_layout(document, viewport, dx):
-  """A layout moved dx across the whole car canvas (a split_viewport), each widget kept inside the screen; not validated."""
+  """A layout moved dx (or dx(x, width)) across the whole car canvas (a split_viewport), each widget kept inside the screen; not validated."""
   result = copy.deepcopy(document)
   result['canvas'] = {'width': viewport[0], 'height': viewport[1]}
   metadata = layout_metadata_for_viewport(viewport)
   for key, placement in result['widgets'].items():
     widget = metadata['widgets'][key]
     bounds = widget.get('bounds') or metadata['bounds']
-    placement['x'] += dx
+    placement['x'] += dx(placement['x'], placement_size(key, widget, placement)[0]) if callable(dx) else dx
     # Some widgets size to the canvas, so a spot from a smaller one can overhang; pull it back in.
     for (axis, extent), size in zip((('x', 'width'), ('y', 'height')), placement_size(key, widget, placement), strict=True):
       placement[axis] = min(max(placement[axis], bounds[axis]), bounds[axis] + bounds[extent] - size)
@@ -497,6 +497,17 @@ def decode_split_layout(raw, canvas, split, legacy_birds_eye=False):
   except ValueError:
     old = decode_layout_for_viewport(raw, split.viewport, legacy_birds_eye)
     return validate_layout_for_viewport(split_layout(old, viewport, round(split.comma.x)), viewport)
+
+
+def swapped_layout(document, viewport, old, new):
+  """The layout for the phone moving from split old to new: each widget stays over the part its center was on."""
+  def logical(split):
+    return (split.phone.x - split.left) / split.scale
+
+  def dx(x, width):
+    over_comma = old.comma.x <= x + width / 2 < old.comma.x + old.comma.width
+    return round(new.comma.x) - round(old.comma.x) if over_comma else round(logical(new) - logical(old))
+  return split_layout(document, viewport, dx)
 
 
 def local_layout(document, split):

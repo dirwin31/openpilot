@@ -86,6 +86,12 @@ def test_starport_split_layout_covers_the_whole_car_screen(side):
   # The torque bar keeps the comma part's size, so its saved spot draws where it was placed.
   assert local['widgets']['torque_bar'] == default_layout_for_viewport(split.viewport)['widgets']['torque_bar']
 
+  # The view gets positions outside its own part as they are, never pulled back into it.
+  from openpilot.starpilot.system.starport.projection_layout import projection_customization
+  view = projection_customization(local, default_document())['layouts']['large']['network_signal']
+  assert view['x'] == local['widgets']['network_signal']['x']
+  assert view['x'] < 0 if side == 'left' else view['x'] >= split.viewport[0] - 30
+
   # A gesture widget over the phone takes the touch; elsewhere over the phone the phone gets it.
   exit_at = local['widgets']['car_exit']
   assert touch_widget_at(local, exit_at['x'] + 2, exit_at['y'] + 2)
@@ -126,6 +132,18 @@ def test_comma_split_rejects_widgets_past_the_screen():
   layout['steering_wheel']['x'] = comma_layout.WIDTH - 10
   with pytest.raises(ValueError):
     comma_layout.validate(layout)
+
+
+@pytest.mark.parametrize('side', ['left', 'right'])
+def test_comma_split_side_move_keeps_each_widget_over_its_part(side):
+  old = 'left' if side == 'right' else 'right'
+  layout = comma_layout.defaults(old)
+  over_phone, over_comma = comma_layout.phone_rect(old)['x'] + 200, comma_layout.comma_x(old) + 200
+  layout['network_signal']['x'], layout['current_speed']['x'] = over_phone, over_comma
+  result = comma_layout.moved(layout, side)
+  assert result['network_signal']['x'] == comma_layout.phone_rect(side)['x'] + 200
+  assert result['current_speed']['x'] == comma_layout.comma_x(side) + 200
+  comma_layout.validate(result)
 
 
 def test_comma_split_round_trip_and_cache():
@@ -235,15 +253,17 @@ class TestStarPortSplitOwner(unittest.TestCase):
       self.assertTrue((root / 'layouts/split.json').exists())
       self.assertFalse((root / 'layouts/document.json').exists())
       # Moving the phone carries the layout with the comma part it now sits beside.
+      # A widget over the phone stays over it.
       document = copy.deepcopy(saved['document'])
-      document['widgets']['steering_wheel']['x'] = 500
-      owner.save({'revision': saved['revision'], 'document': document}, session_valid=lambda: True)
+      document['widgets']['current_speed']['x'] = 300
+      saved = owner.save({'revision': saved['revision'], 'document': document}, session_valid=lambda: True)
       self.assertTrue(owner.move_to('left'))
       from openpilot.starpilot.system.phone_projection import settings as projection_settings
       projection_settings.save(projection_settings.Settings(side='left'), root / 'phone')
       moved = owner.snapshot()
       self.assertTrue(moved['valid'])
-      self.assertEqual(moved['document']['widgets']['steering_wheel']['x'], 500 + 960)
+      self.assertEqual(moved['document']['widgets']['steering_wheel']['x'], 1500 - 960)
+      self.assertEqual(moved['document']['widgets']['current_speed']['x'], 300 + 960)
       self.assertEqual(moved['phoneScreen']['x'], 0)
 
 
