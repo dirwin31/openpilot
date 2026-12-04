@@ -31,6 +31,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from opendbc.car.honda.camera_objects import CAMERA_TRACK_ID_BASE
 from openpilot.selfdrive.ui.onroad import birds_eye_gpu as beg
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
@@ -505,9 +506,10 @@ def camera_path_end(lead_d_rel: float | None, draw_distance: float) -> float:
   return float(np.clip(lead_d - min(lead_d * 0.35, 10.0), 0.0, draw_distance))
 
 
-def scene_leads(radar_state, model, tracks=None) -> list[BirdsEyeLead]:
-  """Radar leads first, then each confident model lead (leadsV3 prob >= MODEL_LEAD_PROB) where no drawn lead is
-  within 6 m / 2 m of it (the three entries are the lead at three probability horizons, usually one car).
+def scene_leads(radar_state, model, tracks=None, camera_points=()) -> list[BirdsEyeLead]:
+  """Radar leads first, then the vehicles the car's camera lists (radarTracks points from CAMERA_TRACK_ID_BASE up,
+  the 2022+ Civic), then each confident model lead (leadsV3 prob >= MODEL_LEAD_PROB), each where no drawn lead is
+  within 6 m / 2 m of it (the three model entries are the lead at three probability horizons, usually one car).
 
   A radar (radard-fused) lead's lateral position is -yRel and nothing else: it is drawn where radard puts it,
   unclamped, so a lead changing lanes moves across the lane lines."""
@@ -532,6 +534,14 @@ def scene_leads(radar_state, model, tracks=None) -> list[BirdsEyeLead]:
         braking = isinstance(a_lead, (int, float)) and math.isfinite(a_lead) and a_lead < LEAD_BRAKE_ACCEL
         leads.append(BirdsEyeLead(float(lead.dRel), y, v_rel if math.isfinite(v_rel) else 0.0, radar=True,
                                   braking=braking, ahead=ahead(float(lead.dRel), y)))
+  lead_ids = {int(getattr(lead, 'radarTrackId', -1)) for lead in (radar_state.leadOne, radar_state.leadTwo)
+              if lead.present} if radar_state is not None else set()
+  for pt in camera_points:
+    d, y, v_rel = float(pt.dRel), -float(pt.yRel), float(pt.vRel)
+    if (int(pt.trackId) < CAMERA_TRACK_ID_BASE or int(pt.trackId) in lead_ids or not (math.isfinite(d) and d > 0)
+        or not math.isfinite(y) or any(abs(o.d_rel - d) < 6.0 and abs(o.y - y) < 2.0 for o in leads)):
+      continue
+    leads.append(BirdsEyeLead(d, y, v_rel if math.isfinite(v_rel) else 0.0, radar=True, ahead=ahead(d, y)))
   for xs, ys in tracks:
     d, y = float(xs[0]) - EGO_FRONT, float(ys[0])
     if d > 0 and not any(abs(o.d_rel - d) < 6.0 and abs(o.y - y) < 2.0 for o in leads):
@@ -1099,6 +1109,7 @@ class BirdsEyeRenderer(Widget):
     self._rainbow = None
     self._car_fresh = False  # the last poll read a current carState (the rainbow path scrolls with its speed)
     self._lead_model = None
+    self._camera_points: tuple = ()  # radarTracks points from the car's camera, drawn as extra vehicles
     self._cache: dict[str, tuple] = {}
     self._zoom = bem.ZoomFilter(self.config)
     self._zoom_clock: float | None = None
@@ -1140,8 +1151,10 @@ class BirdsEyeRenderer(Widget):
 
   def ingest(self, model=None, radar_state=None, car_state=None, *, engaged=None, experimental=None,
              allow_throttle=None, lat_active=None, lane_centering_direction=None, curve=_UNSET, speed_limit=_UNSET,
-             plan=None, op_accel=None) -> None:
+             plan=None, op_accel=None, camera_points=None) -> None:
     """Accept one observation. model=None keeps the last good road geometry.
+
+    camera_points (radarTracks points) replace the camera-listed vehicles when given.
 
     lane_centering_direction is lane_feedback.direction(): -1, 0 or +1 (the side whose line turns blue).
     curve (CurveMark or None) and speed_limit (m/s or None) replace the last value when given."""
@@ -1171,9 +1184,12 @@ class BirdsEyeRenderer(Widget):
     if radar_state is not None:
       one = radar_state.leadOne
       scene.lead_one_d = float(one.dRel) if one.present and math.isfinite(one.dRel) else None
+    if camera_points is not None:
+      self._camera_points = tuple(camera_points)
     if radar_state is not None or model is not None:
       scene.leads = self._smooth_leads(scene.leads, scene_leads(radar_state, self._lead_model,
-                                                                scene.model_leads if tracks is None else tracks))
+                                                                scene.model_leads if tracks is None else tracks,
+                                                                self._camera_points))
     if car_state is not None:
       scene.steering_deg = float(car_state.steeringAngleDeg)
       scene.left_blinker, scene.right_blinker = bool(car_state.leftBlinker), bool(car_state.rightBlinker)
@@ -1253,6 +1269,9 @@ class BirdsEyeRenderer(Widget):
       # No current radarState: its leads go, and the zoom and the path's end stop following the last one.
       self.scene.lead_one_d = None
       self.scene.leads = [lead for lead in self.scene.leads if not lead.radar]
+    camera_points = ()
+    if 'radarTracks' in getattr(sm, 'data', {}) and fresh('radarTracks'):
+      camera_points = sm['radarTracks'].points
     car = sm['carState'] if fresh('carState') else None
     self._car_fresh = car is not None
     engaged = experimental = allow = None
@@ -1275,7 +1294,7 @@ class BirdsEyeRenderer(Widget):
     self.ingest(model, radar, car, engaged=engaged, experimental=experimental, allow_throttle=allow,
                 lat_active=lat_active, lane_centering_direction=lane_dir,
                 curve=read_curve(sm, now_ns, started_frame), speed_limit=self._read_speed_limit(sm, now_ns, started_frame),
-                plan=plan, op_accel=op_accel)
+                plan=plan, op_accel=op_accel, camera_points=camera_points)
 
   def _lane_centering_direction(self, sm, started_frame: int) -> int:
     try:

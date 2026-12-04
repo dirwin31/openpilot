@@ -91,6 +91,8 @@ from openpilot.starpilot.ui.gm_tune_feature import GmTuneFeature, GmTruckFeature
 from openpilot.starpilot.car.gm.tune_preferences import KEY as GM_TUNE_KEY
 from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
 from openpilot.starpilot.ui.volt_radar_feature import VoltRadarFeature
+from openpilot.starpilot.ui.civic_camera_tracks_feature import CivicCameraTracksFeature
+from openpilot.starpilot.car.honda.camera_tracks import KEY as CIVIC_CAMERA_TRACKS_KEY
 from openpilot.starpilot.ui.panda_wake_feature import PandaWakeFeature
 from openpilot.starpilot.panda_wake import KEYS as PANDA_WAKE_KEYS
 from openpilot.starpilot.saved_document import commit_exact
@@ -173,6 +175,7 @@ class FeatureSettingsOwner:
     self.gm_truck = GmTruckFeature(self)
     self.gm_ev_preset = GmEvPresetFeature(self)
     self.volt_radar = VoltRadarFeature(self, galaxy=galaxy)
+    self.civic_camera_tracks = CivicCameraTracksFeature(self, galaxy=galaxy)
     self.panda_wake = PandaWakeFeature(self, galaxy=galaxy)
     self.traffic_profiles = TrafficFeature(self)
     self.lane_changes = LaneChangeFeature(
@@ -862,6 +865,7 @@ class FeatureSettingsOwner:
           self._gm_stop_capability("GMAutoHold") is not None or self.tesla_screen.capability() is not None or self.tesla_coop.capability() is not None or
           self.gm_tune.capability() is not None or self.gm_truck.capability() is not None or
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
+          self.civic_camera_tracks.capability() is not None or
           self.panda_wake.capability() is not None or FordRearFogFeature(self).capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
@@ -928,6 +932,7 @@ class FeatureSettingsOwner:
       rows.extend(self.gm_truck.rows(parked))
       rows.extend(self.gm_ev_preset.rows(parked))
       rows.extend(self.volt_radar.rows())
+      rows.extend(self.civic_camera_tracks.rows())
       rows.extend(self.panda_wake.rows(parked))
       pedal_capability = self._pedal_setup_capability()
       if pedal_capability is not None:
@@ -1506,6 +1511,8 @@ class FeatureSettingsOwner:
       return self.panda_wake.apply(request)
     if key == RADAR_RECOVERY_KEY:
       return self.volt_radar.apply(request)
+    if key == CIVIC_CAMERA_TRACKS_KEY:
+      return self.civic_camera_tracks.apply(request)
     if key == "EVTuning":
       return self.gm_ev_preset.apply(request)
     if key == "TruckTuning":
