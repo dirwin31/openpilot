@@ -11,6 +11,8 @@ import { GxDialog } from "./dialog.js"
 
 const ADDRESS = /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/
 const OPERATIONS = new Set(["power", "scan", "stop_scan", "connect", "disconnect", "forget", "pair", "accept_pair", "pairing_response", "cancel_pair"])
+const PAN_OPERATIONS = new Set(["enable", "disable", "retry"])
+const PAN_STATES = new Set(["disabled", "waiting_phone", "connecting", "connected", "active", "radio_off", "error"])
 const PAIR_STATES = new Set(["pairing", "paired", "failed", "canceled"])
 const BLUETOOTH_ERRORS = {
   radio_unavailable: "Bluetooth radio support is unavailable on this device.",
@@ -23,6 +25,12 @@ const BLUETOOTH_ERRORS = {
   session_expired: "The pairing session expired. Refresh and start pairing again.",
   changed: "The Bluetooth device or pairing request changed. Refresh and try again.",
   unreachable: "The device didn't respond. Make sure it's on, nearby and not connected to another phone or app (like the Uniden app), then try again.",
+  not_iphone: "Select a paired iPhone to use its Bluetooth hotspot.",
+  not_paired: "Pair this iPhone with the comma before enabling Bluetooth hotspot.",
+  not_enabled: "Bluetooth hotspot is currently off.",
+  hotspot_unavailable: "Personal Hotspot is unavailable. Turn on Allow Others to Join on your iPhone.",
+  address_failed: "Could not get an IP address from your iPhone. Toggle Personal Hotspot off and on, then retry.",
+  internet_unavailable: "Hotspot connected, but the iPhone has no cellular internet or DNS.",
 }
 export const bluetoothError = (code) => BLUETOOTH_ERRORS[code] || "Bluetooth could not complete the request. Refresh to try again."
 const PROMPT_KINDS = new Set(["pin", "passkey", "confirmation", "authorization", "display_pin", "display_passkey"])
@@ -50,12 +58,23 @@ function validClaim(value) {
     typeof value.claimed === "string" && value.claimed.length <= 80 && typeof value.paired === "boolean"
 }
 
+export function validBluetoothPan(value) {
+  return value === null || (
+    typeof value === "object" && value?.version === 1 && typeof value.enabled === "boolean" &&
+    (value.address === "" || ADDRESS.test(value.address)) && PAN_STATES.has(value.state) &&
+    typeof value.connected === "boolean" && typeof value.internetOk === "boolean" &&
+    typeof value.carryingDefault === "boolean" && typeof value.interface === "string" &&
+    (value.errorCode === null || typeof value.errorCode === "string")
+  )
+}
+
 export function validBluetoothStatus(value) {
   return value?.version === 1 && typeof value.available === "boolean" && typeof value.parked === "boolean" &&
     typeof value.powered === "boolean" && typeof value.discovering === "boolean" &&
     (value.errorCode === null || ["radio_unavailable", "adapter_unavailable", "service_unavailable", "radio_preference_unavailable"].includes(value.errorCode)) &&
     ["adapterAddress", "adapterName"].every((key) => value[key] === undefined || typeof value[key] === "string" && value[key].length <= 80) &&
-    validClaim(value.claim) && validPairing(value.pairing ?? null) && Array.isArray(value.devices) && value.devices.length <= 64 && value.devices.every((device) =>
+    validClaim(value.claim) && validPairing(value.pairing ?? null) && (value.pan === undefined || validBluetoothPan(value.pan)) &&
+    Array.isArray(value.devices) && value.devices.length <= 64 && value.devices.every((device) =>
       ADDRESS.test(device?.address) && typeof device.name === "string" && device.name.length <= 80 &&
       [device.paired, device.connected, device.trusted].every((flag) => typeof flag === "boolean"))
 }
@@ -169,6 +188,15 @@ export class BluetoothFeed {
     if (result) await this.refresh()
     return !!result
   }
+
+  async panAction(operation, fields = {}) {
+    if (!PAN_OPERATIONS.has(operation) || !this.active || this.busy) return false
+    const result = await this.run("./api/bluetooth/pan", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operation, ...fields }),
+    }, operation === "enable" ? 20000 : 12000)
+    if (result) await this.refresh()
+    return !!result
+  }
 }
 
 export const BluetoothPage = {
@@ -238,6 +266,31 @@ export const BluetoothPage = {
       if (this.forgetting) this.forgetting.state = forgotten ? "done" : "failed"
     },
     closeForget() { if (this.forgetting?.state !== "working") this.forgetting = null },
+    isPanPeer(device) {
+      return !!(this.status?.pan?.enabled && this.status.pan.address === device?.address)
+    },
+    canUsePan(device) {
+      return !!device?.paired && (device.iphone === true || this.isPanPeer(device))
+    },
+    panStatusText(pan) {
+      if (!pan?.enabled) return "Keeps the hotspot connected while nearby. Uses iPhone data when the comma has no Wi-Fi or cellular internet."
+      if (pan.state === "active") return "Connected · Using this iPhone for comma internet"
+      if (pan.state === "connected") {
+        return pan.internetOk ? "Connected · Ready (Wi-Fi or cellular is currently primary)" : "Connected · Checking internet"
+      }
+      if (pan.state === "connecting") return "Connecting to Personal Hotspot…"
+      if (pan.state === "radio_off") return "Waiting · Turn Bluetooth on to use hotspot"
+      if (pan.state === "waiting_phone") return "Waiting for phone…"
+      if (pan.state === "error") {
+        if (pan.errorCode === "hotspot_unavailable") return "Hotspot unavailable · Turn on Allow Others to Join on your iPhone"
+        if (pan.errorCode === "address_failed") return "Address assignment failed · Toggle Personal Hotspot and retry"
+        if (pan.errorCode === "internet_unavailable") return "Internet unavailable · Check cellular data on your iPhone"
+        if (pan.errorCode === "service_unavailable") return "Bluetooth or NetworkManager is starting…"
+        return pan.detail || "Hotspot connection failed"
+      }
+      return "Waiting for phone…"
+    },
+    panAction(operation, fields = {}) { return this.feed.panAction(operation, fields) },
   },
   template: `
     <section class="gx-driving gx-bluetooth" :aria-label="unidenSettings ? 'Uniden settings' : 'Bluetooth'" :inert="busy" :aria-busy="busy || undefined">
@@ -279,12 +332,25 @@ export const BluetoothPage = {
             <button v-if="status.pairing.state === 'pairing'" class="gx-btn gx-btn--tonal" @click="action('cancel_pair')">Cancel Pairing</button><button v-else class="gx-btn gx-btn--tonal" @click="dismissedPairing = pairingKey">Dismiss</button></div></section>
           <section class="gx-card"><div class="gx-section__header"><i class="bi bi-hdd-stack" aria-hidden="true"></i><span class="gx-section__title">Saved devices</span></div>
             <p v-if="!saved.length" class="gx-note gx-inset">No saved devices yet. Choose Add a device to pair one.</p>
-            <div v-for="device in saved" :key="device.address" class="gx-row gx-bluetooth__device">
-              <div class="gx-row__info"><span class="gx-row__label">{{ device.name || device.address }}</span>
-                <span class="gx-row__desc">{{ device.connected ? 'Connected' : 'Disconnected' }}</span></div>
-              <div class="gx-actions">
-                <button class="gx-btn gx-btn--tonal" :disabled="!status.powered || !status.parked" @click="action(device.connected ? 'disconnect' : 'connect', {address:device.address})">{{ device.connected ? 'Disconnect' : 'Connect' }}</button>
-                <button class="gx-btn gx-btn--tonal" :disabled="!status.parked" @click="forgetting = { address: device.address, name: device.name, state: 'confirm' }">Forget</button>
+            <div v-for="device in saved" :key="device.address" class="gx-bluetooth__device">
+              <div class="gx-row">
+                <div class="gx-row__info"><span class="gx-row__label">{{ device.name || device.address }}</span>
+                  <span class="gx-row__desc">{{ device.connected ? 'Connected' : 'Disconnected' }}</span></div>
+                <div class="gx-actions">
+                  <button class="gx-btn gx-btn--tonal" :disabled="!status.powered || !status.parked" @click="action(device.connected ? 'disconnect' : 'connect', {address:device.address})">{{ device.connected ? 'Disconnect' : 'Connect' }}</button>
+                  <button class="gx-btn gx-btn--tonal" :disabled="!status.parked" @click="forgetting = { address: device.address, name: device.name, state: 'confirm' }">Forget</button>
+                </div>
+              </div>
+              <div v-if="canUsePan(device)" class="gx-row gx-row--borderless">
+                <div class="gx-row__info">
+                  <span class="gx-row__label">Use Bluetooth hotspot</span>
+                  <span class="gx-row__desc">{{ isPanPeer(device) ? panStatusText(status.pan) : 'Keeps the hotspot connected while nearby. Uses iPhone data when the comma has no Wi-Fi or cellular internet.' }}</span>
+                </div>
+                <div class="gx-actions">
+                  <button v-if="isPanPeer(device) && ['waiting_phone', 'error'].includes(status.pan.state)" type="button" class="gx-btn gx-btn--tonal" :disabled="!status.available" @click="panAction('retry')">Retry</button>
+                  <button v-if="isPanPeer(device)" type="button" class="gx-btn gx-btn--tonal" :disabled="!status.available" @click="panAction('disable')">Disable</button>
+                  <label class="gx-switch"><input type="checkbox" role="switch" :aria-label="'Use Bluetooth hotspot for ' + (device.name || device.address)" :checked="isPanPeer(device)" :disabled="!status.available || (!isPanPeer(device) && !status.parked)" @change="$event.target.checked=isPanPeer(device); reportSave(() => panAction(isPanPeer(device) ? 'disable' : 'enable', isPanPeer(device) ? {} : {address:device.address}))"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label>
+                </div>
               </div>
             </div></section>
           <section v-if="appLinks.length" class="gx-card"><div class="gx-section__header"><i class="bi bi-phone" aria-hidden="true"></i><span class="gx-section__title">App Pairings</span></div>

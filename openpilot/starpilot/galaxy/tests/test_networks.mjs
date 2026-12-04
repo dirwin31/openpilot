@@ -67,22 +67,42 @@ const before = sent.length
 assert.equal(await vm.send({ action: 'cellular', value: false }), false)
 assert.equal(sent.length, before)
 const companion = { protocol: 1, enabled: true, connected: true, active: true, bytes: 13212672 }
-globalThis.fetch = async url => ({ ok: true, json: async () => String(url).includes('companion') ? companion : value })
+globalThis.fetch = async url => ({ ok: true, json: async () => String(url).includes('companion') ? companion : String(url).includes('bluetooth/pan') ? null : value })
 await vm.refresh()
-const phoneDetail = () => NetworksPage.computed.phoneDetail.call(vm)
-assert.equal(phoneDetail(), "Active · 12.6 MB of the phone's mobile data today")
+const phoneDetail = () => NetworksPage.computed.phoneDetail.call({
+  ...vm,
+  panActive: NetworksPage.computed.panActive.call(vm),
+  panReady: NetworksPage.computed.panReady.call(vm),
+  panWaiting: NetworksPage.computed.panWaiting.call(vm),
+  panWaitingText: NetworksPage.computed.panWaitingText.call(vm),
+})
+assert.equal(phoneDetail(), "Active · Android companion · 12.6 MB of the phone's mobile data today")
 vm.phone = { ...companion, active: false }
-assert.match(phoneDetail(), /^Ready\./)
+assert.match(phoneDetail(), /^Ready · Android companion\./)
 vm.phone = { ...companion, connected: false }
 assert.equal(phoneDetail(), '')
+vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'active', connected: true, internetOk: true, carryingDefault: true, errorCode: null }
+assert.equal(phoneDetail(), 'Active · iPhone Bluetooth hotspot')
+vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'connected', connected: true, internetOk: true, carryingDefault: false, errorCode: null }
+assert.match(phoneDetail(), /^Ready · iPhone Bluetooth hotspot\./)
+vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'error', connected: false, internetOk: false, carryingDefault: false, errorCode: 'hotspot_unavailable' }
+assert.match(phoneDetail(), /^Waiting for hotspot/)
+vm.phone = companion
+assert.match(phoneDetail(), /^Active · Android companion · 12\.6 MB.*Waiting for hotspot/)
+vm.pan = null
 vm.busy = false
-globalThis.fetch = async url => String(url).includes('companion') ? { ok: false, status: 500, json: async () => ({ error: 'down' }) } : { ok: true, json: async () => value }
+globalThis.fetch = async url => String(url).includes('companion') || String(url).includes('bluetooth/pan')
+  ? { ok: false, status: 500, json: async () => ({ error: 'down' }) } : { ok: true, json: async () => value }
 await vm.refresh()
 assert.equal(vm.phone, null)
+assert.equal(vm.pan, null)
 assert.equal(vm.error, '')
 assert.ok(NetworksPage.template.includes('Internet from Android app'))
+assert.ok(NetworksPage.template.includes('Internet from iPhone hotspot'))
+assert.ok(NetworksPage.template.includes("go('/bluetooth')"))
 vm.stop()
 assert.equal(vm.phone, null)
+assert.equal(vm.pan, null)
 
 assert.equal(NetworksPage.components.ConnectionLogs, ConnectionLogs)
 assert.ok(NetworksPage.template.includes("<ConnectionLogs v-if=\"mode === 'local'\" panel"))
