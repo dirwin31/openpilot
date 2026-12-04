@@ -112,10 +112,10 @@ class GuidanceAudio:
       return
     if self.state in ('ready', 'focus_wait', 'playing') and now - self.marked_at >= MARKER_EVERY:
       self._mark(now)
-    playing = self.state == 'playing'
+    speaking = self.state in ('playing', 'focus_wait')  # keep the prompt's start while the car answers the focus request
     data = decimate(self.source.read(int(BUFFER_PLAYING * PIPE_RATE * FRAME_BYTES)), self.factor)
     if data:
-      self._take(data, now, BUFFER_PLAYING if playing else PREROLL)
+      self._take(data, now, BUFFER_PLAYING if speaking else PREROLL)
     if self.deadline and now > self.deadline:
       self._timeout(now)
     sounding = now - self.last_sound < 0.25
