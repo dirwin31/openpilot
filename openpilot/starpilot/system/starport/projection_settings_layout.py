@@ -50,6 +50,8 @@ class DrawerLayout:
   section_bar: Rect
   subpage_bar: Rect
   body: Rect
+  toggles_tab: Rect = Rect(0.0, 0.0, 0.0, 0.0)  # the Toggles | Tools switch in the header
+  tools_tab: Rect = Rect(0.0, 0.0, 0.0, 0.0)
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,9 @@ class ConfirmModalLayout:
   modal: Rect
   cancel_btn: Rect
   confirm_btn: Rect
+
+
+TAB_WIDTH = 164.0
 
 
 def breakpoint_for(width: int, height: int) -> str:
@@ -167,8 +172,15 @@ def drawer_layout(width: int, height: int, *, has_subpages: bool, has_back: bool
 
   logo_size = 68.0
   logo_rect = Rect(cursor_x, header.y + (header.height - logo_size) / 2.0, logo_size, logo_size)
-  cursor_x = logo_rect.right + 18.0
-  title_rect = Rect(cursor_x, header.y + 12.0, max(120.0, right_edge - cursor_x - 20.0), header.height - 24.0)
+  cursor_x = logo_rect.right + 20.0
+  # Toggles | Tools: one rounded switch; each half is a full-height touch target.
+  tab_w = TAB_WIDTH
+  toggles_tab = Rect(cursor_x, btn_y, tab_w, btn_h)
+  tools_tab = Rect(toggles_tab.right, btn_y, tab_w, btn_h)
+  cursor_x = tools_tab.right + 24.0
+  title_w = right_edge - cursor_x - 20.0
+  # The page title only shows where it has room; the tabs and the row below already say where you are.
+  title_rect = Rect(cursor_x, header.y + 12.0, title_w if title_w >= 160.0 else 0.0, header.height - 24.0)
 
   section_bar = Rect(dx, header.bottom, dw, 104.0)
   subpage_h = 88.0 if has_subpages else 0.0
@@ -190,6 +202,8 @@ def drawer_layout(width: int, height: int, *, has_subpages: bool, has_back: bool
     section_bar=section_bar,
     subpage_bar=subpage_bar,
     body=body,
+    toggles_tab=toggles_tab,
+    tools_tab=tools_tab,
   )
 
 
