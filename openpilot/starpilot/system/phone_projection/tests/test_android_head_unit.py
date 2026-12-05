@@ -2,8 +2,11 @@ import socket
 import threading
 import time
 
-from openpilot.starpilot.system.phone_projection.android.session import (HeadUnitConfig, HeadUnitSession, TOUCH_DOWN,
+from openpilot.starpilot.system.phone_projection.android.session import (HeadUnitConfig, HeadUnitSession, MEDIA_ACK, MEDIA_DATA,
+                                                                         MIC_OPEN_REQUEST, MIC_OPEN_RESPONSE, TOUCH_DOWN,
                                                                          service_discovery_response)
+from openpilot.starpilot.system.phone_projection.microphone import SILENCE, MicrophoneFeed
+from openpilot.starpilot.system.starport.wire import field
 from openpilot.starpilot.system.starport.session import ProjectionSession
 from openpilot.starpilot.system.starport.tests.fake_head_unit import make_identity
 from openpilot.starpilot.system.starport.wire import parse_fields
@@ -46,6 +49,53 @@ def test_service_discovery_describes_video_and_touch():
   assert config[1] == [3] and config[3] == [960]
   touch = next(parse_fields(parse_fields(s[4][0])[2][0]) for s in services if 4 in s)
   assert touch[1] == [1920] and touch[2] == [1080]
+
+
+def test_service_discovery_offers_a_microphone():
+  # Android Auto drops a head unit without one: "Critical error 2 detail: 24 msg: No audio/mic".
+  services = [parse_fields(s) for s in parse_fields(service_discovery_response(CFG))[1]]
+  mic = next(parse_fields(s[5][0]) for s in services if 5 in s)
+  assert mic[1] == [1]
+  assert parse_fields(mic[2][0]) == {1: [16000], 2: [16], 3: [1]}
+
+
+def test_phone_mic_gets_the_comma_microphone_while_open():
+  sink, opened = Sink(), []
+  sink.on_microphone = lambda session, open_: opened.append(open_)
+  a, b = socket.socketpair()
+  hu = HeadUnitSession(a, CFG, sink, log=lambda m: None)
+  sent = []
+  hu.send = lambda channel, kind, body=b"", **kw: sent.append((channel, kind, body))
+  mic = hu.ch.microphone
+  assert not hu.send_microphone(b"\x01\x00")  # closed until the phone opens it
+
+  hu.dispatch(mic, MIC_OPEN_REQUEST, field(1, 1) + field(4, 2))
+  assert opened == [True] and sent[-1][:2] == (mic, MIC_OPEN_RESPONSE)
+  assert hu.send_microphone(b"\x01\x00") and hu.send_microphone(b"\x02\x00")
+  assert not hu.send_microphone(b"\x03\x00")  # two unacknowledged blocks is the phone's limit
+  assert sent[-1][1] == MEDIA_DATA and sent[-1][2][8:] == b"\x02\x00"
+  hu.dispatch(mic, MEDIA_ACK, field(1, 0) + field(2, 1))
+  assert hu.send_microphone(b"\x03\x00")
+
+  hu.dispatch(mic, MIC_OPEN_REQUEST, field(1, 0))
+  assert opened == [True, False] and not hu.send_microphone(b"\x04\x00")
+  a.close()
+  b.close()
+
+
+def test_microphone_feed_sends_micd_audio_and_silence_without_it():
+  blocks, got = [b"\x05\x00" * 800, None], []
+  done = threading.Event()
+
+  def send(pcm):
+    got.append(pcm)
+    if len(got) >= 2:
+      done.set()
+
+  feed = MicrophoneFeed(send, reader_factory=lambda: (lambda timeout: blocks.pop(0) if blocks else None), log=lambda m: None).start()
+  assert done.wait(2)
+  feed.stop()
+  assert got[0] == b"\x05\x00" * 800 and got[1] == SILENCE
 
 
 def test_starport_phone_projects_into_the_head_unit(tmp_path):
