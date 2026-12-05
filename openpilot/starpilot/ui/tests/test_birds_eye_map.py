@@ -353,3 +353,24 @@ def test_turn_dead_reckons_along_the_new_course_while_the_view_rotates():
   _, _, north, east, heading = underlay._car
   assert north == pytest.approx(0., abs=1e-8) and east == pytest.approx(2.)
   assert 45. < math.degrees(heading) < 90.
+
+
+def test_traffic_control_posts_stand_beside_the_cars_path_wherever_the_map_put_them(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  from openpilot.starpilot.navigation.building_tiles import STOP_SIGN
+  view, _ = _renderer_with_scene()
+  view._map_vis = 1.0
+  posts = []
+  monkeypatch.setattr(ber.rl, 'draw_rectangle', lambda x, y, w, h, c: posts.append(x))
+  for name in ('draw_poly', 'draw_triangle', 'draw_circle_v', 'draw_rectangle_rounded'):
+    monkeypatch.setattr(ber.rl, name, lambda *args: None)
+  monkeypatch.setattr(view.text, 'draw', lambda *args: None, raising=False)
+  monkeypatch.setattr(view.text, 'measure', lambda text, size: (size, size), raising=False)
+  rect = ber.rl.Rectangle(0, 0, 800, 600)
+  reference = view._reference(rect.height, 120.0).view
+  for lateral in (-3.0, 0.5, 6.0):  # the map's node in the left lane, on the centre line, past the right lane
+    view._sign_positions.clear()
+    monkeypatch.setattr(view, '_control_places', lambda scene, v, lateral=lateral: [(STOP_SIGN, 30.0, lateral, ('m', 0))])
+    view._traffic_controls(view.scene, rect, reference)
+  assert len(posts) == 3 and max(posts) - min(posts) <= 1
