@@ -421,7 +421,8 @@ class ProjectionSettingsClient:
 
   def _do_load_tool_page(self, page_id: str, *, quiet: bool) -> None:
     tool = projection_tools.BY_PAGE[page_id]
-    status, data = self._transport.request("GET", tool.path)
+    status, data = self._transport.request("GET", tool.path) if tool.read is None else \
+      self._transport.request("POST", tool.path, tool.read)
     with self._lock:
       if self._desired_page_id and self._desired_page_id != page_id:
         return
@@ -448,8 +449,8 @@ class ProjectionSettingsClient:
         self._update_snapshot(status="ready", toast=self._toast(str(error), "error"))
       return
     status, result = self._transport.request("POST", path, body)
-    toast = self._toast(f"Saved {label} → {payload['value']}", "ok") if status == 200 else \
-      self._toast(str(result.get("error") or "Save failed"), "error")
+    done = f"Saved {label} → {payload['value']}" if payload["value"] not in ("run", "confirm") else f"{label}: requested"
+    toast = self._toast(done, "ok") if status == 200 else self._toast(str(result.get("error") or "Save failed"), "error")
     self._do_load_page(page_id, quiet=False)
     with self._lock:
       self._update_snapshot(status="ready", toast=toast)
@@ -522,6 +523,17 @@ class ProjectionSettingsClient:
 
   def _do_preview_confirm(self, payload: dict) -> None:
     page_id = payload["page_id"]
+    if projection_tools.is_tool_page(page_id):
+      with self._lock:
+        rows = (self._snapshot.page_data or {}).get("rows") or []
+        row = rows[payload["row_index"]] if 0 <= payload["row_index"] < len(rows) else {}
+        if self._active and self._desired_page_id in ("", page_id) and row.get("confirm"):
+          self._update_snapshot(status="ready", pending_confirm={
+            "question": str(row.get("question") or "Are you sure?"), "proposed": "", "page": page_id,
+            "row_label": payload.get("label") or "Action", "tool_row": payload["row_index"]})
+        else:
+          self._update_snapshot(status="ready")
+      return
     body = {"view": payload["view_id"], "row": payload["row_index"], "direction": payload.get("direction", 0)}
     preview = self._preview("/api/settings/preview", page_id, body, "Action unavailable")
     if preview is None:
@@ -542,6 +554,10 @@ class ProjectionSettingsClient:
       )
 
   def _do_confirm_pending(self, pending: dict) -> None:
+    if "tool_row" in pending:
+      self._do_commit_tool({"page_id": pending["page"], "row_index": pending["tool_row"], "value": "confirm",
+                            "label": pending.get("row_label")})
+      return
     self._apply_confirm(pending["page"], pending["intent"], f"Confirmed {pending.get('row_label', 'Action')}")
 
   def _do_set_mode(self, mode: str) -> None:

@@ -463,6 +463,8 @@ def show_default_button(row: dict) -> bool:
 
 
 def action_button_label(row: dict) -> str:
+  if row.get("button"):
+    return str(row["button"])
   repair = row.get("repairValue")
   label = str(row.get("label") or "")
   if repair == "Reset":
