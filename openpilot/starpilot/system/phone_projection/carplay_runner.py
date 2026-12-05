@@ -21,6 +21,7 @@ from openpilot.starpilot.system.carplay.iap2.control import Identification, Wire
 from openpilot.starpilot.system.carplay.iap2.session import Iap2Session
 from openpilot.starpilot.system.carplay.iap2.tunnel import TunnelLink
 from openpilot.starpilot.system.carplay.mfi import MfiIdentity
+from openpilot.starpilot.system.phone_projection.audio import is_guidance
 from openpilot.starpilot.system.phone_projection.bluez import IAP2_UUID, pick_iphone
 from openpilot.starpilot.system.phone_projection.guidance import LANE_GUIDANCE, ROUTE_GUIDANCE_MANEUVER_UPDATE, ROUTE_GUIDANCE_UPDATE, CarPlayGuidance
 from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog
@@ -98,6 +99,24 @@ def iap2_socket(address: str, timeout: float = 15.0) -> socket.socket:
   return sock
 
 
+SPEECH_APP_STATE, SPEECH_SPEAKING, ENTITY_CONTROLLER = 1, 1, 1
+SPEECH_STREAM = "carplay-speech"
+
+
+def phone_speaking(params) -> bool | None:
+  """Whether a modesChanged says the iPhone is speaking (a navigation prompt or Siri); None when it does not say."""
+  states = params.get("appStates") if isinstance(params, dict) else None
+  for state in states if isinstance(states, list) else []:
+    if isinstance(state, dict) and state.get("appStateID") == SPEECH_APP_STATE:
+      return state.get("entity") == ENTITY_CONTROLLER and state.get("speechMode") == SPEECH_SPEAKING
+  return None
+
+
+def speech_stream(name: str, speaking: bool) -> str:
+  """Media audio sent while the iPhone says it is speaking is a prompt."""
+  return SPEECH_STREAM if speaking and name == "media" else f"carplay-{name}"
+
+
 class CarPlayRunner:
   kind = "carplay"
 
@@ -123,6 +142,8 @@ class CarPlayRunner:
     self.trace_factory = GuidanceLog
     self.pipe: VideoPipe | None = None
     self.touches = TouchTracker()
+    self.speaking = False
+    self.audio_routes: dict[str, str] = {}
     self.lock = threading.Lock()
     self.thread = threading.Thread(target=self._run, name="projection-carplay", daemon=True)
 
@@ -344,6 +365,12 @@ class CarPlayRunner:
     trace = self.trace
     if trace is not None:
       trace.event("airplay_command", type=kind, params=params)  # modesChanged shows when the phone runs turn-by-turn
+    if kind == "modesChanged":
+      speaking = phone_speaking(params)
+      if speaking is not None and speaking != self.speaking:
+        self.speaking = speaking
+        if trace is not None:
+          trace.event("audio_speaking", speaking=speaking)
     if kind.lower() in ("disablebluetooth", "disable-bluetooth"):
       link = self.link
       if link is not None:
@@ -351,10 +378,19 @@ class CarPlayRunner:
         threading.Thread(target=link.close, daemon=True).start()
 
   def on_audio(self, name: str, rate: int, channels: int, pcm: bytes) -> None:
-    self.ctx.audio.write(f"carplay-{name}", rate, channels, pcm)
+    stream = speech_stream(name, self.speaking)
+    if self.audio_routes.get(name) != stream:
+      self.audio_routes[name] = stream
+      trace = self.trace
+      if trace is not None:
+        trace.event("audio_route", stream=name, to=stream, rate=rate, channels=channels, guidance=is_guidance(stream))
+    self.ctx.audio.write(stream, rate, channels, pcm)
 
   def on_audio_stopped(self, name: str) -> None:
+    self.audio_routes.pop(name, None)
     self.ctx.audio.stop(f"carplay-{name}")
+    if name == "media":
+      self.ctx.audio.stop(SPEECH_STREAM)
 
   def on_session_closed(self, session=None) -> None:
     with self.lock:
