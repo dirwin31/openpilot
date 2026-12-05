@@ -67,6 +67,21 @@ def test_phone_screen_page_sends_the_web_payloads():
   assert not rows_by_key(tools.phone_rows({**PHONE, "enabled": False}))["side"]["available"]
 
 
+def test_navigation_sets_a_destination_from_saved_and_recent_places():
+  home = {"id": "h", "name": "7952 Garden Stone Ct", "latitude": 36.3, "longitude": -115.3, "address": "Las Vegas", "label": "home"}
+  cafe = {"id": "c", "name": "Cafe", "latitude": 36.1, "longitude": -115.1}
+  status = {"favorites": [cafe, home], "recents": [home, {"id": "s", "name": "Store", "latitude": 36.0, "longitude": -115.0}],
+            "destination": None, "revision": "r2"}
+  row = rows_by_key(tools.navigation_rows(status))["destination"]
+  assert row["choices"] == ["None", "Home", "Cafe", "Store"] and row["value"] == "None" and not inline_choices(row)
+  assert tools.navigation_write(status, "destination", "Home") == ("/api/navigation/action", {
+    "action": "select", "revision": "r2",
+    "destination": {"name": "7952 Garden Stone Ct", "latitude": 36.3, "longitude": -115.3, "address": "Las Vegas"}})
+  assert tools.navigation_write(status, "destination", "None") == ("/api/navigation/action", {"action": "clear", "revision": "r2"})
+  shared = {**status, "destination": {"id": "x", "name": "Shared place", "latitude": 1.0, "longitude": 2.0}}
+  assert rows_by_key(tools.navigation_rows(shared))["destination"]["value"] == "Shared place"
+
+
 def test_navigation_writes_carry_the_revision():
   status = {"avoidTolls": False, "turnSlowdownPercent": 50, "revision": "r1", "destination": None}
   assert tools.navigation_write(status, "avoidTolls", "On") == \

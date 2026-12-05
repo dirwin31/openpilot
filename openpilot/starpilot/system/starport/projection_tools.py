@@ -193,16 +193,45 @@ NAV_SWITCHES = (("avoidTolls", "Avoid tolls"), ("avoidHighways", "Avoid highways
                 ("phoneNavigation", "Use phone navigation"))
 
 
+NO_DESTINATION = "None"
+PLACE_LABELS = {"home": "Home", "work": "Work"}
+
+
+def _places(status: dict) -> dict[str, dict]:
+  """Saved and recent places by display name: Home and Work first, then favorites, then recents."""
+  places: dict[str, dict] = {}
+  favorites = sorted(status.get("favorites") or [], key=lambda p: p.get("label") not in PLACE_LABELS)
+  for place in [*favorites, *(status.get("recents") or [])]:
+    name = PLACE_LABELS.get(place.get("label"), str(place.get("name") or ""))
+    if name and place.get("id") not in {p.get("id") for p in places.values()}:
+      places[f"{name} ({str(place.get('address') or place['id'])[:24]})" if name in places else name] = place
+  current = status.get("destination")
+  if current and current.get("id") not in {p.get("id") for p in places.values()}:
+    places[str(current.get("name") or "Current destination")] = current
+  return places
+
+
 def navigation_rows(status: dict) -> list[dict]:
-  rows = [switch(key, label, status.get(key)) for key, label in NAV_SWITCHES if key in status]
+  places = _places(status)
+  current = (status.get("destination") or {}).get("id")
+  going = next((name for name, place in places.items() if place.get("id") == current), NO_DESTINATION) if current else NO_DESTINATION
+  rows = [select("destination", "Destination", going, [NO_DESTINATION, *places], picker=True,
+                 reason="Pick a saved or recent place. Search for new places in Galaxy.")]
+  rows += [switch(key, label, status.get(key)) for key, label in NAV_SWITCHES if key in status]
   rows.append(slider("turnSlowdownPercent", "Turn slowdown", status.get("turnSlowdownPercent", 50), 0, 100, 5, "%",
                      reason="How much to slow for turns on the route. Park to change."))
-  destination = status.get("destination") or {}
-  rows.append(readout("Destination", destination.get("name") or "None"))
   return rows
 
 
 def navigation_write(status: dict, key: str, value) -> tuple[str, dict]:
+  if key == "destination":
+    if value == NO_DESTINATION:
+      return "/api/navigation/action", {"action": "clear", "revision": status.get("revision")}
+    place = _places(status).get(value)
+    if place is None:
+      raise ValueError("Choose a listed place")
+    chosen = {field: place[field] for field in ("name", "latitude", "longitude", "address") if field in place}
+    return "/api/navigation/action", {"action": "select", "revision": status.get("revision"), "destination": chosen}
   if key in dict(NAV_SWITCHES):
     patch = {key: _on(value)}
   elif key == "turnSlowdownPercent":
