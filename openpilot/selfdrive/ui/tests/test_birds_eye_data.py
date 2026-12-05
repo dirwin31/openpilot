@@ -706,3 +706,34 @@ def test_turn_marker_stays_at_the_same_map_point_as_the_car_moves():
   view._advance_maneuver()
   view._route_ops(view.scene, anchor, (5., 0., 0.), 0., 0., reference.view.x_max)
   np.testing.assert_allclose(view._turn_position, initial - [5., 0.], atol=1e-6)
+
+
+def test_highway_exit_sign_appears_early_at_the_far_edge_and_glides_in_slowly(monkeypatch):
+  from dataclasses import replace
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  view, reference = _nav_view()
+  now = [0.]
+  view.clock = lambda: now[0]
+  view.scene.v_ego = 30.
+  feet = []
+  monkeypatch.setattr(view.text, 'draw', lambda *args: None, raising=False)
+  monkeypatch.setattr(view.text, 'measure', lambda text, size: (len(text) * size * 0.5, size), raising=False)
+  monkeypatch.setattr(ber.rl, 'draw_rectangle_rounded', lambda *args: None)
+  monkeypatch.setattr(ber.rl, 'draw_rectangle', lambda x, y, w, h, c: feet.append(y + h))
+  view.navigation = replace(_nav(800.0, 'slight right', 'off ramp'), exit='42')
+  view._advance_maneuver()
+  assert not view._maneuver.horizon, 'too far for the turn guidance'
+  view._exit_sign(view.scene, RECT, reference.view)
+  assert feet, '800 m out at 30 m/s (27 s) the exit sign is already up'
+  far = feet[-1]
+  for i in range(1, 151):  # 15 s of driving: 450 m of road
+    now[0] = i / 10
+    view._advance_maneuver()
+  view._exit_sign(view.scene, RECT, reference.view)
+  assert far < feet[-1], 'it comes closer'
+  assert view._maneuver.exit_horizon == pytest.approx(800.0)
+  view.navigation = replace(_nav(3000.0, 'slight right', 'off ramp'), exit='43')
+  view._advance_maneuver()
+  feet.clear()
+  view._exit_sign(view.scene, RECT, reference.view)
+  assert not feet, 'not miles ahead'
