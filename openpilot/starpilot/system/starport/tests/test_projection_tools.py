@@ -51,6 +51,10 @@ def test_music_page_shows_car_alert_controls_only_for_the_car_output():
   assert list(rows_by_key(tools.music_rows({"enabled": False}))) == ["enabled"]
   assert tools.music_write(status, "duckLevel", 55.0) == ("/api/spotify/preferences", {"duckLevel": 55})
   assert tools.music_write(status, "enabled", "Off") == ("/api/spotify/enable", {"enabled": False})
+  assert tools.music_write(status, "source", "Phone relay") == ("/api/spotify/preferences", {"source": "phone"})
+  assert not rows["source"]["available"], "phone relay needs a chosen phone"
+  chosen = rows_by_key(tools.music_rows({**status, "preferences": {**status["preferences"], "phoneAddress": "C0", "phoneName": "iPhone"}}))
+  assert chosen["source"]["available"] and chosen["source"]["choices"] == ["Spotify Connect", "Phone relay"]
 
 
 def test_phone_screen_page_sends_the_web_payloads():

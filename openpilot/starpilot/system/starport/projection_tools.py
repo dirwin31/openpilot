@@ -11,6 +11,7 @@ OFF_ON = ["Off", "On"]
 JETLINK_MODES = {"off": "Off", "usb": "USB", "ios": "iPhone"}
 SIDES = {"left": "Left", "right": "Right"}
 AUDIO_ROUTES = {"phone": "Phone", "music": "Music"}
+MUSIC_SOURCES = {"spotify": "Spotify Connect", "phone": "Phone relay"}
 
 
 def switch(key: str, label: str, on, *, available: bool = True, reason: str = "") -> dict:
@@ -111,7 +112,11 @@ def music_rows(status: dict) -> list[dict]:
   if not status.get("enabled"):
     return [switch("enabled", "Spotify and phone music", False, reason="Finish setup in Galaxy first." if not status.get("keyPresent") else "")]
   prefs = status.get("preferences") or {}
+  phone = str(prefs.get("phoneName") or "")
   rows = [switch("enabled", "Spotify and phone music", True),
+          select("source", "Music source", MUSIC_SOURCES.get(prefs.get("source"), "Spotify Connect"), list(MUSIC_SOURCES.values()),
+                 available=bool(prefs.get("phoneAddress")) or prefs.get("source") == "phone",
+                 reason=f"Phone relay plays {phone}." if phone else "Choose a phone for phone relay in Galaxy first."),
           switch("pullOnroad", "Start in the car", prefs.get("pullOnroad"), reason="Moves playback to the car when a drive starts."),
           slider("initialVolume", "Start volume", prefs.get("initialVolume", 60), 0, 100, 5, "%")]
   if prefs.get("output") == "starport":
@@ -130,6 +135,11 @@ def music_rows(status: dict) -> list[dict]:
 def music_write(status: dict, key: str, value) -> tuple[str, dict]:
   if key == "enabled":
     return "/api/spotify/enable", {"enabled": _on(value)}
+  if key == "source":
+    source = next((name for name, label in MUSIC_SOURCES.items() if label == value), None)
+    if source is None:
+      raise ValueError("Choose Spotify Connect or Phone relay")
+    return "/api/spotify/preferences", {"source": source}
   if key in ("pullOnroad", "carAlerts", "duckAlerts", "muteCommaAlerts"):
     return "/api/spotify/preferences", {key: _on(value)}
   if key in ("initialVolume", "alertVolume", "duckLevel"):
