@@ -8,6 +8,7 @@ from openpilot.starpilot.system.starport.projection_settings_client import (
   ProjectionSettingsClient,
   SettingsSnapshot,
 )
+from openpilot.starpilot.system.starport.projection_tools import SECTION as TOOLS_SECTION
 from openpilot.starpilot.system.starport.projection_settings_layout import (
   CardLayout,
   ChipLayout,
@@ -35,6 +36,7 @@ from openpilot.starpilot.system.starport.projection_settings_layout import (
   to_raw_slider_value,
 )
 
+TOOLS_ID = TOOLS_SECTION["id"]
 TAP_SLOP = 24.0
 LOGO_SIZE = 68
 CARD_OUTLINE_PAD = 4
@@ -68,6 +70,7 @@ class ProjectionSettings:
     self._snapshot = SettingsSnapshot()
     self._section_id = ""
     self._page_id = ""
+    self._last_page = {"toggles": "", "tools": ""}  # where each header tab was left
     self._parent_stack: list[str] = []
     self._open_headings: set[str] = set()
 
@@ -258,7 +261,8 @@ class ProjectionSettings:
   def _draw_text_centered(self, text: str, role, size: float, rect: Rect, color) -> None:
     text = self._elide(text, role, size, max(16.0, rect.width - 16.0))
     w, _ = self._measure(text, role, size)
-    top, bottom = self._vink(text, role, size)
+    # Center the capital height, not this text's ink, so labels with and without descenders share a baseline.
+    top, bottom = self._vink("H", role, size)
     x = rect.x + (rect.width - w) / 2.0
     y = rect.y + rect.height / 2.0 - (top + bottom) / 2.0
     self.fonts.draw(text, role, size, x, y, color)
@@ -412,18 +416,23 @@ class ProjectionSettings:
   def _layout_for_snapshot(self, snap: SettingsSnapshot) -> tuple[DrawerLayout, list[dict], dict | None, list[ChipLayout], list[ChipLayout]]:
     sections = self._sections(snap)
     active_sec = self._active_section(sections)
-    subpages = active_sec["pages"] if active_sec is not None else []
+    tools = self._in_tools()
+    # Toggles: the sections, then a section's pages below. Tools: the tools themselves take the second row.
+    subpages = active_sec["pages"] if active_sec is not None and not tools else []
     has_subpages = len(subpages) > 1
     has_back = bool(self._parent_stack)
     layout = drawer_layout(self.width, self.height, has_subpages=has_subpages, has_back=has_back)
 
     role = self._role("MEDIUM")
-    sec_items = [(s["id"], s.get("shortLabel") or s["label"], s.get("icon", "")) for s in sections]
+    if tools:
+      sec_items = [(p["id"], p["title"], "") for p in (active_sec or {}).get("pages", [])]
+    else:
+      sec_items = [(s["id"], s.get("shortLabel") or s["label"], s.get("icon", "")) for s in sections if s["id"] != TOOLS_ID]
     sec_chips, sec_total = layout_chips(
       sec_items,
       layout.section_bar,
       chip_height=78.0,
-      has_icons=True,
+      has_icons=not tools,
       scroll_x=self._section_scroll_x,
       measure_fn=lambda lbl: self._measure(lbl, role, 30.0)[0],
     )
@@ -460,7 +469,9 @@ class ProjectionSettings:
     )
 
     self._render_header(layout, snap)
-    self._render_chip_bar(layout.section_bar, sec_chips, self._section_id, has_icons=True, font_size=30.0)
+    tools = self._in_tools()
+    self._render_chip_bar(layout.section_bar, sec_chips, self._page_id if tools else self._section_id, has_icons=not tools,
+                          font_size=30.0)
     if layout.subpage_bar.height > 0:
       self._render_chip_bar(layout.subpage_bar, sub_chips, self._page_id, has_icons=False, font_size=28.0)
 
@@ -501,19 +512,21 @@ class ProjectionSettings:
       self._draw_box(layout.logo_rect, rl.Color(111, 66, 166, 255), rl.Color(199, 174, 247, 180), radius=18.0)
       self._draw_icon("gear", layout.logo_rect.cx, layout.logo_rect.cy, 38.0, rl.Color(255, 255, 255, 255))
 
+    self._render_tabs(layout)
+
     page_title = (snap.page_data or {}).get("title") or "Galaxy Settings"
-    heading = f"Galaxy · {page_title}" if layout.breakpoint != "compact" else page_title
     role_bold = self._role("BOLD")
-    elided = self._elide(heading, role_bold, 34.0, layout.title_rect.width)
-    top, bottom = self._vink(elided, role_bold, 34.0)
-    self.fonts.draw(
-      elided,
-      role_bold,
-      34.0,
-      layout.title_rect.x,
-      layout.title_rect.cy - (top + bottom) / 2.0,
-      rl.Color(243, 242, 248, 255),
-    )
+    elided = self._elide(page_title, role_bold, 34.0, layout.title_rect.width) if layout.title_rect.width > 0 else ""
+    if elided:
+      top, bottom = self._vink(elided, role_bold, 34.0)
+      self.fonts.draw(
+        elided,
+        role_bold,
+        34.0,
+        layout.title_rect.x,
+        layout.title_rect.cy - (top + bottom) / 2.0,
+        rl.Color(243, 242, 248, 255),
+      )
 
     if layout.status_pill is not None:
       parked = snap.parked
@@ -554,6 +567,38 @@ class ProjectionSettings:
       1.5,
       rl.Color(255, 255, 255, 28),
     )
+
+  def _render_tabs(self, layout: DrawerLayout) -> None:
+    rl = self.rl
+    left, right = layout.toggles_tab, layout.tools_tab
+    whole = Rect(left.x, left.y, right.right - left.x, left.height)
+    self._draw_box(whole, rl.Color(255, 255, 255, 14), rl.Color(255, 255, 255, 46), radius=whole.height / 2.0)
+    tools = self._in_tools()
+    for rect, label, active in ((left, "Toggles", not tools), (right, "Tools", tools)):
+      if active:
+        inset = Rect(rect.x + 5.0, rect.y + 5.0, rect.width - 10.0, rect.height - 10.0)
+        self._draw_box(inset, rl.Color(157, 114, 255, 92), rl.Color(188, 132, 255, 190), radius=inset.height / 2.0)
+      fg = rl.Color(255, 255, 255, 255) if active else rl.Color(186, 182, 212, 255)
+      self._draw_text_centered(label, self._role("MEDIUM"), 28.0, rect, fg)
+
+  def _in_tools(self) -> bool:
+    return self._section_id == TOOLS_ID
+
+  def _switch_tab(self, tools: bool, sections: list[dict]) -> None:
+    if tools == self._in_tools():
+      return
+    self._last_page["tools" if self._in_tools() else "toggles"] = self._page_id
+    wanted = [s for s in sections if (s["id"] == TOOLS_ID) == tools]
+    if not wanted:
+      return
+    remembered = self._last_page["tools" if tools else "toggles"]
+    sec = next((s for s in wanted if any(p["id"] == remembered for p in s["pages"])), wanted[0])
+    page = remembered if any(p["id"] == remembered for p in sec["pages"]) else sec["pages"][0]["id"]
+    self._section_id, self._page_id = sec["id"], page
+    self._parent_stack.clear()
+    self._scroll_y = self._section_scroll_x = self._subpage_scroll_x = 0.0
+    self._editor_row_index = None
+    self.client.load_page(page)
 
   def _render_chip_bar(
     self,
@@ -1123,6 +1168,21 @@ class ProjectionSettings:
     if layout.mode_btn.contains(x, y):
       nxt_mode = "simple" if snap.settings_mode == "advanced" else "advanced"
       self.client.set_mode(nxt_mode)
+      return
+
+    for rect, tools in ((layout.toggles_tab, False), (layout.tools_tab, True)):
+      if rect.contains(x, y):
+        self._switch_tab(tools, sections)
+        return
+
+    if layout.section_bar.contains(x, y) and self._in_tools():
+      for chip in sec_chips:
+        if chip.rect.contains(x, y):
+          self._page_id = chip.item_id
+          self._parent_stack.clear()
+          self._scroll_y = 0.0
+          self.client.load_page(chip.item_id)
+          return
       return
 
     if layout.section_bar.contains(x, y):
