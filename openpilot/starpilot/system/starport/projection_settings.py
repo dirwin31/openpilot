@@ -262,7 +262,7 @@ class ProjectionSettings:
     self.fonts.draw(text, role, size, x, y, color)
 
   def _roundness(self, rect: Rect, radius: float) -> float:
-    return max(0.0, min(0.5, radius / max(1.0, min(rect.width, rect.height))))
+    return max(0.0, min(1.0, radius / max(1.0, min(rect.width, rect.height) / 2.0)))
 
   def _draw_box(self, rect: Rect, fill, border=None, *, radius: float = 20.0, thick: float = 2.0) -> None:
     rl = self.rl
