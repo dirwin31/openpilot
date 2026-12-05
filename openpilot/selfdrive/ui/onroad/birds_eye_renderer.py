@@ -273,6 +273,7 @@ CONTROL_RECHECK_S = 0.5       # s: which controls are on the car's road is worke
 CONTROL_STOP_SNAP = 20.0      # m: a stop sign or light this near the planned stop is drawn at the stop line
 LIGHT_STATE_RANGE = 60.0      # m: within this the light shows what the driving model reads it as (red: it would stop)
 CONTROL_SIGN_M = 2.2          # m: a marker's width on the ground scale, kept between the pixel limits below
+CONTROL_SIDE_M = 3.2          # m right of the car's path, where every post stands
 STOP_SIGN_RED = (200, 24, 32)
 YIELD_RED = (210, 30, 40)
 LIGHT_HOUSING = (34, 36, 40)
@@ -2117,9 +2118,10 @@ class BirdsEyeRenderer(Widget):
     profile = self._path_profile(scene) if scene.path is not None else None
     return 0.0 if profile is None else math.atan(float(np.interp(x, profile[0], profile[2])))
 
-  def _lateral_at(self, scene, x: float) -> float:
+  def _lateral_at(self, scene, x: float, *, hold_ends: bool = False) -> float:
+    """The driving path's lateral offset at x; past its ends 0, or with hold_ends its nearest end."""
     profile = self._path_profile(scene) if scene.path is not None else None
-    if profile is None or x < profile[0][0] or x > profile[0][-1]:
+    if profile is None or not hold_ends and (x < profile[0][0] or x > profile[0][-1]):
       return 0.0
     return float(np.interp(x, profile[0], profile[1]))
 
@@ -2416,14 +2418,15 @@ class BirdsEyeRenderer(Widget):
     return 'green'
 
   def _traffic_controls(self, scene, rect, view) -> None:
-    """A stop sign, traffic light or yield sign on a post at the right road edge where the map has one on the car's
-    road. Nothing reports a light's colour, so within LIGHT_STATE_RANGE the light shows what the driving model does
+    """A stop sign, traffic light or yield sign on a post just right of the car's path where the map has one on the
+    car's road. Nothing reports a light's color, so within LIGHT_STATE_RANGE the light shows what the driving model does
     about it (light_state); beyond, or behind a lead, its lamps stay dim."""
     from openpilot.starpilot.navigation.building_tiles import STOP_SIGN, TRAFFIC_SIGNALS
     a = self.opacity * self._map_vis
     font = self._font_size(rect)
-    for cls, x, y, key in reversed(self._control_places(scene, view)):
-      foot = bem.car_to_widget(np.array([[x, y, 0.0]]), rect, view=view)[0]
+    for cls, x, _, key in reversed(self._control_places(scene, view)):
+      # Only the map's distance is used; its lateral spot depends on lane matching.
+      foot = bem.car_to_widget(np.array([[x, self._lateral_at(scene, x, hold_ends=True) + CONTROL_SIDE_M, 0.0]]), rect, view=view)[0]
       foot[0] = self._sign_x(('control', key), float(foot[0]))
       px = float(np.clip(CONTROL_SIGN_M / float(bem.meters_per_pixel(x, view)), 1.0 * font, 1.8 * font))
       post = 0.9 * px
