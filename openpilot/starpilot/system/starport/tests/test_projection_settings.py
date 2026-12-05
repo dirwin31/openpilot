@@ -399,6 +399,22 @@ class TestProjectionSettingsLayout(unittest.TestCase):
         self.assertGreaterEqual(dl.mode_btn.height, 64)
         self.assertLess(dl.title_rect.right, dl.mode_btn.x)
 
+  def test_toggles_and_tools_tabs_fit_the_header_at_every_aspect_ratio(self):
+    for w, h in ALL_VIEWPORTS:
+      for back in (False, True):
+        with self.subTest(viewport=(w, h), back=back):
+          dl = drawer_layout(w, h, has_subpages=True, has_back=back)
+          tabs = (dl.toggles_tab, dl.tools_tab)
+          self.assertGreater(dl.toggles_tab.x, dl.logo_rect.right)
+          self.assertEqual(dl.tools_tab.x, dl.toggles_tab.right)
+          next_control = dl.status_pill.x if dl.status_pill is not None else dl.mode_btn.x
+          self.assertLess(dl.tools_tab.right, dl.title_rect.right if dl.title_rect.width else next_control)
+          self.assertLess(dl.title_rect.right, next_control)
+          for tab in tabs:
+            self.assertGreaterEqual(tab.height, 64)
+            self.assertGreaterEqual(tab.y, dl.header.y)
+            self.assertLessEqual(tab.bottom, dl.header.bottom)
+
   def test_lane_strength_scaling_and_auto_step(self):
     row = {"id": "LaneCenteringStrength", "value": "100", "minimum": 60, "maximum": 150, "step": 10, "unit": "%",
            "displayScale": "lane-strength", "available": True}
@@ -550,6 +566,40 @@ class TestProjectionSettingsRuntime(unittest.TestCase):
     # Driving starts -> dismiss_onroad closes drawer immediately
     settings.dismiss_onroad()
     self.assertFalse(settings.is_open)
+
+  def test_tools_tab_puts_the_tools_in_the_second_row_and_remembers_each_tab(self):
+    settings, client, _, _, _, _ = self._make_settings((1920, 1080))
+    self.addCleanup(settings.close)
+    settings.open_drawer()
+    _drain(client)
+    settings.prepare()
+    toggles_page = settings._page_id
+    _, _, _, sec_chips, _ = settings._layout_for_snapshot(settings._snapshot)
+    self.assertNotIn("tools", [c.item_id for c in sec_chips])
+
+    dl = drawer_layout(1920, 1080, has_subpages=False, has_back=False)
+    _tap_rect(settings, dl.tools_tab)
+    _drain(client)
+    settings.prepare()
+    self.assertEqual(settings._page_id, "tool:models")
+    layout, _, _, sec_chips, sub_chips = settings._layout_for_snapshot(settings._snapshot)
+    self.assertEqual(layout.subpage_bar.height, 0)
+    self.assertEqual(sub_chips, [])
+    self.assertEqual(sec_chips[0].item_id, "tool:models")
+    music = next(c for c in sec_chips if c.item_id == "tool:music")
+    _tap_rect(settings, music.rect)
+    _drain(client)
+    settings.prepare()
+    self.assertEqual(settings._page_id, "tool:music")
+
+    _tap_rect(settings, dl.toggles_tab)
+    _drain(client)
+    settings.prepare()
+    self.assertEqual(settings._page_id, toggles_page)
+    _tap_rect(settings, dl.tools_tab)
+    _drain(client)
+    settings.prepare()
+    self.assertEqual(settings._page_id, "tool:music")
 
   def test_error_and_retry_flow(self):
     settings, client, transport, _, _, _ = self._make_settings((1920, 1080), fail=True)
