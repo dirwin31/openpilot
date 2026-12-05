@@ -37,6 +37,7 @@ from openpilot.starpilot.system.starport.projection_settings_layout import (
 
 TAP_SLOP = 24.0
 LOGO_SIZE = 68
+CARD_OUTLINE_PAD = 4
 
 
 class ProjectionSettings:
@@ -647,7 +648,8 @@ class ProjectionSettings:
         scroll_y=self._scroll_y,
       )
 
-    clipped = self._begin_clip(body)
+    # Room for the cards' outlines, which sit on the body's left and right edges.
+    clipped = self._begin_clip(Rect(body.x - CARD_OUTLINE_PAD, body.y, body.width + 2 * CARD_OUTLINE_PAD, body.height))
     try:
       for card in cards:
         if card.rect.bottom < body.y or card.rect.y > body.bottom:
