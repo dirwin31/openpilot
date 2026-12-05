@@ -136,13 +136,15 @@ class MiciMainLayout(Scroller):
         self._scroll_to(self._home_layout)
 
     # FIXME: these two pops can interrupt user interacting in the settings
+    in_use = device.touched_within(device.interactive_timeout)  # the Driving Interaction Timeout setting
     if ui_state.started and self._onroad_time_delay is not None and rl.get_time() - self._onroad_time_delay >= ONROAD_DELAY:
-      gui_app.pop_widgets_to(self, self._scroll_to_onroad_if_started)
+      if not in_use:
+        gui_app.pop_widgets_to(self, self._scroll_to_onroad_if_started)
       self._onroad_time_delay = None
 
     # When car leaves standstill, pop nav stack and scroll to onroad
     CS = ui_state.sm["carState"]
-    if ui_state.started and not CS.standstill and self._prev_standstill:
+    if ui_state.started and not CS.standstill and self._prev_standstill and not in_use:
       gui_app.pop_widgets_to(self, self._scroll_to_onroad_if_started)
     self._prev_standstill = CS.standstill
 

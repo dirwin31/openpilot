@@ -538,6 +538,7 @@ class Device:
   def __init__(self):
     self._ignition = False
     self._interaction_time: float = -1
+    self._last_touch: float = -1e9
     self._override_interactive_timeout: int | None = None
     self._interactive_timeout_callbacks: list[Callable] = []
     self._prev_timed_out = False
@@ -611,6 +612,9 @@ class Device:
     now = time.monotonic()
     self._interaction_time = now + self.interactive_timeout
     self._onroad_screen_off_at = now + 60 * self._display_preferences.screen_off_minutes
+
+  def touched_within(self, seconds: float) -> bool:
+    return time.monotonic() - self._last_touch < seconds
 
   def add_interactive_timeout_callback(self, callback: Callable):
     self._interactive_timeout_callbacks.append(callback)
@@ -697,6 +701,8 @@ class Device:
     ignition_changed = self._ignition != ui_state.ignition
     self._ignition = ui_state.ignition
     touched = any(ev.left_down for ev in gui_app.mouse_events)
+    if touched:
+      self._last_touch = time.monotonic()
     if not self._awake and touched:
       self._wake_touch_active = True
 
