@@ -40,6 +40,8 @@ MEDIA_SETUP, MEDIA_START, MEDIA_STOP, MEDIA_CONFIG, MEDIA_ACK = 0x8000, 0x8001, 
 VIDEO_FOCUS_REQUEST, VIDEO_FOCUS_NOTIFICATION = 0x8007, 0x8008
 INPUT_EVENT, INPUT_BINDING_REQUEST, INPUT_BINDING_RESPONSE = 0x8001, 0x8002, 0x8003
 SENSOR_START_REQUEST, SENSOR_START_RESPONSE, SENSOR_EVENT = 0x8001, 0x8002, 0x8003
+MIC_OPEN_REQUEST, MIC_OPEN_RESPONSE = 0x8005, 0x8006
+MIC_MAX_UNACKED = 10  # 50 ms blocks the phone may leave unacknowledged before the comma stops sending
 
 CODEC_PCM, CODEC_H264 = 1, 3
 AUDIO_SPEECH, AUDIO_SYSTEM, AUDIO_MEDIA = 1, 2, 3
@@ -59,6 +61,7 @@ class Channels:
   system_audio: int = 6
   bluetooth: int = 7
   navigation: int = 8
+  microphone: int = 9
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,8 @@ def service_discovery_response(cfg: HeadUnitConfig, ch: Channels = Channels()) -
   for channel, kind, rate, count in audio_sinks:
     sink = field(1, CODEC_PCM) + field(2, kind) + field(3, audio_config(rate, count))
     services.append(field(1, channel) + field(3, sink))
+  # Android Auto refuses a head unit with no microphone ("No audio/mic"), so one is offered; it stays silent.
+  services.append(field(1, ch.microphone) + field(5, field(1, CODEC_PCM) + field(2, audio_config(16000, 1))))
   if cfg.bluetooth_address:
     bluetooth = field(1, cfg.bluetooth_address) + field(2, 2) + field(2, 4)
     services.append(field(1, ch.bluetooth) + field(6, bluetooth))
@@ -146,6 +151,10 @@ class HeadUnitSession:
     self.notified = False
     self.phone_name = ""
     self.video_started = False
+    self.mic_open = False
+    self.mic_unacked = 0
+    self.mic_limit = MIC_MAX_UNACKED
+    self.mic_lock = threading.Lock()
 
   # ---- framing ---------------------------------------------------------------------------------------------
   def send(self, channel: int, kind: int, body: bytes = b"", *, encrypted: bool = True, control: bool = False) -> None:
@@ -280,6 +289,8 @@ class HeadUnitSession:
       handler = getattr(self.sink, "on_navigation", None)
       if handler is not None:
         handler(self, kind, data)
+    elif channel == self.ch.microphone:
+      self._microphone(kind, data)
     elif channel == self.ch.sensors:
       if kind == SENSOR_START_REQUEST:
         self.send(channel, SENSOR_START_RESPONSE, field(1, 0))
@@ -351,7 +362,34 @@ class HeadUnitSession:
     elif kind == MEDIA_STOP:
       self.sink.on_audio_stopped(name)
 
+  def _microphone(self, kind: int, data: bytes) -> None:
+    if kind == MIC_OPEN_REQUEST:
+      fields = parse_fields(data)
+      wanted = bool(one(fields, 1, 0))
+      with self.mic_lock:
+        self.mic_limit = one(fields, 4, 0) or MIC_MAX_UNACKED
+        self.mic_unacked = 0
+      self.send(self.ch.microphone, MIC_OPEN_RESPONSE, field(1, 0) + field(2, 0))
+      if wanted != self.mic_open:
+        self.mic_open = wanted
+        handler = getattr(self.sink, "on_microphone", None)
+        if handler is not None:
+          handler(self, wanted)
+    elif kind == MEDIA_ACK:
+      acked = max(1, one(parse_fields(data), 2, 1) or 1)
+      with self.mic_lock:
+        self.mic_unacked = max(0, self.mic_unacked - acked)
+
   # ---- to the phone ---------------------------------------------------------------------------------------
+  def send_microphone(self, pcm: bytes) -> bool:
+    """One block of 16 kHz mono PCM for the phone's open mic; False when it is closed or the phone is behind."""
+    with self.mic_lock:
+      if not self.mic_open or self.closed.is_set() or self.mic_unacked >= self.mic_limit:
+        return False
+      self.mic_unacked += 1
+    self.send(self.ch.microphone, MEDIA_DATA, struct.pack(">Q", time.monotonic_ns() // 1000) + pcm)
+    return True
+
   def send_touch(self, action: int, pointers: list[tuple[int, int, int]], action_index: int = 0) -> None:
     if self.ch.input in self.open_channels:
       self.send(self.ch.input, INPUT_EVENT, touch_event(action, pointers, action_index))
