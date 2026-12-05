@@ -10,6 +10,7 @@ turn message is used only for its road name, since its event/side numbering is n
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 import uuid
@@ -31,6 +32,15 @@ MAX_SESSIONS = 8  # per phone connection; the handoff refuses everything after 2
 # Lane shapes, left to right in the step's lane list.
 SHAPE_SIDES = {2: 'left', 3: 'right', 4: 'left', 5: 'right', 6: 'left', 7: 'right', 8: 'left', 9: 'right'}
 SIDED_TYPES = ('fork', 'off ramp', 'on ramp', 'merge')
+
+
+# Google Maps puts the exit before the road with two spaces ("76B  I-15 S"); a route shield has one ("589 W Sahara Ave").
+DESCRIPTION_EXIT = re.compile(r'^(?:exit\s+(\d{1,4}[A-Z]?)\b|(\d{1,4}[A-Z]?)\s{2,}\S)', re.IGNORECASE)
+
+
+def description_exit(description: str) -> str:
+  found = DESCRIPTION_EXIT.match(description.strip()) if description else None
+  return (found.group(1) or found.group(2)).upper() if found else ''
 
 
 def _maneuver_table() -> dict[int, tuple[str, str]]:
@@ -492,7 +502,8 @@ class CarPlayGuidance(HeadUnitGuidance):
             return
           maneuver_type, modifier = CARPLAY_MANEUVERS.get(kind, ('', ''))
           self.maneuvers[index] = {'maneuverType': maneuver_type, 'maneuverModifier': modifier,
-                                   'roadName': _iap_text(params.get(4)), 'exitNumber': _iap_text(params.get(13)),
+                                   'roadName': _iap_text(params.get(4)),
+                                   'exitNumber': _iap_text(params.get(13)) or description_exit(_iap_text(params.get(2))),
                                    'laneIndex': _iap_uint(params.get(12))}
           self._note('maneuver', index=index, appleType=kind, maneuverType=maneuver_type, modifier=modifier,
                      road=_iap_text(params.get(4)), description=_iap_text(params.get(2)), side=_iap_uint(params.get(8)))
