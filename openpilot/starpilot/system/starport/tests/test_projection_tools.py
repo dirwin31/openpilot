@@ -2,7 +2,7 @@ import pytest
 
 from openpilot.starpilot.system.starport import projection_tools as tools
 from openpilot.starpilot.system.starport.projection_settings_client import ProjectionSettingsClient
-from openpilot.starpilot.system.starport.projection_settings_layout import inline_choices, row_control
+from openpilot.starpilot.system.starport.projection_settings_layout import action_button_label, inline_choices, row_control
 
 MODELS = {"models": [{"value": "vega", "label": "Polaris Vega", "small": True, "selectable": True},
                      {"value": "vega2", "label": "Polaris Vega", "small": True, "selectable": True},
@@ -100,7 +100,9 @@ def test_tools_section_is_added_once():
   manifest = {"sections": [{"id": "device", "pages": [{"id": "power"}]}]}
   once = tools.with_tools(manifest)
   assert tools.with_tools(once)["sections"] == once["sections"]
-  assert [p["id"] for p in once["sections"][-1]["pages"]] == ["tool:models", "tool:music", "tool:phone", "tool:navigation", "tool:starport"]
+  assert [p["id"] for p in once["sections"][-1]["pages"]] == [
+    "tool:models", "tool:music", "tool:phone", "tool:navigation", "tool:starport", "tool:updates", "tool:networks", "tool:hotspot",
+    "tool:bluetooth", "tool:uniden"]
   assert tools.with_tools(None) is None
 
 
@@ -157,3 +159,80 @@ def test_client_shows_an_app_the_device_does_not_have():
   drain(client)
   rows = client.snapshot().page_data["rows"]
   assert [(row["label"], row["value"]) for row in rows] == [("Music", "Capability unavailable")]
+
+
+UPDATES = {"installed": {"displayVersion": "7.0.4", "branch": "Main", "commit": "41c81552adf13a9e"},
+           "operations": {"parked": True, "availableBranches": ["Main", "Dev"], "selectedTarget": "Main", "canSelect": True,
+                          "canCheck": True, "canFastUpdate": True, "canInstall": False, "canConfigure": True,
+                          "automaticDownloads": False, "reason": None, "request": {"action": "check", "state": "complete"}}}
+
+
+def test_updates_page_checks_updates_and_asks_before_restarting():
+  rows = rows_by_key(tools.updates_rows(UPDATES))
+  assert rows["check"]["repairValue"] == "run" and action_button_label(rows["check"]) == "Check"
+  assert rows["update"]["confirm"] and "restart" in rows["update"]["question"] and rows["restart"]["confirm"]
+  assert tools.updates_write(UPDATES, "update", "confirm") == ("/api/software/action", {"action": "update", "branch": "Main"})
+  assert tools.updates_write(UPDATES, "branch", "Dev") == ("/api/software/action", {"action": "select", "branch": "Dev"})
+  assert tools.updates_write(UPDATES, "automaticDownloads", "On") == \
+    ("/api/software/action", {"action": "preferences", "automaticDownloads": True, "expectedAutomaticDownloads": False})
+  assert tools.updates_write(UPDATES, "restart", "confirm") == ("/api/software/action", {"action": "restart", "confirmed": True})
+  ready = rows_by_key(tools.updates_rows({**UPDATES, "operations": {**UPDATES["operations"], "canInstall": True}}))
+  assert "install" in ready and "update" not in ready
+  driving = rows_by_key(tools.updates_rows({**UPDATES, "operations": {**UPDATES["operations"], "parked": False, "canCheck": False}}))
+  assert not driving["check"]["available"] and driving["check"]["reason"] == "Park the vehicle to update."
+
+
+def test_connection_pages_send_the_web_payloads():
+  networks = {"editable": True, "prefer": "wifi", "cellular": {"enabled": True}, "pauseHotspot": False,
+              "networks": [{"uuid": "u1", "name": "Home", "connected": False}, {"uuid": "u2", "name": "Phone", "connected": False}]}
+  assert rows_by_key(tools.networks_rows(networks))["network"]["choices"] == ["Not connected", "Home", "Phone"]
+  assert tools.networks_write(networks, "network", "Phone") == ("/api/galaxy/networks", {"action": "connect", "uuid": "u2"})
+  assert tools.networks_write(networks, "prefer", "Cellular") == ("/api/galaxy/networks", {"action": "prefer", "value": "cellular"})
+  hotspot = {"editable": True, "revision": "rv", "config": {"enabled": True, "ssid": "TheGalaxy", "password": "secret"}}
+  assert all("secret" not in str(row) for row in tools.hotspot_rows(hotspot))
+  assert tools.hotspot_write(hotspot, "enabled", "Off") == \
+    ("/api/galaxy/hotspot", {"revision": "rv", "config": {"enabled": False, "ssid": "TheGalaxy", "password": ""}})
+  bluetooth = {"parked": True, "powered": True, "devices": [{"address": "AA", "name": "Car", "paired": True, "connected": False},
+                                                            {"address": "BB", "name": "Nearby", "paired": False}]}
+  assert list(rows_by_key(tools.bluetooth_rows(bluetooth))) == ["power", "device:AA"]
+  assert tools.bluetooth_write(bluetooth, "device:AA", "On") == ("/api/bluetooth/action", {"operation": "connect", "address": "AA"})
+  uniden = {"config": {"enabled": True, "quiet_ride": True, "quiet_margin": 5, "frequency_rules": [{"uid": 1, "band": "K"}]}}
+  assert tools.uniden_write(uniden, "quiet_ride", "Off") == ("/api/bluetooth/uniden", {"operation": "configure", "config": {
+    "enabled": True, "quiet_ride": False, "quiet_margin": 5, "frequency_rules": [{"band": "K"}]}})
+
+
+class UpdatesTransport:
+  def __init__(self):
+    self.calls = []
+
+  def request(self, method, path, payload=None):
+    self.calls.append((method, path, payload))
+    if path == "/api/settings/pages/hub":
+      return 200, {"manifest": {"sections": []}, "settingsMode": "simple", "parked": True}
+    if path.startswith("/api/software/status"):
+      return 200, UPDATES
+    if path == "/api/software/action":
+      return 200, {}
+    return 404, {"error": "Capability unavailable"}
+
+
+def test_client_asks_before_a_tool_action_and_runs_it_once_confirmed():
+  transport = UpdatesTransport()
+  client = ProjectionSettingsClient(transport=transport, clock=lambda: 0.0, start_worker=False)
+  client.activate()
+  drain(client)
+  client.load_page("tool:updates")
+  drain(client)
+  rows = client.snapshot().page_data["rows"]
+  update = next(i for i, row in enumerate(rows) if row.get("key") == "update")
+  client.preview_confirm("tool:updates", "tool:updates", update, 0, "Update now")
+  drain(client)
+  assert "restart" in client.snapshot().pending_confirm["question"]
+  assert not any(call[1] == "/api/software/action" for call in transport.calls)
+  client.confirm_pending()
+  drain(client)
+  assert ("POST", "/api/software/action", {"action": "update", "branch": "Main"}) in transport.calls
+  check = next(i for i, row in enumerate(rows) if row.get("key") == "check")
+  client.commit_value("tool:updates", "tool:updates", check, "run", "Check for updates")
+  drain(client)
+  assert ("POST", "/api/software/action", {"action": "check"}) in transport.calls
