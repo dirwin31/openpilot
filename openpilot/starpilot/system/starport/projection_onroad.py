@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import time
 
 from openpilot.starpilot.system.starport.identity import EXPIRY_WARNING_DAYS
+from openpilot.starpilot.system.starport.projection_arrange import LayoutArranger
 from openpilot.starpilot.system.starport.projection_exit import ProjectionExit
 from openpilot.starpilot.system.starport.projection_geometry import FALLBACK_VIEWPORT
 from openpilot.starpilot.system.starport.projection_map_lease import MapLeaseWriter
@@ -193,6 +194,10 @@ class ProjectionOnroad:
   A road camera shown as birds-eye (``render_layer``, the legacy default) draws the birds-eye view in the camera's place.
   """
 
+  arranger: LayoutArranger | None = None  # set up in __init__
+  _arrange_notice: tuple[str, float] | None = None
+  _arrange_fallback = None
+
   def __init__(self, *, dependencies=None, viewport=None, customization=None, certificate_days=None, native_focus=None,
                layout_watcher=None, render_layer=False, reconnect_notice="", streaming: Callable[[], bool] | None = None,
                stream_lease_path: str | None = None):
@@ -208,6 +213,9 @@ class ProjectionOnroad:
     self._mode_label: str | None = None  # the drive's last known driving mode
     self._mode_engaged: bool | None = None
     self._mode_notice: tuple[str, int] | None = None  # (banner text, shown until)
+    self.arranger = LayoutArranger(self.width, self.height)
+    self._arrange_fallback = None  # the layout to show again if an arranged one is not saved
+    self._arrange_notice: tuple[str, float] | None = None
     self._base_customization = None
     self._projection_customization = None
     self._base_appearance = None
@@ -313,6 +321,8 @@ class ProjectionOnroad:
         self.settings = native.settings(native.rl, self.fonts, native.font_role, viewport,
                                         logo_loader=getattr(native, 'galaxy_logo', None))
         self._resources.callback(self.settings.close)
+        if isinstance(getattr(self.settings, 'local_actions', None), dict):
+          self.settings.local_actions["arrange"] = self._start_arrange
     except BaseException:
       self._resources.close()
       raise
@@ -786,6 +796,9 @@ class ProjectionOnroad:
         self._state = self._slc_input.present(self._state)
       self.onroad.render(self._state)
       self.fonts.draw('StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
+      if self.arranger is not None:
+        self.arranger.draw(self.native.rl, self.fonts, self.native.font_role)
+      self._draw_arrange_notice()
       if self.settings is not None and self.settings.is_open:
         if self._state.alert.size == 'none':
           self.settings.render()
@@ -795,6 +808,8 @@ class ProjectionOnroad:
         self._notification_toast(now_ns, alert=real_alert)
     else:
       self._state = None
+      if self.arranger is not None and self.arranger.active:
+        self._show_layout(self.arranger.stop())  # the widgets are only drawn while the car is on
       if self.favorites is not None:
         self.favorites.cancel()
       self._certificate_notice_until_ns = None  # the next drive shows the heads-up again
@@ -811,6 +826,7 @@ class ProjectionOnroad:
         self.settings.render()
       else:
         self._notification_toast(time.monotonic_ns())
+        self._draw_arrange_notice()
         self.exit.draw(self.exit.document_placement(self.customization))
         if self.settings is not None:
           self.settings.draw_gear()
@@ -886,10 +902,51 @@ class ProjectionOnroad:
       overlays['birds_eye'] = box(*area)
     return self.favorites.hit(x, y, state, overlays=overlays, map_owner=True)
 
+  def _start_arrange(self, status):
+    if not self.native.ui_state.started:
+      self._arrange_notice = ("Turn the car on to see the widgets, then arrange them", time.monotonic() + 3.0)
+    elif ((status or {}).get("document") or {}).get("canvas", {}).get("width") != self.width:
+      # Beside a phone screen the car shows a split layout; this arranges the full-screen one.
+      self._arrange_notice = ("Close the phone screen to arrange the full-screen layout", time.monotonic() + 3.0)
+    elif self.arranger.start(status):
+      self._show_layout(self.arranger.document)
+
+  def _show_layout(self, document):
+    """Draw a layout without saving it: the arranger's live preview, or the saved one back."""
+    if document is not None:
+      self.customization = document
+      self._base_customization = None
+
+  def _arranged(self, saved, message):
+    self._arrange_notice = (message, time.monotonic() + 3.0)
+    if not saved:
+      self._show_layout(self._arrange_fallback)
+    self._arrange_fallback = None
+
+  def _arrange_touch(self, kind, x, y):
+    choice = self.arranger.touch(kind, x, y)
+    if kind == 'move':
+      self._base_customization = None
+    if choice == 'cancel':
+      self._show_layout(self.arranger.stop())
+    elif choice == 'save' and self.settings is not None:
+      document, revision = self.arranger.document, self.arranger.revision
+      self._arrange_fallback = self.arranger.stop()
+      self._show_layout(document)  # stays up until the layout watcher brings the saved one
+      self.settings.client.save_layout(revision, document, self._arranged)
+
+  def _draw_arrange_notice(self):
+    notice = self._arrange_notice
+    if notice is not None and time.monotonic() < notice[1]:
+      self.fonts.draw(notice[0], self.native.font_role.MEDIUM, 40, 40, 40, self.native.rl.Color(255, 255, 255, 240))
+
   def handle_touches(self, events):
     placed = self.exit.document_placement(self.customization)
     for event in events:
       x, y = event.x * self.width, event.y * self.height
+      if self.arranger is not None and self.arranger.active:
+        self._arrange_touch(event.kind, x, y)
+        continue
       owner = self._touch_owner(x, y) if event.kind == 'down' else None
       def blocked(key, owner=owner, kind=event.kind):
         return kind == 'down' and owner is not None and owner != key
