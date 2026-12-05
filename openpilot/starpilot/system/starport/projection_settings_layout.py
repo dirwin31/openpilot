@@ -444,6 +444,11 @@ def slider_presets(row: dict) -> list[tuple[object, str]]:
   return result
 
 
+def inline_choices(row: dict) -> bool:
+  """Up to three short choices sit in the row as buttons; others open a picker."""
+  return len(row.get("choices") or ()) <= 3 and not row.get("picker")
+
+
 def show_default_button(row: dict) -> bool:
   if not row.get("resetAvailable") or row.get("page"):
     return False
@@ -512,7 +517,7 @@ def layout_cards(
 
     def stacked(row: dict) -> bool:
       ctrl = row_control(row)
-      return compact and (ctrl == "slider" or (ctrl == "select" and len(row.get("choices") or ()) <= 3))
+      return compact and (ctrl == "slider" or (ctrl == "select" and inline_choices(row)))
 
     row_h = max(216.0 if stacked(b_row) else 144.0 for _, b_row in batch)
 
@@ -555,7 +560,7 @@ def layout_cards(
           value_btn = Rect(plus_btn.x - 12.0 - val_w, btn_y, val_w, btn_h)
           minus_btn = Rect(value_btn.x - 12.0 - step_w, btn_y, step_w, btn_h)
       elif b_ctrl == "select":
-        if len(b_choices) <= 3:
+        if inline_choices(b_row):
           gaps = (len(b_choices) - 1) * 12.0
           if is_stacked:
             pill_w = (c_rect.width - 48.0 - gaps) / len(b_choices)
