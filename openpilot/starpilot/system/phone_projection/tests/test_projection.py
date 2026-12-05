@@ -568,3 +568,43 @@ def test_new_view_can_show_last_picture_without_new_phone_frame(monkeypatch):
     publisher.replay(0, reader)
     frame = view.recv(timeout_ms=100)
     assert frame is not None and frame.frame_id == 6 and bytes(frame.data)[0] == 6
+
+
+def test_carplay_prompts_spoken_on_the_media_stream_use_the_guidance_channel():
+  from openpilot.starpilot.system.phone_projection.audio import is_guidance
+  from openpilot.starpilot.system.phone_projection.carplay_runner import CarPlayRunner, phone_speaking, speech_stream
+
+  def modes(entity, mode):
+    return {"appStates": [{"entity": 0, "appStateID": 2}, {"entity": entity, "speechMode": mode, "appStateID": 1}]}
+
+  assert phone_speaking(modes(1, 1)) is True
+  assert phone_speaking(modes(1, 2)) is False and phone_speaking(modes(0, -1)) is False
+  assert phone_speaking({"appStates": [{"appStateID": 3, "entity": 1}]}) is None
+  assert is_guidance(speech_stream("media", True)) and not is_guidance(speech_stream("media", False))
+  assert speech_stream("telephony", True) == "carplay-telephony"
+
+  writes, stops, events = [], [], []
+
+  class Audio:
+    def write(self, name, rate, channels, pcm):
+      writes.append(name)
+
+    def stop(self, name):
+      stops.append(name)
+
+  class Trace:
+    def event(self, name, **values):
+      events.append((name, values))
+
+  runner = CarPlayRunner.__new__(CarPlayRunner)
+  runner.ctx = type("Ctx", (), {"audio": Audio(), "log": print})()
+  runner.trace, runner.link, runner.speaking, runner.audio_routes = Trace(), None, False, {}
+  runner.on_audio("media", 48000, 2, b"m")
+  runner.on_command("modesChanged", modes(1, 1))
+  runner.on_audio("media", 48000, 2, b"p")
+  runner.on_command("modesChanged", modes(0, -1))
+  runner.on_audio("media", 48000, 2, b"m")
+  assert writes == ["carplay-media", "carplay-speech", "carplay-media"]
+  assert [v["to"] for n, v in events if n == "audio_route"] == writes
+  runner.on_audio_stopped("media")
+  assert stops == ["carplay-media", "carplay-speech"]
