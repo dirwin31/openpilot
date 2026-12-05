@@ -243,6 +243,25 @@ class IapTunnel:
       conn.close()
 
 
+def describe(value, depth: int = 0):
+  """A plist value for the log: byte strings (keys, nonces) shown only by length, long values cut short."""
+  if isinstance(value, (bytes, bytearray)):
+    return f"<{len(value)} bytes>"
+  if isinstance(value, dict) and depth < 4:
+    return {str(k): describe(v, depth + 1) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+  if isinstance(value, (list, tuple)) and depth < 4:
+    return [describe(v, depth + 1) for v in value[:16]]
+  text = str(value)
+  return text if len(text) <= 120 else text[:120] + "…"
+
+
+def rtp_summary(packet: bytes) -> str:
+  if len(packet) < RTP_HEADER:
+    return f"{len(packet)} bytes (short)"
+  version, payload_type = packet[0] >> 6, packet[1] & 0x7F
+  return f"{len(packet)} bytes v{version} pt={payload_type} marker={packet[1] >> 7} seq={int.from_bytes(packet[2:4], 'big')}"
+
+
 def pcm_format(bits: int) -> tuple[int, int] | None:
   for mask, fmt in PCM_FORMATS.items():
     if bits & mask:
@@ -276,11 +295,14 @@ class AudioStream:
     self.control.bind((host, 0))
     self.port, self.control_port = self.data.getsockname()[1], self.control.getsockname()[1]
     self.closed = threading.Event()
-    self.packets = self.failures = 0
+    self.packets = self.failures = self.control_packets = 0
     threading.Thread(target=self._run, name="carplay-audio", daemon=True).start()
     threading.Thread(target=self._drain, name="carplay-rtcp", daemon=True).start()
 
   def close(self) -> None:
+    if not self.closed.is_set():
+      counts = f"{self.packets} packets, {self.failures} undecryptable, {self.control_packets} control packets"
+      self.log(f"carplay audio {self.audio_type}: closed after {counts}")
     self.closed.set()
     for sock in (self.data, self.control):
       try:
@@ -291,16 +313,21 @@ class AudioStream:
   def _drain(self) -> None:
     while not self.closed.is_set():
       try:
-        self.control.recv(2048)
+        packet, sender = self.control.recvfrom(2048)
       except OSError:
         return
+      self.control_packets += 1
+      if self.control_packets <= 3:
+        self.log(f"carplay audio {self.audio_type}: control packet from {sender[0]}:{sender[1]} {rtp_summary(packet)}")
 
   def _run(self) -> None:
     while not self.closed.is_set():
       try:
-        packet = self.data.recv(4096)
+        packet, sender = self.data.recvfrom(4096)
       except OSError:
         return
+      if self.packets + self.failures == 0:
+        self.log(f"carplay audio {self.audio_type}: first data packet from {sender[0]}:{sender[1]} {rtp_summary(packet)}")
       pcm = open_audio_packet(self.key, packet)
       if pcm is None:
         self.failures += 1
@@ -413,6 +440,8 @@ class AirPlaySession:
     if req.method == "SETUP":
       return self._setup(req)
     if req.method in ("SET_PARAMETER", "GET_PARAMETER", "FLUSH", "OPTIONS"):
+      if req.body and req.method != "OPTIONS":
+        self.log(f"airplay {req.method} {self._body_summary(req)}")
       return 200, b"", None
     if req.method == "RECORD":
       self.log("airplay RECORD: session active")
@@ -440,13 +469,20 @@ class AirPlaySession:
       return 200, b"", None
     return 200, b"", None
 
+  @staticmethod
+  def _body_summary(req: Request) -> str:
+    try:
+      return str(describe(plistlib.loads(req.body)))[:600]
+    except Exception:
+      return req.body[:200].decode(errors="replace").replace("\r\n", " | ")
+
   def _setup(self, req: Request) -> tuple[int, bytes, str | None]:
     body = plistlib.loads(req.body)
     if "streams" in body:
       result = []
       for stream in body["streams"]:
         kind = int(stream.get("type", -1))
-        self.log(f"airplay SETUP stream type={kind} keys={sorted(stream.keys())}")
+        self.log(f"airplay SETUP stream type={kind} {describe(stream)}")
         if kind == STREAM_MAIN_SCREEN and self.pair_verify.shared:
           connection_id = unsigned(stream.get("streamConnectionID", 0))
           key = hkdf(self.pair_verify.shared, f"DataStream-Salt{connection_id}".encode(),
@@ -476,6 +512,7 @@ class AirPlaySession:
       return 200, plistlib.dumps({"streams": result}, fmt=plistlib.FMT_BINARY), PLIST
     self.log(f"airplay SETUP session name={body.get('name')!r} model={body.get('model')!r} "
              f"features={body.get('features')}")
+    self.log(f"airplay SETUP session {str(describe(body))[:1200]}")
     self.timing = Timing(self.host)
     peer_timing = int(body.get("timingPort", 0) or 0)
     if peer_timing:
