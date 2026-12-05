@@ -12,6 +12,7 @@ from openpilot.starpilot.system.phone_projection.bluez import android_candidates
 from openpilot.starpilot.system.phone_projection.guidance import HeadUnitGuidance
 from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog
 from openpilot.starpilot.system.phone_projection.ipc import Touch
+from openpilot.starpilot.system.phone_projection.microphone import MicrophoneFeed
 from openpilot.starpilot.system.phone_projection.layout import android_crop, android_density, android_margins, android_mode
 from openpilot.starpilot.system.phone_projection.runtime import HOTSPOT_ADDRESS, Context, TouchTracker, hotspot
 from openpilot.starpilot.system.phone_projection.video import ANDROID_STREAM, VideoPipe
@@ -26,11 +27,13 @@ class AndroidAutoRunner:
   kind = "android"
 
   def __init__(self, ctx: Context, *, hotspot_source=hotspot, listen_address: str = HOTSPOT_ADDRESS, port: int = AAP_PORT,
-               session_factory=HeadUnitSession, guidance_factory=None):
+               session_factory=HeadUnitSession, guidance_factory=None, microphone_factory=None):
     self.ctx, self.hotspot_source, self.listen_address, self.port = ctx, hotspot_source, listen_address, port
     self.session_factory = session_factory
     self.guidance_factory = guidance_factory or (lambda: HeadUnitGuidance(log=self.ctx.log))
     self.guidance: HeadUnitGuidance | None = None
+    self.microphone_factory = microphone_factory or (lambda send: MicrophoneFeed(send, log=self.ctx.log))
+    self.microphone: MicrophoneFeed | None = None
     self.trace: GuidanceLog | None = None
     self.trace_factory = lambda phone: GuidanceLog(phone, prefix="android", first_rx_event="nav_first_rx",
                                                    guidance_messages=("0x8004", "0x8005", "0x8006", "0x8007"))
@@ -242,6 +245,15 @@ class AndroidAutoRunner:
       guidance = self.guidance
     guidance.handle(kind, data)
 
+  def on_microphone(self, session, open_: bool) -> None:
+    """The phone opened or closed its mic (voice, calls): feed it the comma's microphone while open."""
+    with self.lock:
+      if self.session is not session:
+        return
+      old, self.microphone = self.microphone, (self.microphone_factory(session.send_microphone).start() if open_ else None)
+    if old is not None:
+      old.stop()
+
   def on_session_note(self, session, event: str, /, **fields) -> None:
     """Session events worth having in the drive log: the phone's name, the navigation channel, navigation focus."""
     trace = self.trace
@@ -255,6 +267,9 @@ class AndroidAutoRunner:
       pipe, self.pipe, self.session = self.pipe, None, None
       guidance, self.guidance = self.guidance, None
       trace, self.trace = self.trace, None
+      microphone, self.microphone = self.microphone, None
+    if microphone is not None:
+      microphone.stop()
     if guidance is not None:
       guidance.close()
     if trace is not None:
