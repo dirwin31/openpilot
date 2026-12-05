@@ -412,6 +412,12 @@ class TestProjectionSettingsLayout(unittest.TestCase):
     self.assertEqual(step_numeric(vol_auto, -1), 100)
     self.assertTrue(any(val == "Auto" for val, _ in slider_presets(vol)))
 
+  def test_toggle_track_and_knob_are_fully_round(self):
+    roundness = ProjectionSettings._roundness
+    self.assertEqual(roundness(None, Rect(0, 0, 116, 64), 32.0), 1.0)
+    self.assertEqual(roundness(None, Rect(0, 0, 48, 48), 24.0), 1.0)
+    self.assertAlmostEqual(roundness(None, Rect(0, 0, 200, 80), 20.0), 0.5)
+
   def test_rounding_matches_galaxy_web_half_up(self):
     for minimum, display, saved in ((50, 2, 63), (50, 4, 88), (60, 2, 70), (60, 7, 120), (30, 2, 48)):
       row = {"value": "100", "minimum": minimum, "maximum": 150, "step": 1, "displayScale": "lane-strength"}
