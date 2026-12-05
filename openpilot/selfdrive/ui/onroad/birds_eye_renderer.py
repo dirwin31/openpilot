@@ -263,7 +263,9 @@ EXIT_LOOKAHEAD_M = (300.0, 1600.0)
 MAP_LANE_ALPHA = 0.6          # lane lines added from mapd's lane count, beside the model's: fainter, as inferred
 MAP_LANE_PROB = 0.3           # a model lane line this likely counts as a lane the model already shows
 MAP_LANE_AT = 20.0            # m ahead where the room between the model's outer lines and the road edges is measured
-CONTROL_RANGE = (4.0, 100.0)  # m ahead a stop sign, traffic light or yield sign from the map is shown
+CONTROL_RANGE = (-1.0, 100.0)  # m ahead of the bumper a stop sign, traffic light or yield sign from the map is shown
+CONTROL_STOPPED_NEAR = -4.0   # m: the near limit while stopped
+CONTROL_STOPPED_SPEED = 0.5   # m/s
 CONTROL_ON_ROAD = 3.0         # m: only those this near a map line heading the car's way (MAP_MATCH_ANGLE): a side
                               # street's stop sign sits on the side street, before the crossing
 CONTROL_PATH_Y = 10.0         # m: and only this near the driving path at that distance (not a cross street or parallel road)
@@ -2373,6 +2375,8 @@ class BirdsEyeRenderer(Widget):
     self._control_masks = {key: value for key, value in self._control_masks.items() if key in live}
     found = []
     far = min(CONTROL_RANGE[1], view.x_max)
+    stopped = scene.v_ego is not None and scene.v_ego < CONTROL_STOPPED_SPEED
+    near = (CONTROL_STOPPED_NEAR if stopped else CONTROL_RANGE[0]) + EGO_FRONT
     for mesh, pose in tiles:
       controls = getattr(mesh, 'controls', None)
       if pose is None or controls is None or not len(controls):
@@ -2385,7 +2389,7 @@ class BirdsEyeRenderer(Widget):
       on_road = held[2]
       xy = to_car(controls[:, 1:3], *pose, lateral, turn)
       for index, (cls, (x, y), ok) in enumerate(zip(controls[:, 0].astype(int), xy, on_road, strict=True)):
-        if ok and CONTROL_RANGE[0] + EGO_FRONT < x < far and abs(y - self._lateral_at(scene, x)) <= CONTROL_PATH_Y:
+        if ok and near < x < far and abs(y - self._lateral_at(scene, x, hold_ends=True)) <= CONTROL_PATH_Y:
           found.append((float(x), int(cls), float(y), (id(mesh), index)))
     out: list = []
     for x, cls, y, key in sorted(found):

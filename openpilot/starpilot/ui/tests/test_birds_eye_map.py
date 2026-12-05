@@ -374,3 +374,30 @@ def test_traffic_control_posts_stand_beside_the_cars_path_wherever_the_map_put_t
     monkeypatch.setattr(view, '_control_places', lambda scene, v, lateral=lateral: [(STOP_SIGN, 30.0, lateral, ('m', 0))])
     view._traffic_controls(view.scene, rect, reference)
   assert len(posts) == 3 and max(posts) - min(posts) <= 1
+
+
+def test_stop_sign_stays_up_while_the_car_waits_at_it():
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  from openpilot.starpilot.navigation.building_tiles import STOP_SIGN
+  road = np.array([(-50.0, 0.0), (99.0, 0.0)])
+  anchor = bm.Anchor(0.0, 0.0, 1.0, ((STREET, road),), bm.segments_of([(STREET, road)]))
+  view, _ = _renderer_with_scene()
+  view.scene.edges = []
+  view.scene.v_ego = 10.0
+  view._map_alignment(view.scene, [(anchor, (0.0, 0.0, 0.0))])
+
+  def shown(north):
+    mesh = SimpleNamespace(controls=np.array([(STOP_SIGN, north, 0.0)], dtype=np.float32))
+
+    class Underlay:
+      def buildings(self):
+        return [(mesh, (0.0, 0.0, 0.0))]
+    view.map_underlay, view._map_vis, view._map_shift = Underlay(), 1.0, (0.0, 0.0)
+    view._control_masks.clear()
+    return bool(view._control_places(view.scene, view.view_config()))
+
+  assert shown(3.5), 'two meters past the bumper, rolling up to the line'
+  view.scene.v_ego = 0.0
+  assert shown(3.5) and shown(-1.0), 'stopped at it, even where GPS puts it a little behind the bumper'
+  view.scene.v_ego = 10.0
+  assert not shown(-1.0), 'driven past'
