@@ -356,7 +356,7 @@ class ProjectionSettings:
       if circle is not None:
         circle(int(cx - r * 0.5), int(cy + r * 0.62), max(2, int(r * 0.2)), color)
         circle(int(cx + r * 0.5), int(cy + r * 0.62), max(2, int(r * 0.2)), color)
-    elif kind == "apps":
+    elif kind == "tools":
       side = r * 0.78
       for dx in (-1, 1):
         for dy in (-1, 1):
