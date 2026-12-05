@@ -20,7 +20,7 @@ MAX_RESPONSE_BYTES = 512 * 1024
 REQUEST_TIMEOUT_S = 10.0
 POLL_INTERVAL_S = 2.5
 TOAST_DURATION_S = 2.4
-WRITE_COMMANDS = frozenset(("commit_value", "reset_default", "confirm_pending", "set_mode"))
+WRITE_COMMANDS = frozenset(("commit_value", "reset_default", "confirm_pending", "set_mode", "save_layout"))
 MODES = ("simple", "advanced")
 
 
@@ -265,6 +265,10 @@ class ProjectionSettingsClient:
       self._commands.append(("set_mode", {"mode": mode}))
       self._cond.notify_all()
 
+  def save_layout(self, revision: str, document: dict, done: Callable[[bool, str], None]) -> None:
+    """Save an arranged StarPort layout; done(saved, message) runs on the worker thread."""
+    self._enqueue("save_layout", revision=revision, document=document, done=done)
+
   def preview_sound(self, key: str) -> None:
     self._enqueue("preview_sound", key=key)
 
@@ -359,6 +363,8 @@ class ProjectionSettingsClient:
         self._do_set_mode(payload["mode"])
       elif cmd == "preview_sound":
         self._do_preview_sound(payload["key"])
+      elif cmd == "save_layout":
+        self._do_save_layout(payload)
     except PermissionError:
       with self._lock:
         self._update_snapshot(status="error", error="Local Galaxy authentication unavailable.")
@@ -573,6 +579,16 @@ class ProjectionSettingsClient:
     else:
       with self._lock:
         self._update_snapshot(status="ready", toast=self._toast("Could not switch mode", "error"))
+
+  def _do_save_layout(self, payload: dict) -> None:
+    done = payload["done"]
+    try:
+      status, result = self._transport.request("POST", "/api/starport/layout",
+                                               {"revision": payload["revision"], "document": payload["document"]})
+    except (OSError, ValueError, RuntimeError, http.client.HTTPException):
+      done(False, "Could not reach Galaxy")
+      return
+    done(status == 200, "Layout saved" if status == 200 else str(result.get("error") or "Layout could not be saved"))
 
   def _do_preview_sound(self, key: str) -> None:
     status, data = self._transport.request("POST", "/api/sounds/preview", {"key": key})
