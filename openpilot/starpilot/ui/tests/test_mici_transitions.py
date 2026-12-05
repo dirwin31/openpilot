@@ -22,6 +22,9 @@ def navigation(monkeypatch):
   monkeypatch.setattr(main, 'ui_state', ui)
   monkeypatch.setattr(main, 'gui_app', gui)
   monkeypatch.setattr(main.rl, 'get_time', lambda: clock[0])
+  touching = [False]
+  windows = []
+  monkeypatch.setattr(main, 'device', NS(interactive_timeout=15, touched_within=lambda seconds: windows.append(seconds) or touching[0]))
   view = object.__new__(main.MiciMainLayout)
   view._prev_onroad = False
   view._prev_standstill = False
@@ -31,7 +34,7 @@ def navigation(monkeypatch):
   monkeypatch.setattr(view, '_car_onroad_layout', object(), raising=False)
   monkeypatch.setattr(view, '_body_onroad_layout', object(), raising=False)
   view._scroll_to = Mock()
-  return NS(view=view, ui=ui, gui=gui, clock=clock, callbacks=callbacks)
+  return NS(view=view, ui=ui, gui=gui, clock=clock, callbacks=callbacks, touching=touching, windows=windows)
 
 
 def test_quick_onroad_offroad_cancels_pending_navigation(navigation):
@@ -279,3 +282,21 @@ def test_compact_home_wakes_once_when_visible_and_after_a_long_ignition_stop(mon
   draw.reset_mock()
   page._render(visible)
   assert [call.args[1].a for call in draw.call_args_list] == [255, 255]
+
+
+def test_driving_off_or_starting_does_not_close_a_menu_being_tapped(navigation):
+  n = navigation
+  n.touching[0] = True
+  n.ui.started = True
+  n.view._handle_transitions()
+  n.clock[0] = 3.0
+  n.view._handle_transitions()  # the delayed onroad redirect is dropped, not postponed
+  n.view._prev_standstill = True
+  n.ui.sm['carState'].standstill = False
+  n.view._handle_transitions()
+  n.gui.pop_widgets_to.assert_not_called()
+  assert set(n.windows) == {15}, 'the grace is the Driving Interaction Timeout setting'
+  n.touching[0] = False
+  n.view._prev_standstill = True
+  n.view._handle_transitions()
+  assert n.gui.pop_widgets_to.call_count == 1
