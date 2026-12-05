@@ -391,6 +391,29 @@ def uniden_write(status: dict, key: str, value) -> tuple[str, dict]:
   return "/api/bluetooth/uniden", {"operation": "configure", "config": config}
 
 
+# The car screen's layout
+
+def layout_rows(status: dict) -> list[dict]:
+  editable = bool(status.get("editable"))
+  held = "" if editable else str(status.get("reason") or "Park the vehicle to change the layout.")
+  labels = (status.get("metadata") or {}).get("widgets") or {}
+  widgets = (status.get("document") or {}).get("widgets") or {}
+  rows = [button("arrange", "Arrange widgets", "Arrange", available=editable,
+                 reason=held or "With the car on and parked, drag widgets around the car screen, then save.") | {"localAction": "arrange"}]
+  rows += [switch("widget:" + key, str(meta.get("label") or key), (widgets.get(key) or {}).get("enabled"), available=editable, reason=held)
+           for key, meta in labels.items() if key in widgets]
+  return rows
+
+
+def layout_write(status: dict, key: str, value) -> tuple[str, dict]:
+  document = status.get("document") or {}
+  widget = key.removeprefix("widget:")
+  if not key.startswith("widget:") or widget not in (document.get("widgets") or {}):
+    raise ValueError("Unknown layout setting")
+  widgets = {**document["widgets"], widget: {**document["widgets"][widget], "enabled": _on(value)}}
+  return "/api/starport/layout", {"revision": status.get("revision"), "document": {**document, "widgets": widgets}}
+
+
 # StarPort: read-only here, since turning it off from the car would drop this screen
 
 def starport_rows(status: dict) -> list[dict]:
@@ -422,6 +445,7 @@ TOOLS = (
   Tool("music", "Music", "Spotify and phone music.", "/api/spotify/setup", music_rows, music_write),
   Tool("phone", "Phone Screen", "CarPlay and Android Auto from your phone.", "/api/phone-projection", phone_rows, phone_write),
   Tool("navigation", "Navigation", "Route options.", "/api/navigation/status", navigation_rows, navigation_write),
+  Tool("layout", "Layout", "Car screen widgets.", "/api/starport/layout", layout_rows, layout_write),
   Tool("starport", "StarPort", "Connection status.", "/api/starport/setup", starport_rows, starport_write),
   Tool("updates", "Updates", "Software branch and updates.", "/api/software/status?history=0", updates_rows, updates_write),
   Tool("networks", "Networks", "Wi-Fi and cellular data.", "/api/galaxy/networks", networks_rows, networks_write),
