@@ -59,6 +59,7 @@ class ProjectionSettings:
     self.width, self.height = viewport
     self.client = client if client is not None else ProjectionSettingsClient()
     self._owns_client = client is None
+    self.local_actions: dict = {}  # a tool row's localAction -> callback(tool status), run on the car screen itself
     self._logo_loader = logo_loader
     self._logo_texture = None
     self._logo_tried = False
@@ -1217,7 +1218,11 @@ class ProjectionSettings:
         self.client.load_page(self._page_id)
         return
       if avail and card.control == "action" and card.action_btn is not None and card.action_btn.contains(x, y):
-        if row.get("confirm"):
+        if (local := self.local_actions.get(row.get("localAction"))) is not None:
+          status = (snap.page_data or {}).get("toolStatus")
+          self.close_drawer()
+          local(status)
+        elif row.get("confirm"):
           self.client.preview_confirm(page_id, view_id, card.row_index, 0, str(row.get("label") or ""))
         elif row.get("repairValue"):
           self.client.commit_value(page_id, view_id, card.row_index, row["repairValue"], str(row.get("label") or ""))

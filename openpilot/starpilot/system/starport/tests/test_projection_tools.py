@@ -101,7 +101,7 @@ def test_tools_section_is_added_once():
   once = tools.with_tools(manifest)
   assert tools.with_tools(once)["sections"] == once["sections"]
   assert [p["id"] for p in once["sections"][-1]["pages"]] == [
-    "tool:models", "tool:music", "tool:phone", "tool:navigation", "tool:starport", "tool:updates", "tool:networks", "tool:hotspot",
+    "tool:models", "tool:music", "tool:phone", "tool:navigation", "tool:layout", "tool:starport", "tool:updates", "tool:networks", "tool:hotspot",
     "tool:bluetooth", "tool:uniden"]
   assert tools.with_tools(None) is None
 
@@ -236,3 +236,15 @@ def test_client_asks_before_a_tool_action_and_runs_it_once_confirmed():
   client.commit_value("tool:updates", "tool:updates", check, "run", "Check for updates")
   drain(client)
   assert ("POST", "/api/software/action", {"action": "check"}) in transport.calls
+
+
+def test_client_saves_an_arranged_layout():
+  transport = UpdatesTransport()
+  client = ProjectionSettingsClient(transport=transport, clock=lambda: 0.0, start_worker=False)
+  client.activate()
+  drain(client)
+  results = []
+  client.save_layout("r1", {"widgets": {}}, lambda saved, message: results.append((saved, message)))
+  drain(client)
+  assert ("POST", "/api/starport/layout", {"revision": "r1", "document": {"widgets": {}}}) in transport.calls
+  assert results == [(False, "Capability unavailable")]
