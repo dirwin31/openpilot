@@ -356,6 +356,12 @@ class ProjectionSettings:
       if circle is not None:
         circle(int(cx - r * 0.5), int(cy + r * 0.62), max(2, int(r * 0.2)), color)
         circle(int(cx + r * 0.5), int(cy + r * 0.62), max(2, int(r * 0.2)), color)
+    elif kind == "apps":
+      side = r * 0.78
+      for dx in (-1, 1):
+        for dy in (-1, 1):
+          self._draw_box(Rect(cx + dx * side * 0.6 - side / 2.0, cy + dy * side * 0.6 - side / 2.0, side * 0.9, side * 0.9),
+                         rl.Color(0, 0, 0, 0), color, radius=4, thick=t * 0.8)
     elif kind == "close":
       if line is not None and vec is not None:
         line(vec(cx - r * 0.65, cy - r * 0.65), vec(cx + r * 0.65, cy + r * 0.65), t, color)
