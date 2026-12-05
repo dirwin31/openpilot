@@ -34,6 +34,12 @@ def readout(label: str, value, reason: str = "") -> dict:
   return {"label": label, "value": str(value), "status": True, "available": False, "reason": reason}
 
 
+def button(key: str, label: str, text: str, *, question: str = "", available: bool = True, reason: str = "") -> dict:
+  """A one-tap action; with a question it asks first."""
+  row = {"key": key, "label": label, "button": text, "available": available, "reason": reason}
+  return {**row, "confirm": True, "question": question} if question else {**row, "repairValue": "run"}
+
+
 def _on(value) -> bool:
   return value == "On"
 
@@ -241,6 +247,150 @@ def navigation_write(status: dict, key: str, value) -> tuple[str, dict]:
   return "/api/navigation/action", {"action": "configure", "revision": status.get("revision"), "patch": patch}
 
 
+# Software updates
+
+def updates_rows(status: dict) -> list[dict]:
+  installed, ops = status.get("installed") or {}, status.get("operations") or {}
+  parked = bool(ops.get("parked"))
+  held = "Park the vehicle to update." if not parked else str(ops.get("reason") or "")
+  request = ops.get("request") or {}
+  progress = ops.get("progress") or {}
+  state = (f"{request.get('action', '')} {request.get('state', '')}".strip().capitalize() or "Idle").replace("Check complete", "Checked")
+  detail = progress.get("detail") or (request.get("error") if request.get("state") == "failed" else "") or str(ops.get("reason") or "")
+  branches = [b for b in ops.get("availableBranches") or [] if isinstance(b, str)]
+  target = str(ops.get("selectedTarget") or installed.get("branch") or "")
+  rows = [readout("Installed", installed.get("displayVersion") or "Unknown",
+                  " · ".join(str(part) for part in (installed.get("branch"), str(installed.get("commit") or "")[:8]) if part)),
+          readout("Updater", state, detail),
+          select("branch", "Update branch", target, branches if target in branches else [target, *branches], picker=True,
+                 available=bool(ops.get("canSelect")), reason=held or "The branch updates come from."),
+          button("check", "Check for updates", "Check", available=bool(ops.get("canCheck")), reason=held)]
+  if ops.get("canInstall"):
+    rows.append(button("install", "Install the downloaded update", "Install", available=parked,
+                       question=f"Restart the comma to install the update for {target}?", reason=held))
+  else:
+    rows.append(button("update", "Update now", "Update", available=bool(ops.get("canFastUpdate")),
+                       question=f"Install the latest {target} and restart the comma?", reason=held))
+  rows.append(switch("automaticDownloads", "Automatic downloads", ops.get("automaticDownloads"),
+                     available=bool(ops.get("canConfigure")), reason=held))
+  rows.append(button("restart", "Restart the comma", "Restart", available=parked, question="Restart the comma now?",
+                     reason="" if parked else held))
+  return rows
+
+
+def updates_write(status: dict, key: str, value) -> tuple[str, dict]:
+  installed, ops = status.get("installed") or {}, status.get("operations") or {}
+  target = ops.get("selectedTarget") or installed.get("branch")
+  if key == "branch":
+    return "/api/software/action", {"action": "select", "branch": value}
+  if key == "check":
+    return "/api/software/action", {"action": "check"}
+  if key in ("install", "update"):
+    return "/api/software/action", {"action": key, "branch": target}
+  if key == "automaticDownloads":
+    return "/api/software/action", {"action": "preferences", "automaticDownloads": _on(value),
+                                    "expectedAutomaticDownloads": ops.get("automaticDownloads")}
+  if key == "restart":
+    return "/api/software/action", {"action": "restart", "confirmed": True}
+  raise ValueError("Unknown update setting")
+
+
+# Networks and hotspot
+
+PREFER = {"wifi": "Wi-Fi", "cellular": "Cellular"}
+
+
+def networks_rows(status: dict) -> list[dict]:
+  editable = bool(status.get("editable"))
+  saved = {str(n.get("name") or n["uuid"]): n for n in status.get("networks") or []}
+  joined = next((name for name, n in saved.items() if n.get("connected")), "")
+  rows = [select("prefer", "Prefer", PREFER.get(status.get("prefer"), "Wi-Fi"), list(PREFER.values()), available=editable),
+          switch("cellular", "Cellular data", (status.get("cellular") or {}).get("enabled"), available=editable),
+          switch("pauseHotspot", "Pause the hotspot on Wi-Fi", status.get("pauseHotspot"), available=editable)]
+  if saved:
+    names = list(saved) if joined else ["Not connected", *saved]
+    rows.append(select("network", "Wi-Fi network", joined or "Not connected", names, picker=True, available=editable,
+                       reason="Join a saved network. Add new ones in Galaxy."))
+  cellular = status.get("cellular") or {}
+  if cellular.get("operator"):
+    rows.append(readout("Cellular", f"{cellular['operator']} · {'connected' if cellular.get('connected') else 'not connected'}"))
+  return rows
+
+
+def networks_write(status: dict, key: str, value) -> tuple[str, dict]:
+  if key == "prefer":
+    return "/api/galaxy/networks", {"action": "prefer", "value": "cellular" if value == "Cellular" else "wifi"}
+  if key in ("cellular", "pauseHotspot"):
+    return "/api/galaxy/networks", {"action": key, "value": _on(value)}
+  if key == "network":
+    network = next((n for n in status.get("networks") or [] if str(n.get("name") or n["uuid"]) == value), None)
+    if network is None:
+      raise ValueError("Choose a saved network")
+    return "/api/galaxy/networks", {"action": "connect", "uuid": network["uuid"]}
+  raise ValueError("Unknown network setting")
+
+
+def hotspot_rows(status: dict) -> list[dict]:
+  config = status.get("config") or {}
+  return [switch("enabled", "Galaxy hotspot", config.get("enabled"), available=bool(status.get("editable")),
+                 reason="Park the vehicle to change the hotspot." if not status.get("editable") else ""),
+          readout("Network", config.get("ssid") or "Unknown"),
+          readout("State", str(status.get("reason") or status.get("state") or "Unknown").replace("_", " "))]
+
+
+def hotspot_write(status: dict, key: str, value) -> tuple[str, dict]:
+  if key != "enabled":
+    raise ValueError("Unknown hotspot setting")
+  config = {**(status.get("config") or {}), "enabled": _on(value), "password": ""}  # an empty password keeps the saved one
+  return "/api/galaxy/hotspot", {"revision": status.get("revision"), "config": config}
+
+
+# Bluetooth and Uniden
+
+def bluetooth_rows(status: dict) -> list[dict]:
+  parked, powered = bool(status.get("parked")), bool(status.get("powered"))
+  held = "" if parked else "Park the vehicle to change Bluetooth."
+  rows = [switch("power", "Bluetooth", powered, available=parked, reason=held)]
+  for device in status.get("devices") or []:
+    if device.get("paired"):
+      rows.append(switch("device:" + device["address"], str(device.get("name") or device["address"]), device.get("connected"),
+                         available=parked and powered, reason=held))
+  return rows
+
+
+def bluetooth_write(status: dict, key: str, value) -> tuple[str, dict]:
+  if key == "power":
+    return "/api/bluetooth/action", {"operation": "power", "enabled": _on(value)}
+  if key.startswith("device:"):
+    return "/api/bluetooth/action", {"operation": "connect" if _on(value) else "disconnect", "address": key.removeprefix("device:")}
+  raise ValueError("Unknown Bluetooth setting")
+
+
+UNIDEN_SWITCHES = (("enabled", "Uniden detector"), ("auto_mute", "Auto mute"), ("quiet_ride", "Quiet ride"),
+                   ("auto_learn", "Auto learn lockouts"), ("timed_mute", "Timed mute"))
+
+
+def uniden_rows(status: dict) -> list[dict]:
+  config = status.get("config") or {}
+  rows = [switch(key, label, config.get(key)) for key, label in UNIDEN_SWITCHES if key in config]
+  if "quiet_margin" in config:
+    rows.append(slider("quiet_margin", "Quiet ride margin", config["quiet_margin"], 0, 20, 1, available=bool(config.get("quiet_ride"))))
+  rows.append(readout("Detector", "Connected" if status.get("connected") else str(status.get("error") or "Not connected")))
+  return rows
+
+
+def uniden_write(status: dict, key: str, value) -> tuple[str, dict]:
+  config = dict(status.get("config") or {})
+  if key in dict(UNIDEN_SWITCHES):
+    config[key] = _on(value)
+  elif key == "quiet_margin":
+    config[key] = int(float(value))
+  else:
+    raise ValueError("Unknown Uniden setting")
+  config["frequency_rules"] = [{k: v for k, v in rule.items() if k != "uid"} for rule in config.get("frequency_rules") or []]
+  return "/api/bluetooth/uniden", {"operation": "configure", "config": config}
+
+
 # StarPort: read-only here, since turning it off from the car would drop this screen
 
 def starport_rows(status: dict) -> list[dict]:
@@ -264,6 +414,7 @@ class Tool:
   path: str
   rows: Callable[[dict], list[dict]]
   write: Callable[[dict, str, object], tuple[str, dict]]
+  read: dict | None = None  # a POST body for a status that is read by POST
 
 
 TOOLS = (
@@ -272,6 +423,11 @@ TOOLS = (
   Tool("phone", "Phone Screen", "CarPlay and Android Auto from your phone.", "/api/phone-projection", phone_rows, phone_write),
   Tool("navigation", "Navigation", "Route options.", "/api/navigation/status", navigation_rows, navigation_write),
   Tool("starport", "StarPort", "Connection status.", "/api/starport/setup", starport_rows, starport_write),
+  Tool("updates", "Updates", "Software branch and updates.", "/api/software/status?history=0", updates_rows, updates_write),
+  Tool("networks", "Networks", "Wi-Fi and cellular data.", "/api/galaxy/networks", networks_rows, networks_write),
+  Tool("hotspot", "Hotspot", "The Galaxy Wi-Fi hotspot.", "/api/galaxy/hotspot", hotspot_rows, hotspot_write),
+  Tool("bluetooth", "Bluetooth", "Bluetooth power and saved devices.", "/api/bluetooth/status", bluetooth_rows, bluetooth_write),
+  Tool("uniden", "Uniden", "Radar detector preferences.", "/api/bluetooth/uniden", uniden_rows, uniden_write, read={"operation": "status"}),
 )
 BY_PAGE = {PREFIX + tool.id: tool for tool in TOOLS}
 
