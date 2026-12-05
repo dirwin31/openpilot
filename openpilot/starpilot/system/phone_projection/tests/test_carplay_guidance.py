@@ -249,3 +249,18 @@ def test_lane_set_and_exit_reach_navigation_card(unit):
                                   {'active': True, 'directions': ['straight', 'slightRight'], 'activeDirection': 'slightRight'}]
   guidance.handle_frame(g.ROUTE_GUIDANCE_UPDATE, Body().u8(18, 0).encode())
   assert 'lanes' not in read_phone_navigation(time.monotonic_ns(), path)
+
+
+def test_google_maps_exit_in_the_description_reaches_navigation_card(unit):
+  assert g.description_exit('76B  I-15 S') == '76B' and g.description_exit('Exit 42a') == '42A'
+  assert g.description_exit('589 W Sahara Ave') == '' and g.description_exit('US-95 South') == ''
+  assert g.description_exit('95') == '' and g.description_exit('') == ''
+  guidance, path = unit
+  guidance.handle_frame(g.ROUTE_GUIDANCE_MANEUVER_UPDATE,
+                        Body().u16(1, 1).u8(3, 23).string(2, '76B  I-15 S').string(4, 'I-15 S').encode())
+  guidance.handle_frame(*route(current=[1], distance=900))
+  now = time.monotonic_ns()
+  phone = read_phone_navigation(now, path)
+  assert phone['exitNumber'] == '76B'
+  instruction = select_navigation({'status': 'noDestination'}, phone, now_ns=now, drive_id=now - 1)['instruction']
+  assert instruction['text'] == 'Exit 76B · I-15 S'
