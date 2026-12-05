@@ -258,6 +258,8 @@ ROUTE_ALPHA = 190             # the navigation route over the map
 ROUTE_WIDTH, ROUTE_STEP, ROUTE_MARGIN = 4.0, 2.0, 0.3  # m: its width, point spacing, and how far it may tuck under the road edge
 EXIT_SIGN = (0, 112, 74)      # the green of a highway exit sign
 MANEUVER_LOOKAHEAD_S = 8.0
+EXIT_LOOKAHEAD_S = 30.0  # s ahead an exit sign appears, within EXIT_LOOKAHEAD_M
+EXIT_LOOKAHEAD_M = (300.0, 1600.0)
 MAP_LANE_ALPHA = 0.6          # lane lines added from mapd's lane count, beside the model's: fainter, as inferred
 MAP_LANE_PROB = 0.3           # a model lane line this likely counts as a lane the model already shows
 MAP_LANE_AT = 20.0            # m ahead where the room between the model's outer lines and the road edges is measured
@@ -1010,6 +1012,7 @@ class ManeuverProgress(NamedTuple):
   distance: float
   target: float
   horizon: float
+  exit_horizon: float = 0.0
 
 
 class RoadDraw(NamedTuple):
@@ -2253,18 +2256,21 @@ class BirdsEyeRenderer(Widget):
     old = self._maneuver
     if old is None or key != old.key or not 0 <= now - old.at < 1 or raw - old.observed > max(30., 2 * speed):
       distance = target = raw
-      horizon = 0.
+      horizon = exit_horizon = 0.
       self._maneuver_pin = None
     else:
       dt = now - old.at
-      horizon = old.horizon
+      horizon, exit_horizon = old.horizon, old.exit_horizon
       target = raw if raw != old.observed else max(0., old.target - speed * dt)
       predicted = max(0., old.distance - speed * dt)
       distance = predicted + (target - predicted) * -math.expm1(-dt / 0.45)
     lookahead = max(15., MANEUVER_LOOKAHEAD_S * speed) if speed > 0.5 else 55.
     if not horizon and distance <= lookahead:
       horizon = lookahead
-    self._maneuver = ManeuverProgress(key, now, raw, distance, target, horizon)
+    exit_lookahead = float(np.clip(EXIT_LOOKAHEAD_S * speed, *EXIT_LOOKAHEAD_M))
+    if not exit_horizon and 0.5 < distance <= exit_lookahead:
+      exit_horizon = distance  # enters at the far edge of the view
+    self._maneuver = ManeuverProgress(key, now, raw, distance, target, horizon, exit_horizon)
 
   def _turn_chevrons(self, rect, view):
     """Draw four rounded violet chevrons at the navigation turn."""
@@ -2307,10 +2313,23 @@ class BirdsEyeRenderer(Widget):
     if self._maneuver is None:
       return
     distance = self._maneuver.distance
-    horizon = self._maneuver.horizon
+    horizon = self._maneuver.exit_horizon
     if not horizon or distance <= 0.5:
       return
-    x = EGO_FRONT + distance * min(1., (view.x_max - EGO_FRONT) / horizon)
+    text = f"EXIT {number}" if number else "EXIT"
+    size = self._font_size(rect) * SUBLABEL_SCALE
+    w, h = self.text.measure(text, size)
+    pad, post = 0.35 * h, 0.9 * h
+    # Scale the distance into the road where the whole sign fits on screen.
+    tall = post + h + 2 * pad + max(2.0, h / 10) + 6
+    near, far = EGO_FRONT, view.x_max
+    for _ in range(14):
+      mid = (near + far) / 2
+      if float(bem.car_to_widget(np.array([[mid, 0.0, 0.0]]), rect, view=view)[0][1]) - tall >= rect.y:
+        near = mid
+      else:
+        far = mid
+    x = EGO_FRONT + distance * min(1., max(near - EGO_FRONT, 1.0) / horizon)
     side = -1 if (nav_bend(nav.modifier) or 1.0) < 0 else 1
     edge = scene.edges[0 if side < 0 else 1] if len(scene.edges) == 2 else None
     y = bem.lateral_at(scene.grid, edge, x, math.nan) if edge is not None else math.nan
@@ -2318,10 +2337,6 @@ class BirdsEyeRenderer(Widget):
       y = self._lateral_at(scene, x) + side * 6.0
     foot = bem.car_to_widget(np.array([[x, y + side * 1.0, 0.0]]), rect, view=view)[0]
     foot[0] = self._sign_x(('exit', number, side), float(foot[0]))
-    text = f"EXIT {number}" if number else "EXIT"
-    size = self._font_size(rect) * SUBLABEL_SCALE
-    w, h = self.text.measure(text, size)
-    pad, post = 0.35 * h, 0.9 * h
     box = rl.Rectangle(float(foot[0]) - w / 2 - pad, float(foot[1]) - post - h - 2 * pad, w + 2 * pad, h + 2 * pad)
     box.x = float(np.clip(box.x, rect.x + 3, rect.x + rect.width - box.width - 3))
     box.y = max(box.y, rect.y + 6)
