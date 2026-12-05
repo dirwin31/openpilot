@@ -11,7 +11,7 @@ import threading
 import time
 from urllib.parse import quote
 
-from openpilot.starpilot.system.starport import projection_apps
+from openpilot.starpilot.system.starport import projection_tools
 
 
 LOCAL_HOST = "127.0.0.1"
@@ -377,7 +377,7 @@ class ProjectionSettingsClient:
       with self._lock:
         self._update_snapshot(status="error", error=str(data.get("error") or "Galaxy settings unavailable."))
       return
-    manifest = projection_apps.with_apps(data.get("manifest"))
+    manifest = projection_tools.with_tools(data.get("manifest"))
     mode = _mode(data.get("settingsMode"))
     with self._lock:
       target_page = self._desired_page_id or self._snapshot.page_id or _first_visible_page_id(manifest, mode)
@@ -394,8 +394,8 @@ class ProjectionSettingsClient:
       self._do_load_page(target_page, quiet=False)
 
   def _do_load_page(self, page_id: str, *, quiet: bool) -> None:
-    if projection_apps.is_app_page(page_id):
-      self._do_load_app_page(page_id, quiet=quiet)
+    if projection_tools.is_tool_page(page_id):
+      self._do_load_tool_page(page_id, quiet=quiet)
       return
     status, data = self._transport.request("GET", f"/api/settings/pages/{quote(page_id, safe='')}")
     if status != 200:
@@ -419,22 +419,22 @@ class ProjectionSettingsClient:
         error="",
       )
 
-  def _do_load_app_page(self, page_id: str, *, quiet: bool) -> None:
-    app = projection_apps.BY_PAGE[page_id]
-    status, data = self._transport.request("GET", app.path)
+  def _do_load_tool_page(self, page_id: str, *, quiet: bool) -> None:
+    tool = projection_tools.BY_PAGE[page_id]
+    status, data = self._transport.request("GET", tool.path)
     with self._lock:
       if self._desired_page_id and self._desired_page_id != page_id:
         return
       if status != 200 and quiet and self._snapshot.page_data is not None:
         return
       if status == 200:
-        page_data = projection_apps.page(page_id, data, self._snapshot.parked)
+        page_data = projection_tools.page(page_id, data, self._snapshot.parked)
       else:
-        page_data = {"page": page_id, "view": page_id, "title": app.title, "subtitle": app.subtitle, "parked": self._snapshot.parked,
-                     "rows": [projection_apps.readout(app.title, str(data.get("error") or "Unavailable"))]}
+        page_data = {"page": page_id, "view": page_id, "title": tool.title, "subtitle": tool.subtitle, "parked": self._snapshot.parked,
+                     "rows": [projection_tools.readout(tool.title, str(data.get("error") or "Unavailable"))]}
       self._update_snapshot(status="ready", page_id=page_id, page_data=page_data, error="")
 
-  def _do_commit_app(self, payload: dict) -> None:
+  def _do_commit_tool(self, payload: dict) -> None:
     page_id, label = payload["page_id"], payload.get("label") or "Setting"
     with self._lock:
       page_data = self._snapshot.page_data
@@ -442,7 +442,7 @@ class ProjectionSettingsClient:
       self._do_load_page(page_id, quiet=False)
       return
     try:
-      path, body = projection_apps.write(page_data, payload["row_index"], payload["value"])
+      path, body = projection_tools.write(page_data, payload["row_index"], payload["value"])
     except ValueError as error:
       with self._lock:
         self._update_snapshot(status="ready", toast=self._toast(str(error), "error"))
@@ -504,8 +504,8 @@ class ProjectionSettingsClient:
 
   def _do_commit_value(self, payload: dict) -> None:
     page_id = payload["page_id"]
-    if projection_apps.is_app_page(page_id):
-      self._do_commit_app(payload)
+    if projection_tools.is_tool_page(page_id):
+      self._do_commit_tool(payload)
       return
     body = {"view": payload["view_id"], "row": payload["row_index"], "value": payload["value"]}
     preview = self._preview("/api/settings/preview", page_id, body, "Cannot update setting")

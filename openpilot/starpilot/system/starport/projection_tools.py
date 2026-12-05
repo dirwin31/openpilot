@@ -1,12 +1,12 @@
-"""Galaxy app pages for the StarPort settings drawer: each app's main controls as drawer rows, saved through its own web API."""
+"""Galaxy tool pages for the StarPort settings drawer: each tool's main controls as drawer rows, saved through its own web API."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
 
-PREFIX = "app:"
-SECTION = {"id": "apps", "label": "Apps", "shortLabel": "Apps", "icon": "apps"}
+PREFIX = "tool:"
+SECTION = {"id": "tools", "label": "Tools", "shortLabel": "Tools", "icon": "tools"}
 OFF_ON = ["Off", "On"]
 JETLINK_MODES = {"off": "Off", "usb": "USB", "ios": "iPhone"}
 SIDES = {"left": "Left", "right": "Right"}
@@ -218,7 +218,7 @@ def starport_write(status: dict, key: str, value) -> tuple[str, dict]:
 
 
 @dataclass(frozen=True)
-class App:
+class Tool:
   id: str
   title: str
   subtitle: str
@@ -227,39 +227,39 @@ class App:
   write: Callable[[dict, str, object], tuple[str, dict]]
 
 
-APPS = (
-  App("models", "Models", "Driving model and JetLink.", "/api/models/manager", models_rows, models_write),
-  App("music", "Music", "Spotify and phone music.", "/api/spotify/setup", music_rows, music_write),
-  App("phone", "Phone Screen", "CarPlay and Android Auto from your phone.", "/api/phone-projection", phone_rows, phone_write),
-  App("navigation", "Navigation", "Route options.", "/api/navigation/status", navigation_rows, navigation_write),
-  App("starport", "StarPort", "Connection status.", "/api/starport/setup", starport_rows, starport_write),
+TOOLS = (
+  Tool("models", "Models", "Driving model and JetLink.", "/api/models/manager", models_rows, models_write),
+  Tool("music", "Music", "Spotify and phone music.", "/api/spotify/setup", music_rows, music_write),
+  Tool("phone", "Phone Screen", "CarPlay and Android Auto from your phone.", "/api/phone-projection", phone_rows, phone_write),
+  Tool("navigation", "Navigation", "Route options.", "/api/navigation/status", navigation_rows, navigation_write),
+  Tool("starport", "StarPort", "Connection status.", "/api/starport/setup", starport_rows, starport_write),
 )
-BY_PAGE = {PREFIX + app.id: app for app in APPS}
+BY_PAGE = {PREFIX + tool.id: tool for tool in TOOLS}
 
 
-def is_app_page(page_id: str) -> bool:
+def is_tool_page(page_id: str) -> bool:
   return page_id in BY_PAGE
 
 
-def with_apps(manifest: dict | None) -> dict | None:
-  """The Galaxy manifest with an Apps section listing every app page."""
+def with_tools(manifest: dict | None) -> dict | None:
+  """The Galaxy manifest with a Tools section listing every tool page."""
   if manifest is None:
     return None
-  pages = [{"id": PREFIX + app.id, "title": app.title, "levels": ["simple"]} for app in APPS]
+  pages = [{"id": PREFIX + tool.id, "title": tool.title, "levels": ["simple"]} for tool in TOOLS]
   sections = [s for s in manifest.get("sections", []) if s.get("id") != SECTION["id"]]
   return {**manifest, "sections": [*sections, {**SECTION, "pages": pages}]}
 
 
 def page(page_id: str, status: dict, parked: bool) -> dict:
-  app = BY_PAGE[page_id]
-  rows = app.rows(status)
-  return {"page": page_id, "view": page_id, "title": app.title, "subtitle": app.subtitle, "parked": parked, "rows": rows,
-          "appStatus": status}
+  tool = BY_PAGE[page_id]
+  rows = tool.rows(status)
+  return {"page": page_id, "view": page_id, "title": tool.title, "subtitle": tool.subtitle, "parked": parked, "rows": rows,
+          "toolStatus": status}
 
 
 def write(page_data: dict, row_index: int, value) -> tuple[str, dict]:
-  app = BY_PAGE[page_data["page"]]
+  tool = BY_PAGE[page_data["page"]]
   rows = page_data.get("rows") or []
   if not 0 <= row_index < len(rows) or not rows[row_index].get("key") or not rows[row_index].get("available"):
     raise ValueError("This setting is unavailable")
-  return app.write(page_data.get("appStatus") or {}, rows[row_index]["key"], value)
+  return tool.write(page_data.get("toolStatus") or {}, rows[row_index]["key"], value)
