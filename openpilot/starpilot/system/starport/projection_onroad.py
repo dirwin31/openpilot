@@ -857,10 +857,42 @@ class ProjectionOnroad:
     from openpilot.starpilot.system.starport.projection_layout import touch_widget_at
     return self.customization is not None and touch_widget_at(self.customization, x, y)
 
+  def _touch_owner(self, x, y):
+    """The touch widget drawn topmost at (x, y), or None when there is nothing to arbitrate."""
+    state = self._state
+    if self.favorites is None or state is None or not self.native.ui_state.started:
+      return None
+    def box(left, top, width, height):
+      return SimpleNamespace(x=left, y=top, width=width, height=height)
+    overlays = {}
+    if (uniden := getattr(self.onroad, 'uniden', None)) is not None and hasattr(uniden, 'hit_rect'):
+      if (card := uniden.hit_rect(state)) is not None:
+        overlays['uniden_alerts'] = box(*card)
+    if self._slc_input is not None and hasattr(state, 'speed_limit'):
+      from openpilot.starpilot.ui.onroad_state import slc_controls, speed_limit_bounds
+      profile = self.native.profile.LARGE
+      rects = [box(c.bounds[0], c.bounds[1], c.bounds[2] - c.bounds[0], c.bounds[3] - c.bounds[1])
+               for c in slc_controls(profile, self._slc_input.present(state))]
+      if (sign := speed_limit_bounds(profile, state)) is not None:
+        rects.append(box(sign[0], sign[1], sign[2] - sign[0], sign[3] - sign[1]))
+      if rects:
+        overlays['cruise_limits'] = rects
+    if self.now_playing_touch is not None:
+      from openpilot.starpilot.ui.onroad_now_playing import card_layout
+      placed = state.customization['layouts']['large'].get('now_playing')
+      if (shape := card_layout(placed, self.onroad.now_playing.showing(), state.viewport_width)) is not None:
+        overlays['now_playing'] = shape[0]
+    if not self.render_layer and (area := self._birds_eye_rect()) is not None:
+      overlays['birds_eye'] = box(*area)
+    return self.favorites.hit(x, y, state, overlays=overlays, map_owner=True)
+
   def handle_touches(self, events):
     placed = self.exit.document_placement(self.customization)
     for event in events:
       x, y = event.x * self.width, event.y * self.height
+      owner = self._touch_owner(x, y) if event.kind == 'down' else None
+      def blocked(key, owner=owner, kind=event.kind):
+        return kind == 'down' and owner is not None and owner != key
       if self.settings is not None and self.settings.is_open:
         self.settings.touch(event.kind, x, y)
         if self.favorites is not None:
@@ -874,20 +906,22 @@ class ProjectionOnroad:
         if self.favorites is not None:
           self.favorites.cancel()
         continue
-      if getattr(self.onroad, 'uniden', None) and self.onroad.uniden.touch(event.kind, x, y, self._state):
+      if getattr(self.onroad, 'uniden', None) and not blocked('uniden_alerts') and self.onroad.uniden.touch(event.kind, x, y, self._state):
         if self.favorites is not None:
           self.favorites.cancel()
         continue
-      if self._slc_touch(event.kind, x, y):
+      if blocked('cruise_limits') and self._slc_input is not None:
+        self._slc_input.cancel()
+      elif self._slc_touch(event.kind, x, y):
         if self.favorites is not None:
           self.favorites.cancel()
         continue
-      if self._now_playing_touch(event.kind, x, y):
+      if not blocked('now_playing') and self._now_playing_touch(event.kind, x, y):
         if self.favorites is not None:
           self.favorites.cancel()
         continue
       # After the card: the view may lie under it (always in full display), and the card keeps its taps.
-      if self._birds_eye_touch(event.kind, x, y):
+      if not blocked('birds_eye') and self._birds_eye_touch(event.kind, x, y):
         if self.favorites is not None:
           self.favorites.cancel()
         continue

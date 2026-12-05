@@ -543,15 +543,24 @@ class UnidenWidget:
       if arrows:
         direction_arrows(x + arrow_x, y + cy, item['direction'], tone, 15)
 
-  def touch(self, kind, x, y, state):
-    p, data = self.placement(state), self.feed.snapshot()
+  def _card(self, state, data):
+    """(x, y, width, height) of the alert card while it takes taps, else None."""
+    p = self.placement(state)
     config = {**data.get('config', {}), **(p or {})}
     shown = shown_alerts(data.get('alerts', []), data.get('config', {}))
-    valid = (p is not None and time.monotonic() < self.visible_until and data.get('connected') and
-             data.get('can_mute') and bool(shown))
+    if not (p is not None and time.monotonic() < self.visible_until and data.get('connected') and data.get('can_mute') and shown):
+      return None
     scale = card_scale(config)
     width, height = (side * scale for side in card_size(shown))
-    inside = valid and p['x'] <= x <= p['x'] + width and p['y'] <= y <= p['y'] + height
+    return p['x'], p['y'], width, height
+
+  def hit_rect(self, state):
+    return self._card(state, self.feed.snapshot())
+
+  def touch(self, kind, x, y, state):
+    data = self.feed.snapshot()
+    card = self._card(state, data)
+    inside = card is not None and card[0] <= x <= card[0] + card[2] and card[1] <= y <= card[1] + card[3]
     key = (data.get('address'), alert_key(data.get('alerts', [])))
     if kind == 'down':
       self.pressed = (key, x, y, time.monotonic()) if inside else None
