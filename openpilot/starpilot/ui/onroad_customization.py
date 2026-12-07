@@ -657,6 +657,12 @@ def validate_document(value):
     fields.add(streaming_blackout.FIELD)
     if type(value[streaming_blackout.FIELD]) is not bool:
       raise ValueError('Invalid black screen while streaming choice')
+  if streaming_blackout.SCREEN_OFF_FIELD in value:
+    fields.add(streaming_blackout.SCREEN_OFF_FIELD)
+    if type(value[streaming_blackout.SCREEN_OFF_FIELD]) is not bool:
+      raise ValueError('Invalid screen off while streaming choice')
+  if value.get(streaming_blackout.FIELD) is True and value.get(streaming_blackout.SCREEN_OFF_FIELD) is True:
+    raise ValueError('Choose black screen or screen off while streaming, not both')
   if set(value) != fields:
     raise ValueError("Invalid customization fields")
   palette, layouts = value["palette"], value["layouts"]
@@ -911,6 +917,8 @@ def validate_document(value):
     result[drive_render.FIELD] = value[drive_render.FIELD]
   if streaming_blackout.FIELD in value:
     result[streaming_blackout.FIELD] = value[streaming_blackout.FIELD]
+  if streaming_blackout.SCREEN_OFF_FIELD in value:
+    result[streaming_blackout.SCREEN_OFF_FIELD] = value[streaming_blackout.SCREEN_OFF_FIELD]
   if value['version'] < 10:
     migrate_large_sign_layout(result['layouts']['large'], PROFILES['large']['bounds'], extra_height=sources_extent(result))
   if value['version'] < 8:
