@@ -321,12 +321,14 @@ def main():
   owner = NavigationOwner()
   runtime = RouteRuntime(owner)
   from openpilot.common.params import Params
-  from openpilot.starpilot.navigation.phone import GuidanceHold, RouteAgreement, boot_offset_ns, read_phone_navigation, select_navigation, write_verdict
+  from openpilot.starpilot.navigation.phone import (GuidanceHold, GuidanceLog, RouteAgreement, boot_offset_ns, read_phone_navigation,
+                                                    select_navigation, write_verdict)
   from openpilot.starpilot.navigation.notification import LocalMapCorroborator
   params = Params()
   local_map = LocalMapCorroborator()
   agreement = RouteAgreement()
   hold = GuidanceHold()
+  guidance_log = GuidanceLog()
   last_reason = None
   verdict_due = 0
   last_phone_gps = None
@@ -364,6 +366,8 @@ def main():
           if not phone_enabled:
             hold = GuidanceHold()
           phone = hold.update(read_phone_navigation(now), now) if phone_enabled else None
+          if (sent := guidance_log.update(phone)) is not None:
+            cloudlog.event('phoneGuidance', **sent)
           corroborate(local_map, sm, phone, drive_id, now, boot_offset_ns() if phone is not None else 0)
           diagnostics = {}
           value = select_navigation(value, phone, now_ns=now, drive_id=drive_id, official_active=official_active,

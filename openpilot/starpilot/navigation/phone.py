@@ -195,6 +195,26 @@ class GuidanceHold:
     return self.value
 
 
+LOGGED_FIELDS = tuple(sorted(FIELDS - {'ageMs', 'destination', 'ancsLink'}))   # no destination or iPhone link identity
+
+
+class GuidanceLog:
+  """What the phone sent, once per update, for the drive log: replays then see the phone's own distance and road,
+  not only what navigationd made of them. Heartbeats repeat an update and are not logged again."""
+  def __init__(self):
+    self.key = None
+
+  def update(self, phone):
+    key = None if phone is None else (phone['session'], phone['sequence'], phone['active'], phone['observed'])
+    if key == self.key:
+      return None
+    self.key = key
+    if phone is None:
+      return {'active': False}
+    return {**{field: phone[field] for field in LOGGED_FIELDS if field in phone},
+            'observed': phone['observed'], 'received': phone['received']}
+
+
 def phone_navigation_status(now_ns=None, path=None):
   now_ns = time.monotonic_ns() if now_ns is None else now_ns
   value = _read(path or handoff_path())

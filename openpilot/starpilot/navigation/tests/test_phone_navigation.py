@@ -370,3 +370,21 @@ def test_unconfirmed_distance_counts_down_and_ends_once_passed(stream):
   ended = select_navigation(base(), phone, now_ns=NOW, drive_id=DRIVE, diagnostics=diagnostics,
                             local_map=Aligned('mapNoNearbyJunction', driven=171.))
   assert ended['status'] == 'noDestination' and diagnostics['reason'] == 'passedManeuver'
+
+
+def test_guidance_log_records_each_phone_update_once_without_destination():
+  from openpilot.starpilot.navigation.phone import GuidanceLog
+  log = GuidanceLog()
+  sent = {'session': 's', 'sequence': 3, 'active': True, 'ageMs': 120, 'instruction': 'Turn left onto W Grand Teton Dr',
+          'maneuverType': 'turn', 'maneuverModifier': 'left', 'distanceMeters': 152, 'roadName': 'W Grand Teton Dr',
+          'destination': 'Home', 'ancsLink': 'a' * 32, 'source': 'carPlay', 'observed': 5, 'received': 6}
+  logged = log.update(sent)
+  assert logged == {'active': True, 'distanceMeters': 152, 'instruction': 'Turn left onto W Grand Teton Dr', 'maneuverModifier': 'left',
+                    'maneuverType': 'turn', 'roadName': 'W Grand Teton Dr', 'sequence': 3, 'session': 's', 'source': 'carPlay',
+                    'observed': 5, 'received': 6}
+  # A heartbeat (same update, newer receipt) is not logged again; the next update is.
+  assert log.update({**sent, 'received': 9, 'ageMs': 900}) is None
+  assert log.update({**sent, 'sequence': 4, 'distanceMeters': 15, 'observed': 7, 'received': 8})['distanceMeters'] == 15
+  # Guidance ending is logged once.
+  assert log.update(None) == {'active': False}
+  assert log.update(None) is None
