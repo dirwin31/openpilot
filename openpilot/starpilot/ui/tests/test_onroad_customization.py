@@ -81,7 +81,7 @@ def test_v12_layout_that_hid_speed_limit_actions_makes_room_for_the_sign_chooser
   old['version'] = 12
   for layout in old['layouts'].values():
     layout['speed_limit_actions'] = {'x': 0, 'y': 0, 'enabled': False}
-  old['layouts']['large']['cruise_limits']['y'] = 882
+  old['layouts']['large']['cruise_limits'].update(x=500, y=882)
   old['layouts']['compact']['speed_limit'].update(x=358, y=108)
   updated = validate_document(old)
   assert updated['layouts']['large']['cruise_limits'] == default_document()['layouts']['large']['cruise_limits']
@@ -180,7 +180,7 @@ def test_sources_keep_the_card_on_screen_without_changing_input(version, separat
   document = default_document()
   document.update(version=version, speedSources=True, speedSourcesCard=separate)
   if lower:
-    document['layouts']['large']['cruise_limits']['y'] = 690
+    document['layouts']['large']['cruise_limits'].update(x=500, y=690)
   before = copy.deepcopy(document)
   saved = validate_document(document)
   card = saved['layouts']['large']['cruise_limits']
@@ -434,6 +434,7 @@ def test_duplicate_key_cannot_apply_otherwise_valid_placement():
 @pytest.mark.parametrize('sources', [False, True])
 def test_v9_large_sign_migration_preserves_customizations_and_clamps_bottom_edge(sources):
   from copy import deepcopy
+  from openpilot.starpilot.ui.large_speed_geometry import CARD_HEIGHT, SOURCE_ROW_HEIGHT
   old = default_document()
   old['version'] = 9
   old['speedSources'] = sources
@@ -442,7 +443,7 @@ def test_v9_large_sign_migration_preserves_customizations_and_clamps_bottom_edge
   updated = validate_document(old)
   assert old == before
   assert updated['version'] == 19
-  assert updated['layouts']['large']['cruise_limits']['y'] == default_document()['layouts']['large']['cruise_limits']['y']
+  assert updated['layouts']['large']['cruise_limits']['y'] == 1050 - CARD_HEIGHT - (SOURCE_ROW_HEIGHT if sources else 0)
   assert updated['layouts']['compact'] == before['layouts']['compact']
   assert validate_document(updated) == updated
 
@@ -536,12 +537,16 @@ def test_large_draw_origins_and_wheel_input_move_together():
   fonts = NS(profile=Profile.LARGE, measure=lambda *a, **k: NS(width=10, height=20), vertical_ink=lambda text, role, size: (0., size * .7),
              horizontal_ink=lambda text, role, size: (0., 10.), draw=Mock())
   content = rl.Rectangle(30, 30, 1800, 1020)
-  with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card") as card, patch.object(rl, "draw_line_ex"):
+  with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card") as card, \
+       patch.object(rl, "draw_line_ex"), patch.object(rl, "draw_rectangle"), \
+       patch("openpilot.starpilot.ui.horizon.label") as hlabel:
     UnifiedSpeedWidget(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
     card.assert_not_called()
-    assert foreground_calls(fonts.draw)[0].args[3:5] == pytest.approx((291, 126.47), abs=.01)
-  CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
-  assert foreground_calls(fonts.draw)[-2].args[3:5] == (965, 112)
+    assert [c.args[:3] for c in hlabel.call_args_list[:2]] == [('MAX', 1001, 175), ('50', 999, 213)]
+  with patch("openpilot.starpilot.ui.horizon.label") as hlabel:
+    CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
+  assert foreground_calls(fonts.draw)[-1].args[3:5] == (923, 153)
+  assert hlabel.call_args.args[:3] == ('MPH', pytest.approx(893.25), 306)
   wheel = SteeringWheelWidget(Path('/unused'))
   wheel._texture = Mock()
   with patch.object(rl, "draw_circle") as circle, patch.object(rl, "draw_texture_pro"):
@@ -568,14 +573,16 @@ def test_frozen_default_draw_geometry_and_neutral_colors():
   fonts = NS(profile=Profile.LARGE, measure=lambda *a, **k: NS(width=10, height=20), vertical_ink=lambda text, role, size: (0., size * .7),
              horizontal_ink=lambda text, role, size: (0., 10.), draw=Mock())
   content = rl.Rectangle(30, 30, 1800, 1020)
-  with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card") as card, patch.object(rl, "draw_line_ex"):
+  with patch("openpilot.starpilot.ui.onroad_large_widgets.draw_control_card") as card, \
+       patch.object(rl, "draw_line_ex"), patch.object(rl, "draw_rectangle"), \
+       patch("openpilot.starpilot.ui.horizon.label") as hlabel:
     UnifiedSpeedWidget(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
     card.assert_not_called()
-    assert fonts.draw.call_args_list[0].args[0] == 'SET'
-    assert foreground_calls(fonts.draw)[0].args[3:5] == pytest.approx((191, 106.47), abs=.01)
-  CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
-  assert foreground_calls(fonts.draw)[-2].args[3:5] == (925, 72)
-  assert foreground_calls(fonts.draw)[-1].args[3:5] == pytest.approx((925, 215.2))
+    assert [c.args[:3] for c in hlabel.call_args_list[:2]] == [('MAX', 961, 135), ('50', 959, 173)]
+  with patch("openpilot.starpilot.ui.horizon.label") as hlabel:
+    CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(content, state)
+  assert foreground_calls(fonts.draw)[-1].args[3:5] == (883, 113)
+  assert hlabel.call_args.args[:3] == ('MPH', pytest.approx(853.25), 266)
   wheel = SteeringWheelWidget(Path('/unused'))
   wheel._texture = Mock()
   with patch.object(rl, "draw_circle") as circle, patch.object(rl, "draw_texture_pro"):
@@ -720,7 +727,8 @@ def test_widget_color_isolation_and_native_text_resolution():
   assert widget_palette(validated, 'compact', 'conditional_mode')['cardFill'] == '#00000000'
   fonts = NS(profile=Profile.LARGE, measure=lambda *a, **k: NS(width=10, height=20), vertical_ink=lambda text, role, size: (0., size * .7),
              horizontal_ink=lambda text, role, size: (0., 10.), draw=Mock())
-  CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(rl.Rectangle(30, 30, 1800, 1020), road(validated))
+  with patch("openpilot.starpilot.ui.horizon.label"):
+    CurrentSpeedHud(Mock(spec=BitmapFonts, **vars(fonts))).render(rl.Rectangle(30, 30, 1800, 1020), road(validated))
   actual = foreground_calls(fonts.draw)[0].args[-1]
   assert (actual.r, actual.g, actual.b, actual.a) == (170, 187, 204, 221)
 
@@ -1103,18 +1111,17 @@ def test_cruise_limits_style_scale_opacity_and_legacy_bottom_clamp():
   import math
   doc = default_document()
   placed = doc["layouts"]["large"]["cruise_limits"]
-  assert (placed["size"], placed["scale"], placed["opacity"]) == ("horizontal", 100, 0)
-  for style, base_w, base_h in (("horizontal", 488, 276), ("vertical", 256, 456)):
-    for scale in (50, 75, 100, 125, 150):
-      for sources, card, extra in ((False, False, 0), (True, False, 76), (True, True, 84)):
-        test = default_document()
-        test["speedSources"] = sources
-        test["speedSourcesCard"] = card
-        test["layouts"]["large"]["cruise_limits"].update(x=88, y=30, size=style, scale=scale, opacity=55)
-        if not (style == "vertical" and scale == 150):
-          assert validate_document(test)["layouts"]["large"]["cruise_limits"]["scale"] == scale
-        assert widget_size(test, "large", "cruise_limits") == (
-          math.floor(base_w * scale / 100 + .5), math.floor((base_h + extra) * scale / 100 + .5))
+  assert (placed["scale"], placed["opacity"]) == (100, 0)
+  assert "size" not in placed
+  for scale in (50, 75, 100, 125, 150):
+    for sources, card, extra in ((False, False, 0), (True, False, 76), (True, True, 84)):
+      test = default_document()
+      test["speedSources"] = sources
+      test["speedSourcesCard"] = card
+      test["layouts"]["large"]["cruise_limits"].update(x=88, y=30, scale=scale, opacity=55)
+      assert validate_document(test)["layouts"]["large"]["cruise_limits"]["scale"] == scale
+      assert widget_size(test, "large", "cruise_limits") == (
+        math.floor(240 * scale / 100 + .5), math.floor((252 + extra) * scale / 100 + .5))
   for field, bad_values in (("size", ("diagonal", 1, None)), ("scale", (49, 151, 100.5, True)), ("opacity", (-1, 101, 50.5, True))):
     for bad in bad_values:
       broken = default_document()
@@ -1122,20 +1129,13 @@ def test_cruise_limits_style_scale_opacity_and_legacy_bottom_clamp():
       with pytest.raises(ValueError):
         validate_document(broken)
   legacy = default_document()
-  legacy["layouts"]["large"]["torque_bar"]["enabled"] = False
-  legacy["layouts"]["large"]["cruise_limits"] = {"x": 88, "y": 798, "enabled": True}
+  legacy["layouts"]["large"]["cruise_limits"] = {"x": 88, "y": 75, "enabled": True, "size": "vertical"}
   migrated = validate_document(legacy)
-  assert migrated["layouts"]["large"]["cruise_limits"] == {"x": 88, "y": 774, "enabled": True, "size": "horizontal", "scale": 100, "opacity": 0}
+  assert migrated["layouts"]["large"]["cruise_limits"] == {"x": 88, "y": 75, "enabled": True, "scale": 100, "opacity": 0}
 
 
-def test_legacy_cruise_lift_only_moves_cards_at_the_old_bottom_edge():
-  from openpilot.starpilot.ui.large_speed_geometry import CARD_HEIGHT, CARD_HEIGHT_LEGACY, migrate_legacy_cruise
-  bounds = {"x": 0, "y": 0, "width": 2160, "height": 1080}
-  bottom = bounds["height"]
-  for y, lift, expected in ((bottom - CARD_HEIGHT, True, bottom - CARD_HEIGHT), (bottom - CARD_HEIGHT_LEGACY, True, bottom - CARD_HEIGHT),
-                            (bottom - CARD_HEIGHT_LEGACY + 1, True, bottom - CARD_HEIGHT_LEGACY + 1),
-                            (bottom - CARD_HEIGHT_LEGACY, False, bottom - CARD_HEIGHT_LEGACY), (float("nan"), True, None)):
-    placed = {"x": 88, "y": y, "enabled": True, "scale": 120}
-    migrate_legacy_cruise(placed, bounds, lift=lift)
-    assert (placed["size"], placed["scale"], placed["opacity"]) == ("horizontal", 120, 0)
-    assert placed["y"] == expected if expected is not None else placed["y"] != placed["y"]
+def test_legacy_cruise_strips_size_and_fills_scale_opacity():
+  from openpilot.starpilot.ui.large_speed_geometry import migrate_legacy_cruise
+  placed = {"x": 88, "y": 75, "enabled": True, "size": "horizontal", "scale": 120}
+  migrate_legacy_cruise(placed)
+  assert placed == {"x": 88, "y": 75, "enabled": True, "scale": 120, "opacity": 0}

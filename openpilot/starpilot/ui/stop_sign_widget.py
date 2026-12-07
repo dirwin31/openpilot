@@ -3,10 +3,9 @@ import math
 import time
 
 from openpilot.starpilot.speed_limits.vision.stop_observation import STOP_MAX_AGE_NS
-from openpilot.starpilot.ui.large_speed_geometry import (HORIZONTAL_LIMIT_WIDTH, LARGE_SIGN_SCALE, LIMIT_RECTS,
-                                                         VERTICAL_WIDTH, WIDTH, cruise_scale, cruise_style)
+from openpilot.starpilot.ui.large_speed_geometry import LARGE_SIGN_SCALE, LIMIT_RECTS
 from openpilot.starpilot.ui.onroad_customization import offset, placement
-from openpilot.starpilot.ui.onroad_state import AlertSize, horizon_card, horizon_speed_group, large_set_speed_shown, slc_action_occludes
+from openpilot.starpilot.ui.onroad_state import AlertSize, horizon_card, slc_action_occludes
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 from openpilot.starpilot.ui.presentation import FontRole, Profile
 from openpilot.starpilot.ui.raylib import rl
@@ -18,7 +17,7 @@ def stop_sign_bounds(profile: Profile, state):
   saved = placement(state.customization, profile, widget)
   if not saved['enabled']:
     return None
-  if horizon_speed_group(profile, state):
+  if profile == Profile.LARGE:
     # Beside the card's sign, on the side facing the middle of the road.
     card = horizon_card(state)
     x, y, width, height = card.rect
@@ -26,14 +25,6 @@ def stop_sign_bounds(profile: Profile, state):
     middle = (card.slot[1] + card.slot[3]) / 2 if card.slot else y + height / 2
     left = x - 24 * card.scale - 100 * scale if x + width / 2 > state.viewport_width / 2 else x + width + 24 * card.scale
     top = middle - 50 * scale
-  elif profile == Profile.LARGE:
-    s, style = cruise_scale(saved), cruise_style(saved)
-    show_max = large_set_speed_shown(state)
-    card_w = (VERTICAL_WIDTH if style == 'vertical' else WIDTH if show_max else HORIZONTAL_LIMIT_WIDTH) * s
-    sign_cy = saved['y'] + (326 if style == 'vertical' and show_max else 138) * s
-    scale = LARGE_SIGN_SCALE * s
-    left = saved['x'] + card_w + 24 * s
-    top = sign_cy - 50 * scale
   else:
     x, y, _, _ = LIMIT_RECTS[profile]
     dx, dy = offset(state.customization, profile, widget)

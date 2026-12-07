@@ -16,7 +16,7 @@ from openpilot.starpilot.ui.onroad_stopped_timer import timer_size
 from openpilot.starpilot.ui.onroad_torque_geometry import maximum_footprint
 from openpilot.starpilot.ui.onroad_customization import (SPEED_LAYOUT_V7, migrate_speed_layout, migrate_large_sign_layout,
                                                         migrate_confirmation_layout)
-from openpilot.starpilot.ui.large_speed_geometry import (CRUISE_OPACITY_RANGE, CRUISE_SIZES, cruise_size, migrate_legacy_cruise,
+from openpilot.starpilot.ui.large_speed_geometry import (CRUISE_OPACITY_RANGE, cruise_size, migrate_legacy_cruise,
                                                          sources_extent, valid_cruise_scale)
 from openpilot.starpilot.ui.narrow_layout import arrange_narrow
 
@@ -335,10 +335,11 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
       placement.setdefault('opacity', 100)
       placement.setdefault('background', True)
     if key == 'cruise_limits' and type(placement) is dict:
-      legacy_cruise = 'size' not in placement
+      legacy_cruise = 'scale' not in placement
       if legacy_cruise and placement.get('opacity') == 100:
         placement['opacity'] = CRUISE_OPACITY_RANGE[2]
-      migrate_legacy_cruise(placement, bounds, lift=legacy_cruise and value['version'] >= 6)
+      if placement.get('size') in ('horizontal', 'vertical') or any(field not in placement for field in ('scale', 'opacity')):
+        migrate_legacy_cruise(placement)
     if key in CARD_WIDGETS and type(placement) is dict:
       placement.setdefault('opacity', CARD_WIDGETS[key][2])
     if key == NOW_PLAYING_WIDGET and type(placement) is dict:
@@ -366,7 +367,7 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
               ({'display'} if key in DISPLAY_WIDGETS else set()) |
               ({'opacity', 'background'} if key in ACTION_WIDGETS else set()) |
               ({'opacity'} if key in CARD_WIDGETS else set()) |
-              ({'opacity', 'size', 'scale'} if key == 'cruise_limits' else set()) |
+              ({'opacity', 'scale'} if key == 'cruise_limits' else set()) |
               ({'collapse', 'size'} if key == NOW_PLAYING_WIDGET else set()) |
               ({'size', 'scale', 'bluetooth', 'wifiName'} if key == SIGNAL_WIDGET else set()) |
               (UNIDEN_DISPLAY_FIELDS if key == UNIDEN_WIDGET else set()) |
@@ -388,8 +389,6 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
       raise ValueError('Invalid action widget appearance')
     if key == 'cruise_limits' and (type(placement['opacity']) is not int or not 0 <= placement['opacity'] <= 100):
       raise ValueError('Invalid cruise card opacity')
-    if key == 'cruise_limits' and (type(placement['size']) is not str or placement['size'] not in CRUISE_SIZES):
-      raise ValueError('Invalid cruise layout style')
     if key == 'cruise_limits' and not valid_cruise_scale(placement):
       raise ValueError('Invalid cruise scale')
     if key in CARD_WIDGETS and (type(placement['opacity']) is not int or
@@ -426,7 +425,8 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
       raise ValueError('Invalid birds-eye display')
     dimensions = placement_size(key, widget, placement)
     if value['version'] < 4 and key in SPEED_LAYOUT_V7['large']:
-      dimensions = SPEED_LAYOUT_V7['large'][key][:2]
+      v7 = SPEED_LAYOUT_V7['large'][key][:2]
+      dimensions = (min(v7[0], dimensions[0]), v7[1]) if key == 'cruise_limits' else v7
     elif value['version'] < 5 and key == 'cruise_limits':
       dimensions = (widget['width'], 132)
     elif value['version'] < 6 and key == 'cruise_limits':

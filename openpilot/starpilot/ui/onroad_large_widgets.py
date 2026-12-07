@@ -11,28 +11,33 @@ import math
 
 from openpilot.starpilot.ui.raylib import rl
 
-from openpilot.starpilot.ui.large_speed_geometry import (GAP, HORIZONTAL_DIVIDER_X, LARGE_SIGN_SCALE, PADDING, SOURCE_ROW_HEIGHT, VERTICAL_DIVIDER_Y,
-                                                         card_dimensions, cruise_opacity, cruise_scale, cruise_style)
+from openpilot.starpilot.ui.large_speed_geometry import LARGE_SIGN_SCALE, PADDING
 from openpilot.starpilot.ui.onroad_customization import offset, placement, rgba, widget_size
 from openpilot.starpilot.ui import horizon
-from openpilot.starpilot.ui.onroad_state import (OnroadState, horizon_card, horizon_speed_group, horizon_wheel_center, manual_slc_confirmation,
+from openpilot.starpilot.ui.onroad_state import (OnroadState, horizon_card, horizon_wheel_center, manual_slc_confirmation,
                                                  slc_action_occludes)
 from openpilot.starpilot.ui.onroad_widget_style import draw_control_card, roundness_for
 from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile
 from openpilot.starpilot.ui.wheel_feedback import WheelFeedbackFade
 from openpilot.starpilot.ui.unified_speed_presentation import resolve_unified_speed
-from openpilot.starpilot.ui.speed_limit_widget import (OVERRIDE, SET_STATUS_ROW, SpeedLimitWidget, draw_set_speed, draw_set_status, draw_text,
-                                                       set_speed_status, slc_prompt_active)
+from openpilot.starpilot.ui.speed_limit_widget import (OVERRIDE, SET_STATUS_ROW, SpeedLimitWidget, draw_set_status, draw_text,
+                                                       set_speed_status)
 
 
 ENGAGED = rl.Color(128, 216, 166, 255)
 DISENGAGED = rl.Color(145, 155, 149, 255)
 
 
-def _center(fonts: BitmapFonts, text: str, role: FontRole, size: int, rect: rl.Rectangle, y: float,
-            color: rl.Color = rl.WHITE) -> None:
-  measured = fonts.measure(text, role, size)
-  draw_text(fonts, text, role, size, rect.x + (rect.width - measured.width) / 2, y, color)
+def _horizon_speed_geometry(state: OnroadState) -> tuple[bool, float, float]:
+  """Return (centered_in_box, box_cx, base_y) for Horizon current speed and paired MAX."""
+  if state.horizon_layout:
+    if state.customization.get('centerSpeedDisplay', False):
+      return True, state.viewport_width / 2, 0.
+    if offset(state.customization, 'large', 'current_speed') == (0, 0):
+      return False, 0., 0.
+  saved = placement(state.customization, 'large', 'current_speed')
+  box_x = float(saved['x']) + (state.viewport_width - 1860) / 2
+  return True, box_x + 290., float(saved['y']) - 30.
 
 
 class UnifiedSpeedWidget:
@@ -59,7 +64,7 @@ class UnifiedSpeedWidget:
     observation = state.speed_limit
     active = observation.source if str(observation.kind) == 'valid' and observation.status != 'display_hold' else observation.accepted_source
     labels = {'dashboard': 'Dash', 'map': 'Map', 'vision': 'Vision', 'online': 'Online'}
-    pad = (14 if rect.width < 320 * scale else PADDING) * scale
+    pad = (10 if rect.width < 270 * scale else PADDING) * scale
     cell = (rect.width - 2 * pad) / len(rows)
     for index, row in enumerate(rows):
       color = rl.WHITE if row.source == active else rl.Color(170, 179, 174, 255)
@@ -77,44 +82,32 @@ class UnifiedSpeedWidget:
         width = self.fonts.measure(text, role, font_size).width
         draw_text(self.fonts, text, role, font_size, box.x + (box.width - width) / 2, y, color)
 
-  def _horizon_max(self, state, shown, text, centered):
+  def _horizon_max(self, state, shown, text):
+    centered, box_cx, base_y = _horizon_speed_geometry(state)
     digits = len(str(round((state.display_speed_mps or 0) * (3.6 if state.metric else 2.2369362921))))
-    divider = round(state.viewport_width / 2) - 3 if centered else 356 + max(0, digits - 2) * 104
-    dy = 23 if centered else 0
-    rl.draw_rectangle(divider, 102 + dy, 6, 119, rl.Color(255, 255, 255, 167))
+    divider = round(box_cx) - 3 if centered else 356 + max(0, digits - 2) * 104
+    dy = base_y + (23 if centered else 0)
+    rl.draw_rectangle(divider, round(102 + dy), 6, 119, rl.Color(255, 255, 255, 167))
     horizon.label('MAX', divider + 34, 112 + dy, 23, text)
     horizon.label(shown.max_text, divider + 32, dy + (150 if shown.max_text != '–' else 177), 64 if shown.max_text != '–' else 10, text)
     if label := set_speed_status(state, Profile.LARGE, shown):
       draw_set_status(self.fonts, label, divider + 80, 30 + dy, OVERRIDE, row=30 + dy + SET_STATUS_ROW * LARGE_SIGN_SCALE,
-                      max_width=min(108 * LARGE_SIGN_SCALE, 176))
+                      max_width=min(108 * LARGE_SIGN_SCALE, 176), halo=False)
 
-  def _horizon_card(self, state, shown, text, centered):
-    """The cruise card in the Horizon style: optional background, MAX in the card when vertical, the sign and sources."""
+  def _horizon_card(self, state, shown, text):
+    """Unified Horizon speed and standalone SLC card (background, sign, and sources)."""
+    if shown.mode != 'limit_only':
+      self._horizon_max(state, shown, text)
     card = horizon_card(state)
     s = card.scale
     bg_fill = rl.Color(0, 0, 0, round(255 * card.opacity / 100))
     bg_border = rl.Color(255, 255, 255, round(255 * 0.14 * min(1.0, card.opacity / 60.0)))
     bg_divider = rl.Color(255, 255, 255, round(255 * 0.12 * min(1.0, card.opacity / 60.0)))
-    if card.visible and card.opacity > 0:
+    if card.visible and card.opacity > 0 and card.rect[3] > 0:
       rect = rl.Rectangle(*card.rect)
       roundness = roundness_for(rect, 22 * s)
       rl.draw_rectangle_rounded(rect, roundness, 16, bg_fill)
       rl.draw_rectangle_rounded_lines_ex(rect, roundness, 16, max(1.0, 1.25 * s), bg_border)
-    if card.max_block is not None:
-      x, y, width, _ = card.max_block
-      center = x + width / 2
-      horizon.label('MAX', center - horizon.label_width('MAX', 23 * s) / 2, y, 23 * s, text)
-      dash = shown.max_text == '–'
-      height = (10 if dash else 64) * s
-      horizon.label(shown.max_text, center - horizon.label_width(shown.max_text, height) / 2, y + (65 if dash else 38) * s, height, text)
-      if card.status_row is not None:
-        if label := set_speed_status(state, Profile.LARGE, shown):
-          draw_set_status(self.fonts, label, center, y, OVERRIDE, scale=s, row=card.status_row, max_width=card.rect[2] - 24 * s)
-        else:
-          bar = max(2, round(5 * s))
-          rl.draw_rectangle(round(center - 48 * s), round(card.status_row - bar / 2), round(96 * s), bar, rl.Color(255, 255, 255, 167))
-    elif shown.mode != 'limit_only':
-      self._horizon_max(state, shown, text, centered)
     self.sign.render(state, defer_confirmation=True)
     if card.sources is not None:
       row = rl.Rectangle(*card.sources)
@@ -125,70 +118,16 @@ class UnifiedSpeedWidget:
           fill = rl.Color(*rgba(state.customization, 'cardFill', 'large', 'cruise_limits'))
           border = rl.Color(*rgba(state.customization, 'cardBorder', 'large', 'cruise_limits'))
           draw_control_card(row, fill=fill, border=border, border_width=1, roundness=.2)
-      elif card.opacity > 0:
-        rl.draw_line_ex(rl.Vector2(row.x + 6 * s, row.y), rl.Vector2(row.x + row.width - 6 * s, row.y), max(1.0, 1.0 * s), bg_divider)
+      elif card.opacity > 0 and card.rect[3] > row.height:
+        rl.draw_line_ex(rl.Vector2(row.x, row.y), rl.Vector2(row.x + row.width, row.y), max(1.0, 1.0 * s), bg_divider)
       self._draw_sources(row, state, scale=s)
 
   def render(self, content: rl.Rectangle, state: OnroadState) -> None:
     shown = resolve_unified_speed(state, confirmation=manual_slc_confirmation(Profile.LARGE, state))
     if shown.mode == 'hidden':
       return
-    saved = placement(state.customization, 'large', 'cruise_limits')
-    s, style, opacity = cruise_scale(saved), cruise_style(saved), cruise_opacity(saved)
-    card_w, card_h = card_dimensions(shown.mode, saved)
-    sources = state.customization.get('speedSources') is True
-    separate = state.customization.get('speedSourcesCard') is True
     text = rl.Color(*rgba(state.customization, 'text', 'large', 'cruise_limits'))
-    centered = state.horizon_layout and state.customization.get('centerSpeedDisplay', False)
-    if horizon_speed_group(Profile.LARGE, state):
-      self._horizon_card(state, shown, text, centered)
-      return
-    open_prompt = slc_prompt_active(state, Profile.LARGE)
-    full_card_prompt = open_prompt and style == 'horizontal' and shown.mode == 'split'
-    src_h, src_gap = SOURCE_ROW_HEIGHT * s, GAP * s
-    bg_alpha = round(255 * opacity / 100)
-    bg_fill = rl.Color(0, 0, 0, bg_alpha)
-    bg_border = rl.Color(255, 255, 255, round(255 * 0.14 * min(1.0, opacity / 60.0)))
-    bg_divider = rl.Color(255, 255, 255, round(255 * 0.12 * min(1.0, opacity / 60.0)))
-
-    if opacity > 0:
-      total_h = card_h + (src_h if sources and not separate else 0)
-      bg_rect = rl.Rectangle(saved['x'], saved['y'], card_w, total_h)
-      roundness = roundness_for(bg_rect, 22 * s)
-      rl.draw_rectangle_rounded(bg_rect, roundness, 16, bg_fill)
-      rl.draw_rectangle_rounded_lines_ex(bg_rect, roundness, 16, max(1.0, 1.25 * s), bg_border)
-      if shown.mode == 'split' and not full_card_prompt:
-        if style == 'horizontal':
-          div_x = saved['x'] + HORIZONTAL_DIVIDER_X * s
-          rl.draw_line_ex(rl.Vector2(div_x, saved['y'] + 22 * s), rl.Vector2(div_x, saved['y'] + card_h - 22 * s),
-                          max(1.0, 1.0 * s), bg_divider)
-        else:
-          div_y = saved['y'] + VERTICAL_DIVIDER_Y * s
-          rl.draw_line_ex(rl.Vector2(saved['x'] + 22 * s, div_y), rl.Vector2(saved['x'] + card_w - 22 * s, div_y),
-                          max(1.0, 1.0 * s), bg_divider)
-
-    if shown.mode != 'limit_only' and not full_card_prompt:
-      set_cx = saved['x'] + (108 if style == 'horizontal' else 128) * s
-      draw_set_speed(self.fonts, shown, set_cx, saved['y'], text, scale=s, style=style)
-      if label := set_speed_status(state, Profile.LARGE, shown):
-        draw_set_status(self.fonts, label, set_cx, saved['y'], OVERRIDE, scale=s, style=style)
-    self.sign.render(state, defer_confirmation=True)
-    if sources:
-      row = rl.Rectangle(saved['x'], saved['y'] + card_h + (src_gap if separate else 0), card_w, src_h)
-      if separate:
-        if opacity > 0:
-          draw_control_card(row, fill=bg_fill, border=bg_border, border_width=max(1.0, 1.25 * s),
-                            roundness=roundness_for(row, 18 * s))
-        else:
-          fill = rl.Color(*rgba(state.customization, 'cardFill', 'large', 'cruise_limits'))
-          border = rl.Color(*rgba(state.customization, 'cardBorder', 'large', 'cruise_limits'))
-          draw_control_card(row, fill=fill, border=border, border_width=1, roundness=.2)
-      else:
-        border = rl.Color(*rgba(state.customization, 'cardBorder', 'large', 'cruise_limits'))
-        inset = 16 * s if opacity > 0 else 1
-        rl.draw_line_ex(rl.Vector2(saved['x'] + inset, row.y), rl.Vector2(saved['x'] + card_w - inset, row.y),
-                        max(1.0, 1.0 * s), bg_divider if opacity > 0 else border)
-      self._draw_sources(row, state, scale=s)
+    self._horizon_card(state, shown, text)
 
 
 class CurrentSpeedHud:
@@ -200,39 +139,36 @@ class CurrentSpeedHud:
     if speed_mps is None:
       return
     speed = str(round(speed_mps * (3.6 if state.metric else 2.2369362921)))
-    dx, dy = offset(state.customization, "large", "current_speed")
-    centered = state.horizon_layout and state.customization.get("centerSpeedDisplay", False)
-    if state.horizon_layout and (centered or not (dx or dy)):
-      color = rl.Color(*rgba(state.customization, 'text', 'large', 'current_speed'))
-      top, bottom = self.fonts.vertical_ink('0123456789', FontRole.BOLD, 100)
-      size = (13400 if centered else 14500) / max(1, bottom - top)
-      left, right = self.fonts.horizontal_ink(speed, FontRole.BOLD, size)
-      top, _ = self.fonts.vertical_ink('0123456789', FontRole.BOLD, size)
-      x = round(state.viewport_width / 2) - 37 - right if centered else 88 - left
-      y = (113 if centered else 85) - top
-      self.fonts.draw(speed, FontRole.BOLD, size, x + 1, y + 2, rl.Color(0, 0, 0, 95))
-      self.fonts.draw(speed, FontRole.BOLD, size, x, y, color)
-      unit_x = x + (left + right) / 2 - 139 / 4 if centered else 92
-      horizon.label('KM/H' if state.metric else 'MPH', unit_x, 266 if centered else 252, 22, color)
-      return
-    rect = rl.Rectangle(content.x + 610 + dx, content.y + dy, 580, 300)
-    number_top, _ = self.fonts.vertical_ink(speed, FontRole.SPEED, 176)
-    old_top, old_bottom = self.fonts.vertical_ink(speed, FontRole.BOLD, 176)
-    unit = 'km/h' if state.metric else 'mph'
-    unit_top, _ = self.fonts.vertical_ink(unit, FontRole.NORMAL, 28)
-    red, green, blue, alpha = rgba(state.customization, 'text', 'large', 'current_speed')
-    rows = ((speed, FontRole.SPEED, 176, content.y + 42 + dy + old_top - number_top, rl.Color(red, green, blue, alpha)),
-            (unit, FontRole.NORMAL, 28, content.y + 42 + dy + old_bottom + 20 - unit_top,
-             rl.Color(red, green, blue, int(alpha * 200 / 255))))
+    centered, box_cx, base_y = _horizon_speed_geometry(state)
+    color = rl.Color(*rgba(state.customization, 'text', 'large', 'current_speed'))
+    top, bottom = self.fonts.vertical_ink('0123456789', FontRole.BOLD, 100)
+    size = (13400 if centered else 14500) / max(1, bottom - top)
+    left, right = self.fonts.horizontal_ink(speed, FontRole.BOLD, size)
+    top, _ = self.fonts.vertical_ink('0123456789', FontRole.BOLD, size)
+    cruise_shown = (placement(state.customization, 'large', 'cruise_limits')['enabled'] and
+                    resolve_unified_speed(state, confirmation=manual_slc_confirmation(Profile.LARGE, state)).mode != 'limit_only')
+    if centered and not cruise_shown:
+      x = round(box_cx) - (left + right) / 2
+      unit_x = round(box_cx) - 139 / 4
+    elif centered:
+      x = round(box_cx) - 37 - right
+      unit_x = x + (left + right) / 2 - 139 / 4
+    else:
+      x = 88 - left
+      unit_x = 92
+    y = base_y + (113 if centered else 85) - top
+    unit_y = base_y + (266 if centered else 252)
+    unit = 'KM/H' if state.metric else 'MPH'
     if manual_slc_confirmation(Profile.LARGE, state):
-      for text, role, size, y, _ in rows:
-        x = rect.x + (rect.width - self.fonts.measure(text, role, size).width) / 2
-        left, right = self.fonts.horizontal_ink(text, role, size)
-        top, bottom = self.fonts.vertical_ink(text, role, size)
-        if slc_action_occludes(Profile.LARGE, state, (x + left, y + top, x + right, y + bottom)):
+      unit_w = horizon.GLYPHS[unit][1] * 22 / horizon.GLYPHS[unit][2]
+      for text, role in ((speed, FontRole.BOLD),):
+        num_t, num_b = self.fonts.vertical_ink(text, role, size)
+        if (slc_action_occludes(Profile.LARGE, state, (x + left, y + num_t, x + right, y + num_b)) or
+            slc_action_occludes(Profile.LARGE, state, (unit_x, unit_y, unit_x + unit_w, unit_y + 22))):
           return
-    for text, role, size, y, color in rows:
-      _center(self.fonts, text, role, size, rect, y, color)
+    self.fonts.draw(speed, FontRole.BOLD, size, x + 1, y + 2, rl.Color(0, 0, 0, 95))
+    self.fonts.draw(speed, FontRole.BOLD, size, x, y, color)
+    horizon.label(unit, unit_x, unit_y, 22, color)
 
 
 

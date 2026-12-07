@@ -376,15 +376,16 @@ class _Canvas:
       metadata = layout_metadata_for_viewport(self.viewport)['widgets']
       extra = {key: metadata[key] for key in SPRITE_WIDGETS if positions.get(key, {}).get('enabled')}
       keys = (*keys, *extra)
+    base_state, base_width = state, content.width
     for key in keys:
-      horizon_art = live_state.horizon_layout and key in (
-        'current_speed', 'cruise_limits', 'driver_monitor', 'following_distance', 'steering_wheel', 'torque_bar')
+      horizon_art = (self.profile == Profile.LARGE and key in ('current_speed', 'cruise_limits') or
+                     live_state.horizon_layout and key in ('driver_monitor', 'following_distance', 'steering_wheel', 'torque_bar'))
       if horizon_art:
         state = live_state
         content.width = state.viewport_width - 60
-      elif live_state.horizon_layout:
-        state = replace(live_state, viewport_width=ROAD_BASE_WIDTH)
-        content.width = ROAD_BASE_WIDTH - 60
+      else:
+        state = base_state
+        content.width = base_width
       position = positions[key]
       if key in extra:
         widget = extra[key]
@@ -445,10 +446,12 @@ class _Canvas:
         rl.end_texture_mode()
       image = rl.load_image_from_texture(self.target.texture)
       try:
+        img_w, img_h = getattr(image, 'width', canvas_width), getattr(image, 'height', canvas_height)
         if horizon_art:
           # Horizon can place a widget outside its saved pre-Horizon layout box.
           rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
-          alpha = np.frombuffer(image.data, dtype=np.uint8, count=canvas_width * canvas_height * 4).reshape(canvas_height, canvas_width, 4)[:, :, 3]
+          full = np.frombuffer(image.data, dtype=np.uint8, count=img_w * img_h * 4).reshape(img_h, img_w, 4)
+          alpha = full[img_h - canvas_height:, :canvas_width, 3]
           cols, rows = np.flatnonzero(alpha.any(axis=0)), np.flatnonzero(alpha.any(axis=1))
           if cols.size:
             crop_x, crop_y = int(cols[0]), canvas_height - 1 - int(rows[-1])
@@ -458,7 +461,7 @@ class _Canvas:
           shift = widget.get('anchorShift', 0) * (state.viewport_width - ROAD_BASE_WIDTH)
           offset_x, offset_y = crop_x - position['x'] - shift, crop_y - position['y']
         # The render texture is bottom-up. Crop first so only the sprite is flipped.
-        rl.image_crop(image, rl.Rectangle(crop_x, canvas_height - crop_y - height, width, height))
+        rl.image_crop(image, rl.Rectangle(crop_x, img_h - crop_y - height, width, height))
         rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
         rl.image_flip_vertical(image)
         data = _straight_rgba(bytes(image.data[:width * height * 4]))

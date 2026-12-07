@@ -67,12 +67,10 @@ def test_closed_and_open_card_share_anchor_and_physically_scaled_targets(profile
     assert after == (152., 2, 470., 154.)
     assert after[0] > 146
   else:
-    # Large keeps fixed height/width across notice and Full-Card open prompt.
-    assert before[3] == after[3]
-    assert after == (88., 75., 576., 351.)
-    assert after[0] < before[0] and before[2] == after[2]
-    assert first.bounds == (106., 149., 324., 329.)
-    assert last.bounds == (340., 149., 558., 329.)
+    assert before == after
+    assert after == (88., 91., 328., 311.)
+    assert first.bounds == (102., 125., 314., 211.)
+    assert last.bounds == (102., 221., 314., 307.)
 
 
 @pytest.mark.parametrize(('profile', 'horizon'), [(Profile.COMPACT, False), (Profile.LARGE, False), (Profile.LARGE, True)])
@@ -153,7 +151,10 @@ def test_unavailable_confirmation_has_no_empty_chooser_or_action(profile, change
 def test_new_layouts_reject_torque_overlap_and_legacy_migration_is_targeted(profile):
   doc = default_document()
   owner = 'cruise_limits' if profile == Profile.LARGE else 'speed_limit'
-  doc['layouts'][str(profile)][owner]['y'] = 700 if profile == Profile.LARGE else 50
+  if profile == Profile.LARGE:
+    doc['layouts']['large'][owner].update(x=500, y=700)
+  else:
+    doc['layouts']['compact'][owner]['y'] = 50
   with pytest.raises(ValueError, match='confirmation'):
     validate_document(doc)
   doc['version'] = 11
@@ -165,13 +166,13 @@ def test_new_layouts_reject_torque_overlap_and_legacy_migration_is_targeted(prof
   assert migrated['version'] == 19
   assert migrated['palette'] == doc['palette']
   assert migrated['layouts']['large']['current_speed'] == doc['layouts']['large']['current_speed']
-  assert migrated['layouts'][str(profile)][owner]['y'] == default_document()['layouts'][str(profile)][owner]['y']
+  assert migrated['layouts'][str(profile)][owner] == default_document()['layouts'][str(profile)][owner]
   assert validate_document(migrated) == migrated
 
 
 def test_large_confirmation_clears_the_taller_torque_arc_when_sidebar_is_hidden():
   doc = default_document()
-  doc['layouts']['large']['cruise_limits']['y'] = 550
+  doc['layouts']['large']['cruise_limits'].update(x=500, y=500)
   with pytest.raises(ValueError, match='confirmation'):
     validate_document(doc)
   doc['layouts']['large']['cruise_limits']['enabled'] = False

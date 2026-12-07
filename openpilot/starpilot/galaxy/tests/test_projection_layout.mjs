@@ -348,17 +348,16 @@ for (const id of ['pip_left', 'pip_right', 'nav_card']) {
   assert.equal(validDocument(scaled.document, scaled.metadata), true)
   assert.deepEqual(projectionPayload({document: scaled.document, revision: 'resize'}, scaled.metadata).document.widgets[id], at)
 }
-// StarPort exposes cruise layout style, scale, opacity, and Show set speed alongside native controls.
+// StarPort exposes cruise scale, opacity, and Show set speed alongside native controls.
 assert.match(OnroadLayoutPage.template, /Show set speed/)
 assert.doesNotMatch(OnroadLayoutPage.template, /v-if="!projection && selectedWidget\.kind === 'cruise_limits'"/)
 const starRaw = copy(raw)
 starRaw.metadata.widgets.cruise_limits = {
   ...starRaw.metadata.widgets.cruise_limits,
-  width: 488, height: 276,
-  sizes: { horizontal: [488, 276], vertical: [256, 456] },
+  width: 240, height: 252,
   scale: { min: 50, max: 150, default: 100 },
   opacity: { min: 0, max: 100, default: 0 },
-  default: { x: 88, y: 75, enabled: true, size: "horizontal", scale: 100, opacity: 0 }
+  default: { x: 88, y: 75, enabled: true, scale: 100, opacity: 0 }
 }
 starRaw.defaults.widgets.cruise_limits = { ...starRaw.metadata.widgets.cruise_limits.default }
 starRaw.document.widgets.cruise_limits = { ...starRaw.metadata.widgets.cruise_limits.default }
@@ -366,10 +365,10 @@ const starSnap = editorSnapshot(starRaw)
 assert.equal(validSnapshot(starSnap), true)
 const starCruise = copy(starSnap.document)
 starCruise.showMaxSpeed = false
-Object.assign(starCruise.layouts.large.cruise_limits, { y: 30, size: "vertical", scale: 110, opacity: 60 })
+Object.assign(starCruise.layouts.large.cruise_limits, { y: 30, scale: 110, opacity: 60 })
 assert.equal(validDocument(starCruise, starSnap.metadata), true)
 assert.deepEqual(widgetSize(starSnap.metadata.profiles.large.widgets.cruise_limits, starCruise.layouts.large.cruise_limits),
-  [Math.round(256 * 1.10), Math.round(456 * 1.10)])
+  [Math.round(240 * 1.10), Math.round(252 * 1.10)])
 const cruisePayload = projectionPayload({ revision: raw.revision, document: starCruise }, starSnap.metadata)
 assert.equal(cruisePayload.document.showMaxSpeed, false)
 assert.deepEqual(cruisePayload.document.widgets.cruise_limits, starCruise.layouts.large.cruise_limits)

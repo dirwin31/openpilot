@@ -115,26 +115,20 @@ assert.equal(validSnapshot({ ...data, document: vm.state.draft }), true)
 assert.deepEqual(data.metadata.profiles.large.widgets.cruise_limits.sourcesExtent, {inline:76, card:84})
 vm.state.draft = structuredClone(data.document)
 vm.state.selected = "cruise_limits"
-assert.deepEqual(vm.sizeChoice, { label: "Layout", options: ["horizontal", "vertical"] })
+assert.equal(vm.profile.widgets.cruise_limits.sizes, undefined)
 assert.equal(vm.layout.cruise_limits.opacity, 0)
-assert.equal(vm.layout.cruise_limits.size, "horizontal")
 assert.equal(vm.layout.cruise_limits.scale, 100)
 vm.opacityInput({ target: { value: "55" } })
 assert.equal(vm.layout.cruise_limits.opacity, 55)
 assert.equal(validDocument(vm.state.draft, data.metadata), true)
 vm.layout.torque_bar.enabled = false
-for (const [style, baseW, baseH] of [["horizontal", 488, 276], ["vertical", 256, 456]]) {
-  vm.scaleInput({ target: { value: "100" } })
-  vm.setWidgetSize(style)
-  for (const scale of [50, 75, 100, 125, 150]) {
-    vm.scaleInput({ target: { value: String(scale) } })
-    assert.deepEqual(widgetSize(vm.profile.widgets.cruise_limits, vm.layout.cruise_limits),
-      [Math.round(baseW * scale / 100), Math.round(baseH * scale / 100)])
-    assert.equal(validDocument(vm.state.draft, data.metadata), true)
-  }
+for (const scale of [50, 75, 100, 125, 150]) {
+  vm.scaleInput({ target: { value: String(scale) } })
+  assert.deepEqual(widgetSize(vm.profile.widgets.cruise_limits, vm.layout.cruise_limits),
+    [Math.round(240 * scale / 100), Math.round(252 * scale / 100)])
+  assert.equal(validDocument(vm.state.draft, data.metadata), true)
 }
 vm.layout.torque_bar.enabled = true
-vm.setWidgetSize("horizontal")
 vm.scaleInput({ target: { value: "100" } })
 vm.opacityInput({ target: { value: "0" } })
 vm.setSpeedSources("speedSources", true)
@@ -142,21 +136,22 @@ vm.setSpeedSources("speedSourcesCard", true)
 assert.equal(vm.layout.cruise_limits.y, 75)
 vm.scaleInput({ target: { value: "75" } })
 assert.deepEqual(widgetSize(vm.profile.widgets.cruise_limits, vm.layout.cruise_limits),
-  [Math.round(488 * 0.75), Math.round((276 + 84) * 0.75)])
+  [Math.round(240 * 0.75), Math.round((252 + 84) * 0.75)])
 vm.scaleInput({ target: { value: "100" } })
 vm.setSpeedSources("speedSources", false)
 const overlapping = structuredClone(data.document)
-overlapping.layouts.large.cruise_limits.y = 550
+overlapping.layouts.large.cruise_limits.x = 500
+overlapping.layouts.large.cruise_limits.y = 570
 assert.equal(validDocument(overlapping, data.metadata), false)
 // Disable torque while testing sources at the lower screen edge.
 vm.layout.torque_bar.enabled = false
 vm.layout.cruise_limits.x = 1300
-vm.layout.cruise_limits.y = 690
+vm.layout.cruise_limits.y = 740
 vm.setSpeedSources("speedSources", true)
 assert.equal(vm.layout.cruise_limits.y, 1050 - vm.profile.widgets.cruise_limits.height)
 assert.equal(validDocument(vm.state.draft, data.metadata), true)
 const beyondCardWidth = JSON.parse(JSON.stringify(vm.state.draft))
-beyondCardWidth.layouts.large.cruise_limits.x = 1650
+beyondCardWidth.layouts.large.cruise_limits.x = 1900
 assert.equal(validDocument(beyondCardWidth, data.metadata), false)
 vm.setSpeedSources("speedSources", false)
 const signal = vm.profile.widgets.network_signal, signalBounds = signal.bounds || vm.profile.bounds

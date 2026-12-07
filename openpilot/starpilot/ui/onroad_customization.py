@@ -12,8 +12,8 @@ from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui import drive_render, streaming_blackout
 from openpilot.starpilot.ui.onroad_torque_geometry import maximum_footprint
 from openpilot.starpilot.ui.large_speed_geometry import (
-  CARD_HEIGHT, CRUISE_OPACITY_RANGE, CRUISE_SCALE_RANGE, CRUISE_SIZES, LIMIT_RECTS, WIDTH, confirmation_footprint,
-  cruise_scale, cruise_size, cruise_style, migrate_legacy_cruise, scaled_dim, sources_extent, valid_cruise_scale,
+  CARD_HEIGHT, CRUISE_OPACITY_RANGE, CRUISE_SCALE_RANGE, LEGACY_WIDTH, LIMIT_RECTS, WIDTH, confirmation_footprint,
+  cruise_scale, cruise_size, migrate_legacy_cruise, scaled_dim, sources_extent, valid_cruise_scale,
 )
 from openpilot.starpilot.ui.onroad_stopped_timer import timer_size
 from openpilot.starpilot.ui.onroad_favorites_geometry import shelf_metadata
@@ -132,8 +132,7 @@ for _profile in PROFILES:
   PROFILES[_profile]['widgets'][_owner]['confirmation'] = confirmation_footprint(_profile)
 
 _cruise = PROFILES['large']['widgets']['cruise_limits']
-_cruise['default'] = {**_cruise['default'], 'size': 'horizontal', 'scale': CRUISE_SCALE_RANGE[2], 'opacity': CRUISE_OPACITY_RANGE[2]}
-_cruise['sizes'] = {style: list(size) for style, size in CRUISE_SIZES.items()}
+_cruise['default'] = {**_cruise['default'], 'scale': CRUISE_SCALE_RANGE[2], 'opacity': CRUISE_OPACITY_RANGE[2]}
 # At its default spot the Horizon HUD draws the card at the top right, clear of the torque bar at every size.
 _cruise['horizonHome'] = True
 _cruise['scale'] = dict(zip(('min', 'max', 'default'), CRUISE_SCALE_RANGE, strict=True))
@@ -495,7 +494,7 @@ def migrate_speed_layout(layout, profile, bounds, *, previous=None, widgets=None
 
 def migrate_large_sign_layout(layout, bounds, *, extra_height=0):
   card = layout['cruise_limits']
-  total_h = scaled_dim(CRUISE_SIZES[cruise_style(card)][1] + extra_height, cruise_scale(card))
+  total_h = scaled_dim(CARD_HEIGHT + extra_height, cruise_scale(card))
   card['y'] = min(card['y'], bounds['y'] + bounds['height'] - total_h)
 
 
@@ -508,10 +507,9 @@ def confirmation_layout_valid(layout, profile, widgets, bounds, *, extra_height=
     if widgets['cruise_limits'].get('horizonHome') and (at['x'], at['y']) == (home['x'], home['y']):
       return True
     bounds = widgets['cruise_limits'].get('bounds', bounds)
-    width, base_height = CRUISE_SIZES[cruise_style(at)]
     scale = cruise_scale(at)
     left, top = at['x'], at['y']
-    right, bottom = left + scaled_dim(width, scale), top + scaled_dim(base_height + extra_height, scale)
+    right, bottom = left + scaled_dim(WIDTH, scale), top + scaled_dim(CARD_HEIGHT + extra_height, scale)
     if left < bounds['x'] or top < bounds['y'] or right > bounds['x'] + bounds['width'] or bottom > bounds['y'] + bounds['height']:
       return False
     other, area = layout['torque_bar'], widgets['torque_bar']
@@ -541,14 +539,14 @@ def migrate_confirmation_layout(layout, profile, widgets, bounds, *, extra_heigh
   if str(profile) == 'large':
     bounds = widgets['cruise_limits'].get('bounds', bounds)
     at = layout['cruise_limits']
-    cw, _ = cruise_size(at)
-    total_h = scaled_dim(CRUISE_SIZES[cruise_style(at)][1] + extra_height, cruise_scale(at))
+    cw = cruise_size(at)[0]
+    total_h = scaled_dim(CARD_HEIGHT + extra_height, cruise_scale(at))
     at['x'] = max(math.ceil(bounds['x']), min(at['x'], math.floor(bounds['x'] + bounds['width'] - cw)))
     at['y'] = max(math.ceil(bounds['y']), min(at['y'], math.floor(bounds['y'] + bounds['height'] - total_h)))
     if not confirmation_layout_valid(layout, profile, widgets, bounds, extra_height=extra_height):
       at.update(x=widgets['cruise_limits']['default']['x'], y=widgets['cruise_limits']['default']['y'])
       if not confirmation_layout_valid(layout, profile, widgets, bounds, extra_height=extra_height):
-        at.update(size=widgets['cruise_limits']['default']['size'], scale=widgets['cruise_limits']['default']['scale'])
+        at.update(scale=widgets['cruise_limits']['default']['scale'])
       if not confirmation_layout_valid(layout, profile, widgets, bounds, extra_height=extra_height):
         layout['torque_bar'].update(x=widgets['torque_bar']['default']['x'], y=widgets['torque_bar']['default']['y'])
     return
@@ -790,9 +788,9 @@ def validate_document(value):
           raise ValueError("Invalid legacy camera position")
         placement = layout[key] = {**placement, "x": 0, "y": 0}
       if profile == 'large' and key == 'cruise_limits' and type(placement) is dict:
-        if any(field not in placement for field in ('size', 'scale', 'opacity')):
+        if placement.get('size') in ('horizontal', 'vertical') or any(field not in placement for field in ('scale', 'opacity')):
           placement = layout[key] = dict(placement)
-          migrate_legacy_cruise(placement, bounds, lift=value['version'] >= 13)
+          migrate_legacy_cruise(placement)
       if (key == JETLINK_WIDGET and type(placement) is dict and type(placement.get('y')) in (int, float) and
           math.isfinite(placement['y']) and
           bounds['y'] + bounds['height'] - JETLINK_SIZE[1] < placement['y'] <= bounds['y'] + bounds['height'] - 84):
@@ -858,10 +856,10 @@ def validate_document(value):
         if value['version'] == 8 and profile == 'compact':
           dimensions = COMPACT_SPEED_LAYOUT_V8.get(key)
         if dimensions is None and value['version'] < 10 and profile == 'large' and key == 'cruise_limits':
-          dimensions = (WIDTH, 132)
+          dimensions = (LEGACY_WIDTH, 132)
         if dimensions is None and value['version'] < 13:
           if profile == 'large' and key == 'cruise_limits':
-            dimensions = (WIDTH, 168)
+            dimensions = (LEGACY_WIDTH, 168)
           elif profile == 'compact' and key == 'speed_limit':
             dimensions = (118, 132)
         dimension = (dimensions[0 if axis == 'x' else 1] if dimensions else

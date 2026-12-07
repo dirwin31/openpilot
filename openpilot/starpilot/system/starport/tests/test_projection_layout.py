@@ -95,7 +95,7 @@ class TestProjectionLayout(unittest.TestCase):
     migrated = validate_layout(document, SCREEN)
     self.assertEqual(document, before)
     self.assertEqual(migrated['version'], 7)
-    self.assertEqual(migrated['widgets']['cruise_limits']['y'], bottom - 276)
+    self.assertEqual(migrated['widgets']['cruise_limits']['y'], bottom - 252)
     self.assertNotIn('speed_limit_actions', migrated['widgets'])
     self.assertEqual(migrated['widgetOrder'], layout_metadata(SCREEN)['widgetOrder'])
     self.assertEqual(validate_layout(migrated, SCREEN), migrated)
@@ -111,7 +111,7 @@ class TestProjectionLayout(unittest.TestCase):
     expected = copy.deepcopy(document)
     del expected['widgets']['speed_limit_actions']
     expected['version'] = 7
-    expected['widgets']['cruise_limits']['y'] = bottom - 276
+    expected['widgets']['cruise_limits']['y'] = bottom - 252
     self.assertEqual(document, before)
     self.assertEqual(migrated, expected)
     self.assertEqual(validate_layout(migrated, SCREEN), migrated)
@@ -336,7 +336,7 @@ class TestProjectionLayout(unittest.TestCase):
     from openpilot.starpilot.ui.onroad_customization import rgba
     layout = default_layout_for_viewport((1920, 1080))
     self.assertEqual(layout['widgets']['cruise_limits']['opacity'], 0)
-    self.assertEqual(layout['widgets']['cruise_limits']['size'], 'horizontal')
+    self.assertNotIn('size', layout['widgets']['cruise_limits'])
     self.assertEqual(layout['widgets']['cruise_limits']['scale'], 100)
     self.assertIs(layout['speedSources'], False)
     self.assertIs(layout['showMaxSpeed'], True)
@@ -347,7 +347,7 @@ class TestProjectionLayout(unittest.TestCase):
     self.assertEqual(rgba(native, 'cardFill', 'large', 'cruise_limits'), solid)
     self.assertIs(native['showMaxSpeed'], True)
     self.assertEqual(native['layouts']['large']['cruise_limits']['opacity'], 0)
-    layout['widgets']['cruise_limits'].update(opacity=40, size='vertical', scale=110)
+    layout['widgets']['cruise_limits'].update(opacity=40, scale=110)
     layout['speedSources'] = True
     layout['showMaxSpeed'] = False
     native = projection_customization(validate_layout_for_viewport(layout, (1920, 1080)), base)
@@ -356,20 +356,19 @@ class TestProjectionLayout(unittest.TestCase):
     self.assertIs(native['speedSources'], True)
     self.assertIs(native['showMaxSpeed'], False)
     self.assertEqual((native['layouts']['large']['cruise_limits']['opacity'],
-                      native['layouts']['large']['cruise_limits']['size'],
-                      native['layouts']['large']['cruise_limits']['scale']), (40, 'vertical', 110))
+                      native['layouts']['large']['cruise_limits']['scale']), (40, 110))
     saved = copy.deepcopy(layout)
-    for field in ('opacity', 'size', 'scale'):
+    for field in ('opacity', 'scale'):
       del saved['widgets']['cruise_limits'][field]
+    saved['widgets']['cruise_limits']['size'] = 'vertical'
     del saved['speedSources']
     del saved['showMaxSpeed']
     restored = validate_layout_for_viewport(saved, (1920, 1080))
     self.assertEqual((restored['widgets']['cruise_limits']['opacity'],
-                      restored['widgets']['cruise_limits']['size'],
                       restored['widgets']['cruise_limits']['scale'],
-                      restored['speedSources'], restored['showMaxSpeed']), (0, 'horizontal', 100, False, True))
+                      restored['speedSources'], restored['showMaxSpeed']), (0, 100, False, True))
+    self.assertNotIn('size', restored['widgets']['cruise_limits'])
     legacy = default_layout_for_viewport((1920, 1080))
-    del legacy['widgets']['cruise_limits']['size']
     del legacy['widgets']['cruise_limits']['scale']
     legacy['widgets']['cruise_limits']['opacity'] = 100
     self.assertEqual(validate_layout_for_viewport(legacy, (1920, 1080))['widgets']['cruise_limits']['opacity'], 0)
