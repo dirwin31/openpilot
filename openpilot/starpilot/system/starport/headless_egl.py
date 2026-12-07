@@ -186,6 +186,7 @@ class HeadlessContext:
   def __init__(self, width: int, height: int):
     self.display = self.context = self.surface = self.gbm_device = self.drm_fd = None
     self._rlgl_ready = False
+    self._white = None
     try:
       self._initialize(width, height)
     except BaseException:
@@ -193,6 +194,10 @@ class HeadlessContext:
       raise
 
   def _initialize(self, width: int, height: int):
+    from openpilot.starpilot.ui.render_target import software_renderer
+    if software_renderer():
+      self._initialize_software(width, height)
+      return
     self.egl = C.CDLL("libEGL.so")
     signatures = {
       "eglGetDisplay": (C.c_void_p, [C.c_void_p]),
@@ -247,6 +252,30 @@ class HeadlessContext:
     rl.rl_set_framebuffer_height(height)
     texture = rl.Texture(rl.rl_get_texture_id_default(), 1, 1, 1, 7)
     rl.set_shapes_texture(texture, rl.Rectangle(0, 0, 1, 1))
+    self._start_clock()
+
+  def _initialize_software(self, width: int, height: int):
+    """Raylib's software renderer draws in memory, so the car view needs no EGL context or GPU.
+
+    Never InitWindow: on the comma its default backend would take the screen from
+    the comma's own UI. rlglInit starts the renderer by itself."""
+    from openpilot.starpilot.ui.raylib import rl
+    self.rl = rl
+    rl.rlgl_init(width, height)
+    self._rlgl_ready = True
+    rl.rl_set_framebuffer_width(width)
+    rl.rl_set_framebuffer_height(height)
+    # The software renderer has no default texture. Shapes need a white texel (InitWindow uses the default font's).
+    image = rl.gen_image_color(1, 1, rl.WHITE)
+    try:
+      self._white = rl.load_texture_from_image(image)
+    finally:
+      rl.unload_image(image)
+    rl.set_shapes_texture(self._white, rl.Rectangle(0, 0, 1, 1))
+    self._start_clock()
+
+  def _start_clock(self) -> None:
+    rl = self.rl
     # No raylib window means no raylib clock. The caller reports each frame to
     # begin_frame() so animations advance by the real interval: the renderer runs
     # at the camera's 20 Hz onroad, the encoder's rate otherwise.
@@ -276,6 +305,9 @@ class HeadlessContext:
       raise RuntimeError(f"Headless EGL {operation} failed: {self.egl.eglGetError():#x}")
 
   def close(self) -> None:
+    if self._white is not None:
+      self.rl.unload_texture(self._white)
+      self._white = None
     if self._rlgl_ready:
       try:
         self.rl.rlgl_close()
