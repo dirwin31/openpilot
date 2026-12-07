@@ -48,6 +48,8 @@ def extract(segment):
         elif kind in ('gpsLocationExternal', 'gpsLocation'):
           gps = getattr(message, kind)
           rows.append({'k': 'gps', 't': t, 'spd': round(gps.speed, 2), 'brg': round(gps.bearingDeg, 1), 'fix': gps.hasFix})
+        elif kind == 'logMessage' and '"phoneGuidance"' in message.logMessage:
+          rows.append({'k': 'phone', 't': t, **json.loads(message.logMessage).get('msg', {})})
         elif kind == 'logMessage' and ('notification navigation' in message.logMessage or 'phone gps:' in message.logMessage):
           rows.append({'k': 'log', 't': t, 'm': message.logMessage[:600]})
       except Exception as error:
