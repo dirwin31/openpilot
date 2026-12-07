@@ -14,8 +14,9 @@ from typing import Protocol
 
 from openpilot.starpilot.ui.presentation import Profile
 from openpilot.starpilot.ui.weather import WeatherReading
-from openpilot.starpilot.ui.large_speed_geometry import (HORIZON_LIMIT_RECT, LIMIT_RECTS, confirmation_bounds, confirmation_buttons, cruise_scale,
-                                                         cruise_style, horizon_confirmation_bounds, horizon_confirmation_buttons, large_sign_rect)
+from openpilot.starpilot.ui.large_speed_geometry import (GAP, HORIZON_LIMIT_RECT, LIMIT_RECTS, SOURCE_ROW_HEIGHT, confirmation_bounds,
+                                                         confirmation_buttons, cruise_scale, cruise_style, horizon_confirmation_bounds,
+                                                         horizon_confirmation_buttons, large_sign_rect)
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice, OnroadAppearance
 from openpilot.starpilot.curve_speed.status import CurveObservation
 from openpilot.starpilot.conditional_mode.policy import ModeChoice
@@ -371,14 +372,81 @@ SIGN_PADDING = {Profile.LARGE: (19, 26), Profile.COMPACT: (12, 8)}
 
 
 def horizon_speed_group(profile, state):
-  """The Horizon HUD's speed group: MAX beside the current speed and the sign at the right edge.
+  """The native large HUD always draws the cruise card in the Horizon style, wherever it sits."""
+  return profile == Profile.LARGE and bool(state.horizon_layout)
 
-  A moved, resized or vertical cruise card, or one showing speed-limit sources, keeps the card instead."""
-  if not (profile == Profile.LARGE and state.horizon_layout):
-    return False
-  saved = placement(state.customization, profile, 'cruise_limits')
-  return (offset(state.customization, profile, 'cruise_limits') == (0, 0) and not state.customization.get('speedSources') and
-          cruise_style(saved) == 'horizontal' and cruise_scale(saved) == 1.)
+
+# Horizon cruise card sizes in unscaled points.
+HORIZON_MAX_BLOCK = (140, 102)
+HORIZON_CARD_GAP = 36
+HORIZON_CARD_PADDING = 10
+HORIZON_SOURCES_WIDTH = 320
+HORIZON_SIGN_SCALE = .88
+
+
+@dataclass(frozen=True)
+class HorizonCard:
+  rect: tuple[float, float, float, float]  # x, y, width, height of the background
+  visible: bool  # False when the card holds nothing; rect still anchors the stop sign
+  slot: tuple[float, float, float, float] | None  # left, top, right, bottom of the sign or its notice
+  sign_scale: float
+  max_block: tuple[float, float, float, float] | None  # x, y, width, height when MAX sits in the card
+  status_row: float | None  # centre of the divider or OVERRIDE row between MAX and the sign
+  sources: tuple[float, float, float, float] | None
+  separate_sources: bool
+  scale: float
+  opacity: int
+
+
+def horizon_card(state) -> HorizonCard:
+  """Horizon cruise card: top right at its default spot, else its saved spot; vertical stacks MAX over the sign."""
+  from openpilot.starpilot.ui.large_speed_geometry import cruise_opacity
+  from openpilot.starpilot.ui.unified_speed_presentation import displayed_limit_mps, resolve_unified_speed
+  saved = placement(state.customization, Profile.LARGE, 'cruise_limits')
+  s, style = cruise_scale(saved), cruise_style(saved)
+  confirming = manual_slc_confirmation(Profile.LARGE, state)
+  sign = bool(saved['enabled'] and (displayed_limit_mps(state.speed_limit) is not None or confirming) and
+              (state.appearance.show_speed_limit_sign or state.speed_limit.action_enabled))
+  _, _, sign_w, sign_h = HORIZON_LIMIT_RECT
+  pad_top, pad_bottom = SIGN_PADDING[Profile.LARGE]
+  sign_scale = HORIZON_SIGN_SCALE * s
+  if sign and confirming:
+    # The notice and its prompt keep their finger-sized proportions at every card scale.
+    left, top, right, bottom = horizon_confirmation_bounds(0, 0, opened=state.slc_prompt_open)
+    slot_w, slot_h, sign_scale = right - left, bottom - top, 1.
+  else:
+    slot_w, slot_h = (sign_w + 24) * sign_scale, (sign_h + pad_top + pad_bottom) * sign_scale
+  shown = resolve_unified_speed(state, confirmation=confirming)
+  in_card_max = style == 'vertical' and shown.mode in ('split', 'max_only')
+  sources = state.customization.get('speedSources') is True
+  separate = sources and state.customization.get('speedSourcesCard') is True
+  visible = sign or in_card_max or sources
+  # An empty card keeps the sign's footprint so the stop sign stays put.
+  sign_slot = sign or not visible
+  max_w, max_h = (HORIZON_MAX_BLOCK[0] * s, HORIZON_MAX_BLOCK[1] * s) if in_card_max else (0., 0.)
+  gap = HORIZON_CARD_GAP * s if in_card_max and (sign or shown.override_text is not None) else 0.
+  used_w, used_h = (slot_w, slot_h) if sign_slot else (0., 0.)
+  content_w, content_h = max(max_w, used_w), max_h + gap + used_h
+  src_h = SOURCE_ROW_HEIGHT * s if sources else 0.
+  if sources:
+    content_w = max(content_w, HORIZON_SOURCES_WIDTH * s)
+  pad = HORIZON_CARD_PADDING * s
+  card_w = content_w + 2 * pad
+  card_h = content_h + 2 * pad + (src_h if sources and not separate else 0.)
+  if offset(state.customization, Profile.LARGE, 'cruise_limits') == (0, 0):
+    x, y = state.viewport_width - 80 + pad - card_w, 76 - pad
+  else:
+    x, y = max(0., min(float(saved['x']), state.viewport_width - 30 - card_w)), float(saved['y'])
+  center = x + card_w / 2
+  max_block = (center - max_w / 2, y + pad, max_w, max_h) if in_card_max else None
+  slot_top = y + pad + max_h + gap
+  slot = (center - slot_w / 2, slot_top, center + slot_w / 2, slot_top + slot_h) if sign_slot else None
+  status_row = y + pad + max_h + gap / 2 if gap else None
+  row = None
+  if sources:
+    row = ((x, y + card_h + GAP * s, card_w, src_h) if separate else (x + pad, y + pad + content_h, content_w, src_h))
+  return HorizonCard((x, y, card_w, card_h), visible, slot if sign else None, sign_scale, max_block, status_row,
+                     row, separate, s, cruise_opacity(saved))
 
 
 def large_set_speed_shown(state: OnroadState) -> bool:
@@ -396,16 +464,7 @@ def speed_limit_bounds(profile: Profile, state: OnroadState) -> tuple[float, flo
   if not saved['enabled']:
     return None
   if horizon_speed_group(profile, state):
-    if confirming:
-      left, top, right, bottom = horizon_confirmation_bounds(saved['x'], saved['y'], opened=state.slc_prompt_open)
-      scale = 1.
-    else:
-      x, y, width, height = HORIZON_LIMIT_RECT
-      pad_top, pad_bottom = SIGN_PADDING[profile]
-      left, top, right, bottom = x - 12, y - pad_top, x + width + 12, y + height + pad_bottom
-      scale = .88
-    right_edge = state.viewport_width - 80
-    return right_edge - (right - left) * scale, 76, right_edge, 76 + (bottom - top) * scale
+    return horizon_card(state).slot
   if profile == Profile.LARGE:
     show_max = large_set_speed_shown(state)
     if confirming:

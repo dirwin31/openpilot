@@ -15,7 +15,8 @@ from openpilot.starpilot.ui.large_speed_geometry import (GAP, HORIZONTAL_DIVIDER
                                                          card_dimensions, cruise_opacity, cruise_scale, cruise_style)
 from openpilot.starpilot.ui.onroad_customization import offset, placement, rgba, widget_size
 from openpilot.starpilot.ui import horizon
-from openpilot.starpilot.ui.onroad_state import OnroadState, horizon_speed_group, horizon_wheel_center, manual_slc_confirmation, slc_action_occludes
+from openpilot.starpilot.ui.onroad_state import (OnroadState, horizon_card, horizon_speed_group, horizon_wheel_center, manual_slc_confirmation,
+                                                 slc_action_occludes)
 from openpilot.starpilot.ui.onroad_widget_style import draw_control_card, roundness_for
 from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile
 from openpilot.starpilot.ui.wheel_feedback import WheelFeedbackFade
@@ -87,6 +88,47 @@ class UnifiedSpeedWidget:
       draw_set_status(self.fonts, label, divider + 80, 30 + dy, OVERRIDE, row=30 + dy + SET_STATUS_ROW * LARGE_SIGN_SCALE,
                       max_width=min(108 * LARGE_SIGN_SCALE, 176))
 
+  def _horizon_card(self, state, shown, text, centered):
+    """The cruise card in the Horizon style: optional background, MAX in the card when vertical, the sign and sources."""
+    card = horizon_card(state)
+    s = card.scale
+    bg_fill = rl.Color(0, 0, 0, round(255 * card.opacity / 100))
+    bg_border = rl.Color(255, 255, 255, round(255 * 0.14 * min(1.0, card.opacity / 60.0)))
+    bg_divider = rl.Color(255, 255, 255, round(255 * 0.12 * min(1.0, card.opacity / 60.0)))
+    if card.visible and card.opacity > 0:
+      rect = rl.Rectangle(*card.rect)
+      roundness = roundness_for(rect, 22 * s)
+      rl.draw_rectangle_rounded(rect, roundness, 16, bg_fill)
+      rl.draw_rectangle_rounded_lines_ex(rect, roundness, 16, max(1.0, 1.25 * s), bg_border)
+    if card.max_block is not None:
+      x, y, width, _ = card.max_block
+      center = x + width / 2
+      horizon.label('MAX', center - horizon.label_width('MAX', 23 * s) / 2, y, 23 * s, text)
+      dash = shown.max_text == '–'
+      height = (10 if dash else 64) * s
+      horizon.label(shown.max_text, center - horizon.label_width(shown.max_text, height) / 2, y + (65 if dash else 38) * s, height, text)
+      if card.status_row is not None:
+        if label := set_speed_status(state, Profile.LARGE, shown):
+          draw_set_status(self.fonts, label, center, y, OVERRIDE, scale=s, row=card.status_row, max_width=card.rect[2] - 24 * s)
+        else:
+          bar = max(2, round(5 * s))
+          rl.draw_rectangle(round(center - 48 * s), round(card.status_row - bar / 2), round(96 * s), bar, rl.Color(255, 255, 255, 167))
+    elif shown.mode != 'limit_only':
+      self._horizon_max(state, shown, text, centered)
+    self.sign.render(state, defer_confirmation=True)
+    if card.sources is not None:
+      row = rl.Rectangle(*card.sources)
+      if card.separate_sources:
+        if card.opacity > 0:
+          draw_control_card(row, fill=bg_fill, border=bg_border, border_width=max(1.0, 1.25 * s), roundness=roundness_for(row, 18 * s))
+        else:
+          fill = rl.Color(*rgba(state.customization, 'cardFill', 'large', 'cruise_limits'))
+          border = rl.Color(*rgba(state.customization, 'cardBorder', 'large', 'cruise_limits'))
+          draw_control_card(row, fill=fill, border=border, border_width=1, roundness=.2)
+      elif card.opacity > 0:
+        rl.draw_line_ex(rl.Vector2(row.x + 6 * s, row.y), rl.Vector2(row.x + row.width - 6 * s, row.y), max(1.0, 1.0 * s), bg_divider)
+      self._draw_sources(row, state, scale=s)
+
   def render(self, content: rl.Rectangle, state: OnroadState) -> None:
     shown = resolve_unified_speed(state, confirmation=manual_slc_confirmation(Profile.LARGE, state))
     if shown.mode == 'hidden':
@@ -99,10 +141,7 @@ class UnifiedSpeedWidget:
     text = rl.Color(*rgba(state.customization, 'text', 'large', 'cruise_limits'))
     centered = state.horizon_layout and state.customization.get('centerSpeedDisplay', False)
     if horizon_speed_group(Profile.LARGE, state):
-      # The Horizon HUD: MAX beside the current speed, the sign at the right edge, no card.
-      if shown.mode != 'limit_only':
-        self._horizon_max(state, shown, text, centered)
-      self.sign.render(state, defer_confirmation=True)
+      self._horizon_card(state, shown, text, centered)
       return
     open_prompt = slc_prompt_active(state, Profile.LARGE)
     full_card_prompt = open_prompt and style == 'horizontal' and shown.mode == 'split'
@@ -128,9 +167,7 @@ class UnifiedSpeedWidget:
           rl.draw_line_ex(rl.Vector2(saved['x'] + 22 * s, div_y), rl.Vector2(saved['x'] + card_w - 22 * s, div_y),
                           max(1.0, 1.0 * s), bg_divider)
 
-    if shown.mode != 'limit_only' and centered:
-      self._horizon_max(state, shown, text, centered)
-    elif shown.mode != 'limit_only' and not full_card_prompt:
+    if shown.mode != 'limit_only' and not full_card_prompt:
       set_cx = saved['x'] + (108 if style == 'horizontal' else 128) * s
       draw_set_speed(self.fonts, shown, set_cx, saved['y'], text, scale=s, style=style)
       if label := set_speed_status(state, Profile.LARGE, shown):

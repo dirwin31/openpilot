@@ -27,7 +27,7 @@ PADDING = 24
 
 LIMIT_RECTS = {'large': (88 + HORIZONTAL_DIVIDER_X, 75, HORIZONTAL_LIMIT_WIDTH, CARD_HEIGHT),
                'compact': (314, 10, SIGN_WIDTH, SIGN_HEIGHT)}
-# The Horizon speed group draws the sign beside the current speed at its pre-card size.
+# The Horizon sign's pre-card size; only its width and height are used.
 HORIZON_LIMIT_RECT = (318, 75, math.ceil(SIGN_WIDTH * LARGE_SIGN_SCALE), math.ceil(SIGN_HEIGHT * LARGE_SIGN_SCALE))
 
 CONFIRMATION_SCALE = {'large': LARGE_SIGN_SCALE, 'compact': 1.0}

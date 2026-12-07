@@ -108,6 +108,10 @@ export function overlapsReserved(profile, id, x, y, layout = null) {
       ? { x: 0, y: 0, width: ownerWidth, height: ownerHeight }
       : ownerWidget.confirmation
     const critical = owner === "speed_limit" ? ["max_speed", "torque_bar"] : ["torque_bar"]
+    const ownerX = id === owner ? x : at.x, ownerY = id === owner ? y : at.y
+    // At its default spot the Horizon HUD draws the cruise card at the top right, clear of the torque bar.
+    const horizonHome = owner === "cruise_limits" && ownerWidget.horizonHome === true &&
+      ownerX === ownerWidget.default.x && ownerY === ownerWidget.default.y
     const overlaps = (a, b) => a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
     const panel = { x: (id === owner ? x : at.x) + area.x, y: (id === owner ? y : at.y) + area.y, width: area.width, height: area.height }
     if (ownerHeight > area.y + area.height) {
@@ -115,7 +119,7 @@ export function overlapsReserved(profile, id, x, y, layout = null) {
       panel.width = Math.max(area.x + area.width, ownerWidth)
       panel.height = ownerHeight - area.y
     }
-    if (critical.some(key => {
+    if (!horizonHome && critical.some(key => {
       if ((id !== owner && id !== key) || !positions[key]?.enabled) return false
       const [width, height] = widgetSize(profile.widgets[key], positions[key])
       const obstacle = profile.widgets[key].confirmationObstacle || { x: 0, y: 0, width, height }

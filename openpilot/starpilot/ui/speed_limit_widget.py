@@ -163,12 +163,13 @@ class SpeedLimitWidget:
       if not defer_confirmation:
         self.render_confirmation(state)
       return
-    from openpilot.starpilot.ui.onroad_state import horizon_speed_group
+    from openpilot.starpilot.ui.onroad_state import horizon_card, horizon_speed_group
     if horizon_speed_group(self.profile, state):
+      scale = horizon_card(state).sign_scale
       rl.rl_push_matrix()
       try:
         rl.rl_translatef(bounds[0], bounds[1], 0)
-        rl.rl_scalef(.88, .88, 1)
+        rl.rl_scalef(scale, scale, 1)
         self._sign(state, (0, 0, 0, 0), now)
       finally:
         rl.rl_pop_matrix()
@@ -183,7 +184,7 @@ class SpeedLimitWidget:
     self.pulse.update(state, now)
     from openpilot.starpilot.ui.onroad_state import horizon_speed_group
     if self.profile == Profile.LARGE and not horizon_speed_group(self.profile, state):
-      # A moved, resized, vertical or sourced card draws its own notice; the Horizon group keeps the sign's notice.
+      # Without the Horizon HUD (StarPort projection) the card draws its own notice.
       self._render_large_confirmation(state, bounds, now, pressed)
       return
     scale = (PROMPT_SCALE if state.slc_prompt_open else CONFIRMATION_SCALE)[self.profile]

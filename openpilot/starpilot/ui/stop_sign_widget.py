@@ -3,10 +3,10 @@ import math
 import time
 
 from openpilot.starpilot.speed_limits.vision.stop_observation import STOP_MAX_AGE_NS
-from openpilot.starpilot.ui.large_speed_geometry import (HORIZON_LIMIT_RECT, HORIZONTAL_LIMIT_WIDTH, LARGE_SIGN_SCALE, LIMIT_RECTS,
-                                                         SIGN_HEIGHT, VERTICAL_WIDTH, WIDTH, cruise_scale, cruise_style)
+from openpilot.starpilot.ui.large_speed_geometry import (HORIZONTAL_LIMIT_WIDTH, LARGE_SIGN_SCALE, LIMIT_RECTS,
+                                                         VERTICAL_WIDTH, WIDTH, cruise_scale, cruise_style)
 from openpilot.starpilot.ui.onroad_customization import offset, placement
-from openpilot.starpilot.ui.onroad_state import AlertSize, horizon_speed_group, large_set_speed_shown, slc_action_occludes
+from openpilot.starpilot.ui.onroad_state import AlertSize, horizon_card, horizon_speed_group, large_set_speed_shown, slc_action_occludes
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 from openpilot.starpilot.ui.presentation import FontRole, Profile
 from openpilot.starpilot.ui.raylib import rl
@@ -19,10 +19,13 @@ def stop_sign_bounds(profile: Profile, state):
   if not saved['enabled']:
     return None
   if horizon_speed_group(profile, state):
-    # The Horizon group keeps the stop sign where it sat beside the pre-card sign.
-    x, y, width, _ = HORIZON_LIMIT_RECT
-    scale = LARGE_SIGN_SCALE
-    left, top = x + width + 24, y + SIGN_HEIGHT / 2 * LARGE_SIGN_SCALE - 50 * scale
+    # Beside the card's sign, on the side facing the middle of the road.
+    card = horizon_card(state)
+    x, y, width, height = card.rect
+    scale = LARGE_SIGN_SCALE * card.scale
+    middle = (card.slot[1] + card.slot[3]) / 2 if card.slot else y + height / 2
+    left = x - 24 * card.scale - 100 * scale if x + width / 2 > state.viewport_width / 2 else x + width + 24 * card.scale
+    top = middle - 50 * scale
   elif profile == Profile.LARGE:
     s, style = cruise_scale(saved), cruise_style(saved)
     show_max = large_set_speed_shown(state)

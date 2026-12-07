@@ -82,6 +82,7 @@ class Widget(TypedDict):
   rotateToggle: NotRequired[bool]
   wifiNameHeight: NotRequired[int]
   anchorShift: NotRequired[float]
+  horizonHome: NotRequired[bool]
   expandable: NotRequired[bool]
   hidden: NotRequired[bool]
 
@@ -133,6 +134,8 @@ for _profile in PROFILES:
 _cruise = PROFILES['large']['widgets']['cruise_limits']
 _cruise['default'] = {**_cruise['default'], 'size': 'horizontal', 'scale': CRUISE_SCALE_RANGE[2], 'opacity': CRUISE_OPACITY_RANGE[2]}
 _cruise['sizes'] = {style: list(size) for style, size in CRUISE_SIZES.items()}
+# At its default spot the Horizon HUD draws the card at the top right, clear of the torque bar at every size.
+_cruise['horizonHome'] = True
 _cruise['scale'] = dict(zip(('min', 'max', 'default'), CRUISE_SCALE_RANGE, strict=True))
 _cruise['opacity'] = dict(zip(('min', 'max', 'default'), CRUISE_OPACITY_RANGE, strict=True))
 
@@ -500,6 +503,9 @@ def confirmation_layout_valid(layout, profile, widgets, bounds, *, extra_height=
   if str(profile) == 'large':
     at = layout['cruise_limits']
     if not at['enabled']:
+      return True
+    home = widgets['cruise_limits']['default']
+    if widgets['cruise_limits'].get('horizonHome') and (at['x'], at['y']) == (home['x'], home['y']):
       return True
     bounds = widgets['cruise_limits'].get('bounds', bounds)
     width, base_height = CRUISE_SIZES[cruise_style(at)]
