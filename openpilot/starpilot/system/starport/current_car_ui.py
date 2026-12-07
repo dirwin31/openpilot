@@ -258,8 +258,13 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       from openpilot.starpilot.system.phone_projection.view import PhoneView
       phone = PhoneView(font=gui_app.font())
       resources.callback(phone.close)
+    from openpilot.starpilot.ui.render_target import software_renderer
+    # Raylib's software renderer has no shaders or GPU readback: it hands the encoder RGBA, which the encoder converts.
+    software = software_renderer()
     converter = None
-    if request.flags & FLAG_NV12:
+    if request.flags & FLAG_NV12 and software:
+      print("NV12 conversion runs in the encoder: Raylib renders in software", flush=True)
+    elif request.flags & FLAG_NV12:
       try:
         converter = gpu_nv12.Nv12Converter(request.width, request.height,
                                            margin_w=request.margin_w, margin_h=request.margin_h, compose=True,
@@ -270,18 +275,27 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         converter = None
     # NV12 composes directly from the content texture. Only the RGBA fallback
     # needs a second full-frame render target.
-    output = rl.load_render_texture(request.width, request.height) if converter is None else None
+    output = rl.load_render_texture(request.width, request.height) if converter is None and not software else None
     if output is not None:
       if not output.id:
         raise RuntimeError('Projection output target unavailable')
       resources.callback(rl.unload_render_texture, output)
     pixel_format = FORMAT_NV12 if converter is not None else FORMAT_RGBA
-    readback = create_readback(FrameReadback, frame_bytes(request.width, request.height, pixel_format),
-                             asynchronous=bool(request.flags & FLAG_ASYNC_READBACK))
+    if software:
+      from openpilot.starpilot.system.starport.software_readback import SoftwareReadback, content_origin
+      readback = SoftwareReadback(request.width, request.height, geometry.width, geometry.height,
+                                  *content_origin(request.margin_w, request.margin_h, request.content_left, request.content_top))
+    else:
+      readback = create_readback(FrameReadback, frame_bytes(request.width, request.height, pixel_format),
+                                 asynchronous=bool(request.flags & FLAG_ASYNC_READBACK))
     resources.callback(lambda: readback.close())
     rgba_regions = [(output.id, request.width, request.height, 0)] if output is not None else []
+    if software:
+      rgba_regions = [(content.id, geometry.width, geometry.height, 0)]
     pixel_format_name = 'nv12' if converter is not None else 'rgba'
     pipeline = f"{pixel_format_name}, {'async' if readback.asynchronous else 'sync'} readback"
+    if software:
+      pipeline = f"rgba from the software renderer ({readback.converter} color order), sync readback"
     print(f"car view pipeline: {pipeline}", flush=True)
     print(f"car view content: {stream_content}", flush=True)
     from openpilot.starpilot.system.starport import identity as identity_store
