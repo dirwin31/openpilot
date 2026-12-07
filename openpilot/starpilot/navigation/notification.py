@@ -77,16 +77,22 @@ def notification_instruction(phone, *, now_ns):
 MATCHED = ('matched_limit_unqualified', 'matched_no_limit_unqualified')
 
 
-def navigation_frame(frame, now_boot_ns):
-  """mapd's neutral output, which may carry navigation-only junctions: from a road picked on an ambiguous fix
-  ('unknown'), or the mapped roads straight ahead of a car on unmapped ground ('noMatch')."""
+def current_frame(frame, now_boot_ns):
+  """A mapd frame computed just now from a current GPS fix, whatever road it matched: the producer is live.
+  Never junction evidence by itself."""
   from openpilot.starpilot.speed_limits.map_source import COMPUTED_MAX_AGE_NS, EVENT_MAX_AGE_NS, GPS_MAX_AGE_NS
-  return (frame.version == 2 and frame.status in ('unknown', 'noMatch') and not frame.event_valid and frame.way_id == 0 and
-          frame.speed_mps == 0 and frame.source in GPS_MAX_AGE_NS and
+  return (frame.version == 2 and frame.source in GPS_MAX_AGE_NS and
           0 < frame.gps_mono_ns <= frame.computed_mono_ns <= frame.event_mono_ns <= now_boot_ns and
           now_boot_ns - frame.event_mono_ns <= EVENT_MAX_AGE_NS and
           now_boot_ns - frame.computed_mono_ns <= COMPUTED_MAX_AGE_NS and
           now_boot_ns - frame.gps_mono_ns <= GPS_MAX_AGE_NS[frame.source])
+
+
+def navigation_frame(frame, now_boot_ns):
+  """mapd's neutral output, which may carry navigation-only junctions: from a road picked on an ambiguous fix
+  ('unknown'), or the mapped roads straight ahead of a car on unmapped ground ('noMatch')."""
+  return (frame.status in ('unknown', 'noMatch') and not frame.event_valid and frame.way_id == 0 and
+          frame.speed_mps == 0 and current_frame(frame, now_boot_ns))
 
 
 class LocalMapCorroborator:
@@ -138,7 +144,9 @@ class LocalMapCorroborator:
         self.map_reason = 'mapTransportDead'
       elif frame is not None and frame.event_mono_ns > self.last_event_ns:
         self.last_event_ns = frame.event_mono_ns
-        self.fresh = accepted is frame or navigation_admitted
+        # mapd unsure of the road for a moment ('unknown' on a valid way) is still a live producer: a hold may ride it out.
+        self.fresh = (accepted is frame or navigation_admitted or
+                      (self.tracker.same_producer(frame) and current_frame(frame, now_boot_ns)))
         self.frame, self.branches = None, ()
         self.map_reason = 'mapFrameRejected:' + evidence.kind
         # A matched road (speed-limit grade), or mapd's navigation-only junctions (its 'noMatch' is the tracker's loss).
