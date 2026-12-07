@@ -134,23 +134,24 @@ class AppearanceOwner:
                      reason=("0% leaves the display unchanged. Lower if the comma reads too high; raise if it reads too low. " +
                              "Only changes displayed vehicle speed, not cruise speed or vehicle control.") if valid else
                             "Repair the saved driving-screen layout first.")
-    blackout = FeatureRow(streaming_blackout.KEY, streaming_blackout.LABEL,
-                          ("On" if streaming_blackout.enabled(document) else "Off") if document is not None else "Unavailable",
-                          source=raw, choices=("Off", "On") if valid else (), default_value="Off",
-                          available=self.parked() and valid,
-                          reason=streaming_blackout.DESCRIPTION if valid else "Repair the saved driving-screen layout first.")
     return FeatureSettingsState("developer", "Developer", "Advanced display calibration for every vehicle.",
-                                (row, blackout), self.parked())
+                                (row,), self.parked())
+
+  def streaming_screen_row(self) -> FeatureRow:
+    raw, document = self._motion_source()
+    valid = document is not None
+    return FeatureRow(streaming_blackout.KEY, streaming_blackout.LABEL,
+                      streaming_blackout.mode(document) if valid else "Unavailable",
+                      source=raw, choices=streaming_blackout.CHOICES if valid else (), default_value=streaming_blackout.NORMAL,
+                      available=self.parked() and valid,
+                      reason=streaming_blackout.DESCRIPTION if valid else "Repair the saved driving-screen layout first.")
 
   def apply(self, request: FeatureSettingsRequest) -> bool:
     if request.key == streaming_blackout.KEY:
       raw, document = self._motion_source()
-      if document is None or request.expected != raw or request.value not in ("Off", "On"):
+      if document is None or request.expected != raw or request.value not in streaming_blackout.CHOICES:
         return False
-      if request.value == "On":
-        document[streaming_blackout.FIELD] = True
-      else:
-        document.pop(streaming_blackout.FIELD, None)
+      streaming_blackout.set_mode(document, request.value)
       result = commit_exact(self.params, key=PARAM_KEY, max_bytes=MAX_BYTES,
                             raw=json.dumps(document, separators=(',', ':')).encode(), expected=raw,
                             authorized=self.parked, temp_prefix='.appearance-')

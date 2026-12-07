@@ -557,6 +557,8 @@ class Device:
     self._screen_off = False
     self._screen_off_started = False
     self._wake_touch_active = False
+    self._starport_screen_off_reader: Callable[[], bool] | None = None
+    self._starport_screen_off = False
 
   def invalidate_display_preferences(self) -> None:
     self._display_refresh_time = None
@@ -613,6 +615,9 @@ class Device:
     if ui_state.projection_read_only:
       return
     self._start_brightness_thread()  # start thread after manager forks ui
+    if self._starport_screen_off_reader is None:
+      from openpilot.starpilot.ui.streaming_blackout import ScreenOffReader
+      self._starport_screen_off_reader = ScreenOffReader(ui_state.params)
     started_changed = self._display_started != bool(ui_state.started)
     if started_changed:
       self.invalidate_display_preferences()
@@ -711,6 +716,14 @@ class Device:
     gpu_loading = (ui_state.started and self._display_preferences.keep_screen_on_gpu_loading and ui_state.chestnut_loading)
     if gpu_loading:
       self._reset_interactive_timeout()
+    reader = self._starport_screen_off_reader
+    starport_screen_off = reader is not None and reader()
+    if starport_screen_off != self._starport_screen_off:
+      self._starport_screen_off = starport_screen_off
+      if starport_screen_off:
+        self._interaction_time = time.monotonic()
+      else:
+        self._reset_interactive_timeout()
     interaction_timeout = time.monotonic() > self._interaction_time
     if interaction_timeout and not self._prev_timed_out:
       for callback in self._interactive_timeout_callbacks:
@@ -718,6 +731,7 @@ class Device:
     self._prev_timed_out = interaction_timeout
 
     auto_screen_off = ui_state.started and self._display_preferences.turn_off_screen and interaction_timeout and not critical and not gpu_loading
+    auto_screen_off = auto_screen_off or (starport_screen_off and interaction_timeout and not critical)
     self._set_awake(not self._screen_off and not auto_screen_off and (ui_state.started or not interaction_timeout or PC),
                     after_frame=self.defer_ignition_wake and self._ignition and not critical)
     # The entire wake gesture belongs to the display, including its release.
