@@ -767,7 +767,7 @@ export const OnroadLayoutPage = {
       return { '#167f40': ['#D7FF60', '#65D527', '#07863C', '#0A3F25'], '#0abab5': ['#77FFF0', '#00CFD7', '#007FA4', '#07364D'],
         '#da6f25': ['#FFDA65', '#FF9718', '#F34B0D', '#B92B0C'], '#ff69b4': ['#FFACDA', '#F16BB3', '#B84088', '#832667'] }[this.sceneBorder]
     },
-    borderWidth() { return this.projection ? 100 : this.state.draft?.borderWidth ?? (this.state.profile === "compact" ? 80 : 100) },
+    borderWidth() { return this.projection ? this.state.data?.colors?.borderWidth ?? 100 : this.state.draft?.borderWidth ?? (this.state.profile === "compact" ? 80 : 100) },
     borderStroke() { return Math.round((this.state.profile === "compact" ? 7 : 30) * this.borderWidth / 100) },
     borderInset() { return this.state.profile === "compact" ? this.borderStroke / 2 : this.borderStroke },
     expandedRoad() { return !this.projection && !this.split && this.state.profile === "large" && this.displayValue("DeveloperSidebar") !== "On" },

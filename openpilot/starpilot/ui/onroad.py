@@ -174,7 +174,7 @@ class OnroadView:
                background_layer: OverlayLayer | None = None, projection_viewport: tuple[float, float] | None = None,
                wall_clock: Callable[[], datetime | None] | None = None):
     self.projection_viewport = projection_viewport
-    self.boost_display = BoostDisplay() if projection_viewport is None else None
+    self.boost_display = BoostDisplay()
     self.wall_clock = wall_clock or (lambda: datetime.now().astimezone())
     self._corner_cache = CornerHintCache()
     self.quick_select_layer = None
@@ -511,7 +511,7 @@ class OnroadView:
     width, height = self.projection_viewport or (state.viewport_width, 1080)
     right_shift = width - 1860
     content = rl.Rectangle(30, 30, width - 60, height - 60)
-    stroke = 30 if self.projection_viewport else border_stroke(state.customization)
+    stroke = border_stroke(state.customization)
     split = getattr(self, "split", None)
     left, full_width = (-split.x, split.width) if split is not None else (0, width)
     # Widgets may sit anywhere on the screen; the camera stays in this view's own part of it.

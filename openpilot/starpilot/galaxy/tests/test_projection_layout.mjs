@@ -348,6 +348,10 @@ for (const id of ['pip_left', 'pip_right', 'nav_card']) {
   assert.equal(validDocument(scaled.document, scaled.metadata), true)
   assert.deepEqual(projectionPayload({document: scaled.document, revision: 'resize'}, scaled.metadata).document.widgets[id], at)
 }
+// StarPort's border preview follows the comma's border width.
+const borderWidth = OnroadLayoutPage.computed.borderWidth
+assert.equal(borderWidth.call({ projection: true, state: { data: { colors: { borderWidth: 60 } } } }), 60)
+assert.equal(borderWidth.call({ projection: true, state: { data: { colors: {} } } }), 100)
 // StarPort exposes cruise scale, opacity, and Show set speed alongside native controls.
 assert.match(OnroadLayoutPage.template, /Show set speed/)
 assert.doesNotMatch(OnroadLayoutPage.template, /v-if="!projection && selectedWidget\.kind === 'cruise_limits'"/)
