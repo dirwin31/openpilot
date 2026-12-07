@@ -123,6 +123,13 @@ SOFTWARE.
 
 `openpilot/starpilot/soloist/pulseaudio/` contains unmodified AArch64 binaries from Ubuntu 24.04 packages: PulseAudio 16.1 (LGPL-2.1-or-later), libltdl (LGPL-2.1-or-later), libtdb (LGPL-3.0-or-later), libsoxr (LGPL-2.1-or-later), liborc and speexdsp (BSD-style). The complete copyright and license notices are in that directory's `licenses/`, package hashes in `PACKAGES.sha512`, and the corresponding source is available from Ubuntu's archive for the exact versions listed in its README. The libraries are dynamically linked and may be replaced with `update.sh`.
 
+## StarPort GPU Raylib
+
+`openpilot/starpilot/system/starport/gpu_raylib/raylib_nb/` holds unmodified files from comma's
+`comma-deps-raylib` 6.0.0.1.post106 AArch64 wheel (raylib, zlib license; nanobind and robin-map,
+BSD-style and MIT). Their notices are retained in that directory's `licenses/`, and `manifest.json`
+pins the wheel and every file by SHA-256.
+
 ## Comma-side phone internet tunnel
 
 `openpilot/starpilot/galaxy/bin/hev-socks5-tunnel_linux_arm64` is the upstream
