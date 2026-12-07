@@ -185,6 +185,11 @@ class MapTracker:
     """Frame admitted by the last step's ordering checks; consumers must still validate its content and age."""
     return self._admitted_frame
 
+  def same_producer(self, frame: MapFrame) -> bool:
+    """True for a frame from the producer session, generation and source last admitted; says nothing of its content."""
+    return (not self._blocked and self._session is not None and frame.producer_session == self._session and
+            frame.generation == self._generation and frame.source == self._source)
+
   def diagnostic(self, *, now_boot_ns: int) -> MapDiagnostic:
     # The frame is the same immutable object that passed step() ordering and
     # freshness checks. Recheck age so even a caller between step() calls
