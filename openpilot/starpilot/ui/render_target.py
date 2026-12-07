@@ -1,12 +1,20 @@
 """Read the active raylib backend's offscreen render targets."""
 
 import ctypes
+from collections.abc import Callable
 from functools import cache
 
 import numpy as np
 from raylib_nb._backend import native
 
 from openpilot.starpilot.ui.raylib import rl
+
+# Straight-alpha color over the target, while alpha accumulates as coverage: what a transparent cache stores.
+_SRC_ALPHA, _ONE_MINUS_SRC_ALPHA, _ONE, _FUNC_ADD = 0x0302, 0x0303, 1, 0x8006
+
+
+def software_renderer() -> bool:
+  return bool(getattr(getattr(rl, "cpu", None), "software", False))
 
 
 @cache
@@ -24,27 +32,78 @@ def _software_readback():
   return active, bind, read
 
 
+def copy_software_framebuffer(framebuffer: int, width: int, height: int, address: int) -> None:
+  """Copy a software framebuffer to memory: rows top-down, pixels BGRA. The bound framebuffer is kept."""
+  active, bind, read = _software_readback()
+  rl.rl_draw_render_batch_active()
+  previous = active()
+  bind(framebuffer)
+  try:
+    read(0, 0, width, height, int(rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8), address)
+  finally:
+    bind(previous)
+
+
 def load_render_target(target: rl.RenderTexture) -> rl.Image:
-  if not getattr(getattr(rl, "cpu", None), "software", False):
+  if not software_renderer():
     return rl.load_image_from_texture(target.texture)
   width, height = target.texture.width, target.texture.height
   if not target.id or width <= 0 or height <= 0:
     raise ValueError("Invalid render target")
   image = rl.gen_image_color(width, height, rl.BLANK)
   try:
-    active, bind, read = _software_readback()
-    rl.rl_draw_render_batch_active()
-    previous = active()
-    bind(target.id)
-    try:
-      pixels = ctypes.c_char.from_buffer(image.data)
-      read(0, 0, width, height, image.format, ctypes.byref(pixels))
-    finally:
-      bind(previous)
+    pixels = ctypes.c_char.from_buffer(image.data)
+    copy_software_framebuffer(target.id, width, height, ctypes.addressof(pixels))
     rgba = np.frombuffer(image.data, dtype=np.uint8).reshape(height, width, 4)
     # Software framebuffer readback is top-down BGRA. Match the GPU readback.
     rgba[:] = np.take(rgba[::-1], [2, 1, 0, 3], axis=2)
   except BaseException:
     rl.unload_image(image)
     raise
+  return image
+
+
+def load_transparent_render(target: rl.RenderTexture, draw: Callable[[], None], *,
+                            read: Callable[[rl.RenderTexture], rl.Image] = load_render_target) -> rl.Image:
+  """Draw over a transparent target; read back premultiplied color with the drawing's coverage as alpha.
+
+  The software renderer ignores blend modes and blends alpha like color, so a
+  50% layer stores 25% alpha. The same drawing over opaque white shows white
+  through by exactly what the drawing leaves uncovered, which gives the coverage.
+  ``draw`` must draw the same pixels both times.
+  """
+  def render(background: rl.Color) -> rl.Image:
+    rl.begin_texture_mode(target)
+    try:
+      rl.clear_background(background)
+      rl.rl_set_blend_factors_separate(_SRC_ALPHA, _ONE_MINUS_SRC_ALPHA, _ONE, _ONE_MINUS_SRC_ALPHA, _FUNC_ADD, _FUNC_ADD)
+      rl.begin_blend_mode(rl.BlendMode.BLEND_CUSTOM_SEPARATE)
+      try:
+        draw()
+      finally:
+        rl.end_blend_mode()
+    finally:
+      rl.end_texture_mode()
+    return read(target)
+
+  image = render(rl.BLANK)
+  if not software_renderer():
+    return image
+  measured = False
+  try:
+    over_white = render(rl.WHITE)
+    try:
+      count = target.texture.width * target.texture.height * 4
+      premultiplied = np.frombuffer(image.data, dtype=np.uint8, count=count).reshape(-1, 4)
+      shown = np.frombuffer(over_white.data, dtype=np.uint8, count=count).reshape(-1, 4)[:, :3].astype(np.int16)
+      # Blending rounds, so the channel that shows the most white is the closest.
+      coverage = 255 - (shown - premultiplied[:, :3]).max(axis=1)
+      # Premultiplied color never exceeds its coverage.
+      premultiplied[:, 3] = np.clip(coverage, premultiplied[:, :3].max(axis=1), 255)
+      measured = True
+    finally:
+      rl.unload_image(over_white)
+  finally:
+    if not measured:
+      rl.unload_image(image)
   return image
