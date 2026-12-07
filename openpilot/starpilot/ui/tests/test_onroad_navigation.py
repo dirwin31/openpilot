@@ -430,6 +430,35 @@ def test_cue_replaces_the_then_chip_and_tints_the_border():
     assert border.call_args.args[3] == 2
 
 
+@pytest.mark.parametrize('profile', [Profile.LARGE, Profile.COMPACT])
+def test_cue_keeps_its_words_beside_a_shorter_lane_strip(profile):
+  fonts = Mock(profile=profile)
+  fonts.measure.side_effect = lambda text, role, size: NS(width=len(text) * size * .48)
+  card = NavigationCard(fonts, clock=lambda: datetime(2026, 10, 7, 15, 42))
+  nav = replace(state().navigation, lanes=LANES)
+  def lane_cells(cue):
+    with patch.object(card, '_icon', return_value=NS(width=100, height=100)), \
+         patch.object(rl, 'draw_rectangle_rounded') as rounded, patch.object(rl, 'draw_rectangle_rounded_lines_ex'), \
+         patch.object(rl, 'draw_texture_pro') as textures, patch.object(rl, 'draw_line_ex'), patch.object(rl, 'draw_rectangle_rec'):
+      fonts.draw.reset_mock()
+      card.render(replace(state(), navigation=replace(nav, cue=cue)))
+      drawn = [call.args[0] for call in fonts.draw.call_args_list]
+      cells = [call.args[0] for call in rounded.call_args_list[-1 - len(LANES):-1]]
+      icons = [call.args[2] for call in textures.call_args_list]
+      return drawn, cells, icons
+  drawn, plain, _ = lane_cells('')
+  assert 'Turn assist' not in drawn
+  drawn, beside, icons = lane_cells('assist')
+  assert 'Turn assist' in drawn
+  chip = fonts.measure('Turn assist', FontRole.SEMI_BOLD, (20 if profile == Profile.COMPACT else 28) - 4).width + 24
+  assert beside[0].x >= card.bounds(state()).x + (18 if profile == Profile.COMPACT else 24) + chip, 'the lanes start after the label'
+  rect = card.bounds(state())
+  right = rect.x + rect.width - (18 if profile == Profile.COMPACT else 24)
+  assert beside[-1].x + beside[-1].width <= right + .01, 'and still end inside the card'
+  assert beside[0].width <= plain[0].width + .01
+  assert all(icon.width <= cell.width for icon, cell in zip(icons, beside, strict=True)), 'arrows fit their narrower cells'
+
+
 @pytest.mark.parametrize('kind,modifier,text', [
   ('turn', 'left', 'Turn left'), ('turn', 'slightRight', 'Slight right'), ('turn', 'uturn', 'Make a U-turn'),
   ('fork', 'right', 'Keep right'), ('off ramp', '', 'Take exit'), ('on ramp', '', 'Take ramp'), ('merge', '', 'Merge'),

@@ -378,6 +378,28 @@ def test_hold_does_not_cross_road_or_provider_changes(patch):
   assert not at(local_map, 1, None, **{'roadName': 'Main St', **patch}).control
 
 
+def test_hold_rides_out_mapd_unsure_of_a_matched_road():
+  # Drive 0000011d: mapd flips to 'unknown' on the same valid way (tile loaded, branches kept) near junctions and at
+  # lights; the tracker refuses those frames, but the producer is live, so a confirmed junction must carry on.
+  def unsure(local_map, second):
+    now = BOOT + second * 1_000_000_000
+    event = packet([branch(90, 100 - 10 * second)], roadStatus='unknown', gpsMonoTime=now - 100_000_000, computedMonoTime=now)
+    event.logMonoTime = now
+    update(local_map, event, now=now)
+  local_map = LocalMapCorroborator()
+  assert at(local_map, 0, [branch(90, 100)]).control
+  for second in (1, 2, 3):
+    unsure(local_map, second)
+    assert local_map.fresh and local_map.map_reason == 'mapFrameRejected:unknown'
+    held = local_map.resolve(phone(distanceMeters=100 - 10 * second, observed=NOW + second * 1_000_000_000),
+                             speed=10., now_ns=NOW + second * 1_000_000_000)
+    assert held.control and held.distance == pytest.approx(100 - 10 * second - 1, abs=1)
+  # Never confirmed: the same frames confirm nothing on their own.
+  fresh_map = LocalMapCorroborator()
+  unsure(fresh_map, 0)
+  assert not fresh_map.resolve(phone(distanceMeters=100), speed=10., now_ns=NOW).control
+
+
 def test_hold_ends_with_the_map_producer_or_after_its_timeout():
   stopped = LocalMapCorroborator()
   assert at(stopped, 0, [branch(90, 100)]).control
