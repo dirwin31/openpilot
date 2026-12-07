@@ -296,7 +296,9 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     pipeline = f"{pixel_format_name}, {'async' if readback.asynchronous else 'sync'} readback"
     if software:
       pipeline = f"rgba from the software renderer ({readback.converter} color order), sync readback"
-    print(f"car view pipeline: {pipeline}", flush=True)
+    from openpilot.starpilot.system.starport.gpu_kit import extension_for
+    raylib = "StarPort's GPU Raylib" if extension_for(rl.__file__) else "installed Raylib"
+    print(f"car view pipeline: {pipeline}, {raylib}", flush=True)
     print(f"car view content: {stream_content}", flush=True)
     from openpilot.starpilot.system.starport import identity as identity_store
     from openpilot.starpilot.system.starport.render_profile import RenderPipelineSummary, RenderSampler, RenderSummary

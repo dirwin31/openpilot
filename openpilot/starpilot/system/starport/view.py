@@ -14,6 +14,7 @@ import sys
 import time
 from pathlib import Path
 
+from openpilot.starpilot.system.starport import gpu_kit
 from openpilot.starpilot.system.starport.frame_source import DEFAULT_PATH, FrameConsumer, FrameRequest, SyntheticFrames
 from openpilot.starpilot.system.phone_projection.car_split import RELOAD_PHONE_LAYOUT
 from openpilot.starpilot.system.starport.projection_control import DEFAULT_CONTROL_SOCKET, ProjectionControlReceiver
@@ -57,6 +58,8 @@ class ViewSource:
     self.unfocused_since: float | None = None
     self.frames = 0
     self.restarts: list[float] = []
+    # The GPU Raylib renders the car view until it fails to show a first frame.
+    self.gpu_raylib = gpu_kit.available()
     if synthetic:
       self.view = "synthetic"
       self.source = SyntheticFrames()
@@ -88,8 +91,9 @@ class ViewSource:
         except OSError:
           output = subprocess.DEVNULL
       try:
+        env = gpu_kit.environment(os.environ) if getattr(self, 'gpu_raylib', False) else None
         self.process = subprocess.Popen(self.renderer_command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                                        close_fds=True)
+                                        close_fds=True, env=env)
       finally:
         if not isinstance(output, int):
           output.close()
@@ -167,6 +171,14 @@ class ViewSource:
       reason = f"frames stopped for {CAR_STALL_TIMEOUT:.0f} s"
     if reason:
       self._log_output(reason)
+      if self.frames == 0 and getattr(self, 'gpu_raylib', False):
+        # Raylib's software renderer stays available when the GPU one cannot start; this costs no restart.
+        self.gpu_raylib = False
+        self.log("car_view_software", reason=reason)
+        self._stop_car()
+        self.unfocused_since = None
+        self._start_car()
+        return
       self.restarts = [t for t in self.restarts if now - t < RESTART_WINDOW]
       if len(self.restarts) < MAX_RESTARTS:
         self.restarts.append(now)
