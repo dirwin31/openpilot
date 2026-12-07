@@ -15,7 +15,7 @@ import numpy as np
 from dataclasses import replace
 
 from openpilot.starpilot.ui.raylib import rl
-from openpilot.starpilot.ui.render_target import load_render_target
+from openpilot.starpilot.ui.render_target import load_render_target, load_transparent_render
 
 from openpilot.starpilot.ui.layout_preview_transport import SCENES, validate_preview_document
 from openpilot.starpilot.ui.pip_shaders import COMPACT_CORNER_FRACTION
@@ -424,30 +424,23 @@ class _Canvas:
         if key in extra:
           continue
         raise ValueError("Widget art crop lies outside the canvas")
-      rl.begin_texture_mode(self.target)
-      try:
-        rl.clear_background(rl.BLANK)
-        # Match the runtime's transparent cache coverage before exporting straight-alpha PNG.
-        rl.rl_set_blend_factors_separate(0x0302, 0x0303, 1, 0x0303, 0x8006, 0x8006)
-        rl.begin_blend_mode(rl.BlendMode.BLEND_CUSTOM_SEPARATE)
-        try:
-          if general and key == 'driver_monitor':
-            self._render_driver_monitor(content, state, general=True)
-          else:
-            # General edit shows a representative CEM sample even though its backdrop
-            # remains engaged. Driving scenes always use their unmodified state.
-            sample = 'cem_curve' if general and key == 'cem_gauge' else None
-            widget_state = sample_state(sample, state.customization) if sample is not None else state
-            if key == "rear_fog":
-              from openpilot.starpilot.car.ford.rear_fog import boot_time_ns
-              widget_state = replace(widget_state, ford_rear_fog_on=True, ford_rear_fog_source_ns=boot_time_ns())
-            self._settle(widget_state)
-            self.view._ordered_widgets(content, widget_state, only_widget=key)
-        finally:
-          rl.end_blend_mode()
-      finally:
-        rl.end_texture_mode()
-      image = load_render_target(self.target)
+      if general and key == 'driver_monitor':
+        def draw(key=key, state=state):
+          self._render_driver_monitor(content, state, general=True)
+      else:
+        # General edit shows a representative CEM sample even though its backdrop
+        # remains engaged. Driving scenes always use their unmodified state.
+        sample = 'cem_curve' if general and key == 'cem_gauge' else None
+        widget_state = sample_state(sample, state.customization) if sample is not None else state
+        if key == "rear_fog":
+          from openpilot.starpilot.car.ford.rear_fog import boot_time_ns
+          widget_state = replace(widget_state, ford_rear_fog_on=True, ford_rear_fog_source_ns=boot_time_ns())
+        self._settle(widget_state)
+
+        def draw(key=key, widget_state=widget_state):
+          self.view._ordered_widgets(content, widget_state, only_widget=key)
+      # Match the runtime's transparent cache coverage before exporting straight-alpha PNG.
+      image = load_transparent_render(self.target, draw, read=load_render_target)
       try:
         img_w, img_h = getattr(image, 'width', canvas_width), getattr(image, 'height', canvas_height)
         if horizon_art:
