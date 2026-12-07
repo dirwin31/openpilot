@@ -86,24 +86,31 @@ def load_transparent_render(target: rl.RenderTexture, draw: Callable[[], None], 
       rl.end_texture_mode()
     return read(target)
 
-  image = render(rl.BLANK)
   if not software_renderer():
-    return image
-  measured = False
+    return render(rl.BLANK)
+  # Both passes must draw the same frame, so animations read one clock.
+  get_time, get_frame_time = rl.get_time, rl.get_frame_time
+  now, frame_time = get_time(), get_frame_time()
+  rl.get_time, rl.get_frame_time = (lambda: now), (lambda: frame_time)
   try:
-    over_white = render(rl.WHITE)
+    image = render(rl.BLANK)
+    measured = False
     try:
-      count = target.texture.width * target.texture.height * 4
-      premultiplied = np.frombuffer(image.data, dtype=np.uint8, count=count).reshape(-1, 4)
-      shown = np.frombuffer(over_white.data, dtype=np.uint8, count=count).reshape(-1, 4)[:, :3].astype(np.int16)
-      # Blending rounds, so the channel that shows the most white is the closest.
-      coverage = 255 - (shown - premultiplied[:, :3]).max(axis=1)
-      # Premultiplied color never exceeds its coverage.
-      premultiplied[:, 3] = np.clip(coverage, premultiplied[:, :3].max(axis=1), 255)
-      measured = True
+      over_white = render(rl.WHITE)
+      try:
+        count = target.texture.width * target.texture.height * 4
+        premultiplied = np.frombuffer(image.data, dtype=np.uint8, count=count).reshape(-1, 4)
+        shown = np.frombuffer(over_white.data, dtype=np.uint8, count=count).reshape(-1, 4)[:, :3].astype(np.int16)
+        # Blending rounds, so the channel that shows the most white is the closest.
+        coverage = 255 - (shown - premultiplied[:, :3]).max(axis=1)
+        # Premultiplied color never exceeds its coverage.
+        premultiplied[:, 3] = np.clip(coverage, premultiplied[:, :3].max(axis=1), 255)
+        measured = True
+      finally:
+        rl.unload_image(over_white)
     finally:
-      rl.unload_image(over_white)
+      if not measured:
+        rl.unload_image(image)
   finally:
-    if not measured:
-      rl.unload_image(image)
+    rl.get_time, rl.get_frame_time = get_time, get_frame_time
   return image
