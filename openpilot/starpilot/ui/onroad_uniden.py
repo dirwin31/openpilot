@@ -125,69 +125,6 @@ class RoundedFrame:
     rl.draw_rectangle_rounded_lines_ex(inner, 2 * (self.radius - t) / min(inner.width, inner.height), 24, t, color)
 
 
-def hex_color(value):
-  return rl.Color(*(int(value[i:i + 2], 16) for i in (1, 3, 5, 7)))
-
-
-def threat(alerts, bands):
-  """The most serious shown alert in a band the driver chose. Muted ones still count: the signal is there, so the
-  warning stays up, dimmed to the muted brightness."""
-  for band in ('LASER', 'KA', 'K'):
-    if band in bands:
-      for alert in alerts:
-        if alert['band'] == band:
-          return alert
-  return None
-
-
-class RoundedFrame:
-  """A rounded line's clockwise path from the top-left end of the top edge: straight sides and quarter-circle corners."""
-  CORNERS = {'top': 270, 'right': 0, 'bottom': 90, 'left': 180}   # raylib angle where the corner after each side starts
-
-  def __init__(self, rect, thickness, radius):
-    self.rect, self.thickness, self.radius = rect, thickness, radius
-    self.arc = math.pi / 2 * (radius - thickness / 2)             # quarter-circle length along the stroke's centre
-    straight = {'top': rect.width - 2 * radius, 'right': rect.height - 2 * radius}
-    straight.update(bottom=straight['top'], left=straight['right'])
-    self.pieces, at = [], 0.
-    for side in ('top', 'right', 'bottom', 'left'):
-      self.pieces += [(side, at, straight[side]), (side + '_corner', at + straight[side], self.arc)]
-      at += straight[side] + self.arc
-    self.total = at
-
-  def draw(self, start, length, color):
-    start %= self.total
-    for begin, end in [(start, min(start + length, self.total))] + ([(0., start + length - self.total)] if start + length > self.total else []):
-      for name, at, size in self.pieces:
-        low, high = max(begin, at), min(end, at + size)
-        if high > low:
-          self._piece(name, low - at, high - at, color)
-
-  def _piece(self, name, low, high, color):
-    x, y, width, height, t, r = self.rect.x, self.rect.y, self.rect.width, self.rect.height, self.thickness, self.radius
-    if name.endswith('_corner'):
-      side = name[:-7]
-      cx = x + r if side in ('bottom', 'left') else x + width - r
-      cy = y + r if side in ('top', 'left') else y + height - r
-      start = self.CORNERS[side] + math.degrees(low / (r - t / 2))
-      end = self.CORNERS[side] + math.degrees(high / (r - t / 2))
-      rl.draw_ring(rl.Vector2(cx, cy), r - t, r, start, end, max(2, round(16 * (high - low) / self.arc)), color)
-    elif name == 'top':
-      rl.draw_rectangle_rec(rl.Rectangle(x + r + low, y, high - low, t), color)
-    elif name == 'right':
-      rl.draw_rectangle_rec(rl.Rectangle(x + width - t, y + r + low, t, high - low), color)
-    elif name == 'bottom':
-      rl.draw_rectangle_rec(rl.Rectangle(x + width - r - high, y + height - t, high - low, t), color)
-    else:
-      rl.draw_rectangle_rec(rl.Rectangle(x, y + height - r - high, t, high - low), color)
-
-  def ring(self, color):
-    t, rect = self.thickness, self.rect
-    inner = rl.Rectangle(rect.x + t, rect.y + t, rect.width - 2 * t, rect.height - 2 * t)
-    # raylib strokes rounded lines outward from the rectangle, so `inner` carries the stroke's inner radius.
-    rl.draw_rectangle_rounded_lines_ex(inner, 2 * (self.radius - t) / min(inner.width, inner.height), 24, t, color)
-
-
 def card_scale(config):
   value = config.get('scale', 100)
   return min(UNIDEN_SCALE_RANGE[1], max(UNIDEN_SCALE_RANGE[0], value)) / 100 if type(value) is int else 1.
@@ -543,7 +480,7 @@ class UnidenWidget:
       if arrows:
         direction_arrows(x + arrow_x, y + cy, item['direction'], tone, 15)
 
-  def _card(self, state, data):
+  def _card_rect(self, state, data):
     """(x, y, width, height) of the alert card while it takes taps, else None."""
     p = self.placement(state)
     config = {**data.get('config', {}), **(p or {})}
@@ -555,11 +492,11 @@ class UnidenWidget:
     return p['x'], p['y'], width, height
 
   def hit_rect(self, state):
-    return self._card(state, self.feed.snapshot())
+    return self._card_rect(state, self.feed.snapshot())
 
   def touch(self, kind, x, y, state):
     data = self.feed.snapshot()
-    card = self._card(state, data)
+    card = self._card_rect(state, data)
     inside = card is not None and card[0] <= x <= card[0] + card[2] and card[1] <= y <= card[1] + card[3]
     key = (data.get('address'), alert_key(data.get('alerts', [])))
     if kind == 'down':
