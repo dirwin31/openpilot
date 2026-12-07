@@ -97,7 +97,8 @@ def service_discovery_response(cfg: HeadUnitConfig, ch: Channels = Channels()) -
                   field(5, cfg.density) + field(10, CODEC_H264))
   video = field(1, CODEC_H264) + field(2, 0) + field(4, video_config) + field(5, 1)
   services.append(field(1, ch.video) + field(3, video))
-  touch = field(1, cfg.width) + field(2, cfg.height)
+  # Android Auto reads touches in the picture it draws (inside the margins), not in the whole frame.
+  touch = field(1, cfg.width - cfg.margin_width) + field(2, cfg.height - cfg.margin_height)
   services.append(field(1, ch.input) + field(4, field(2, touch)))
   audio_sinks = [(ch.system_audio, AUDIO_SYSTEM, 16000, 1)]
   if cfg.audio:

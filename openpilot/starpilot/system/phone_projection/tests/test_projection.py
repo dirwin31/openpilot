@@ -37,6 +37,48 @@ def test_android_frame_holds_exactly_the_panel():
   assert android_mode((360, 1280)) == (6, (720, 1280))
 
 
+# Every shape the phone half can take: device panels, car-screen halves, an odd width, wide-and-short halves (margins above
+# and below), exact frame sizes (no margins), portrait halves and panels larger than every frame.
+PANELS = [(1080, 1080), (960, 1080), (640, 720), (400, 480), (641, 719), (1280, 400), (960, 400), (1280, 720), (800, 480),
+          (1920, 1080), (360, 1280), (540, 1920), (2400, 1080), (1200, 2000), (2000, 900)]
+
+
+@pytest.mark.parametrize("panel", PANELS)
+def test_android_touches_cover_exactly_the_picture(panel):
+  """The touch area the phone is told about is the picture inside the margins, and taps land in it edge to edge."""
+  from types import SimpleNamespace
+  from openpilot.starpilot.system.phone_projection.android.runner import AndroidAutoRunner
+  from openpilot.starpilot.system.phone_projection.android.session import TOUCH_DOWN, TOUCH_UP, HeadUnitConfig, service_discovery_response
+  from openpilot.starpilot.system.starport.wire import parse_fields
+
+  index, (width, height) = android_mode(panel)
+  margin_w, margin_h = android_margins(panel)
+  x, y, cw, ch = android_crop(panel)
+  assert 0 <= margin_w < width and 0 <= margin_h < height
+  assert (x, y, cw, ch) == (margin_w // 2, margin_h // 2, width - margin_w, height - margin_h)
+  assert x + cw <= width and y + ch <= height
+  if panel[0] <= width and panel[1] <= height:
+    assert (cw, ch) == panel
+  else:
+    assert abs(cw / ch - panel[0] / panel[1]) < 2 / min(cw, ch)
+
+  body = service_discovery_response(HeadUnitConfig(index, width, height, margin_w, margin_h))
+  services = [parse_fields(s) for s in parse_fields(body)[1]]
+  touch = next(parse_fields(parse_fields(s[4][0])[2][0]) for s in services if 4 in s)
+  assert (touch[1][0], touch[2][0]) == (cw, ch)
+
+  sent = []
+  session = SimpleNamespace(send_touch=lambda action, pointers, index=0: sent.append((action, pointers)))
+  runner = SimpleNamespace(session=session, ctx=SimpleNamespace(panel=panel), touches=TouchTracker())
+  taps = [(0.0, 0.0), (1.0, 1.0), (0.5, 0.5), (1.0, 0.0)]
+  for tx, ty in taps:
+    AndroidAutoRunner.touch(runner, [Touch("down", 0, tx, ty), Touch("up", 0, tx, ty)])
+  points = [pointers[0][:2] for action, pointers in sent if action == TOUCH_DOWN]
+  assert [action for action, _ in sent] == [TOUCH_DOWN, TOUCH_UP] * len(taps)
+  assert points[0] == (0, 0) and points[1] == (cw - 1, ch - 1) and points[3] == (cw - 1, 0)
+  assert abs(points[2][0] - (cw - 1) / 2) <= 0.5 and abs(points[2][1] - (ch - 1) / 2) <= 0.5
+
+
 def test_carplay_asks_for_exactly_one_or_two_times_the_panel():
   assert carplay_size((960, 1080)) == (960, 1080)
   assert carplay_size((1080, 1080)) == (1080, 1080)

@@ -295,10 +295,10 @@ class AndroidAutoRunner:
     session = self.session
     if session is None:
       return
-    x0, y0, cw, ch = android_crop(self.ctx.panel)
+    _, _, cw, ch = android_crop(self.ctx.panel)
 
-    def px(x: float, y: float) -> tuple[int, int]:
-      return int(round(x0 + x * (cw - 1))), int(round(y0 + y * (ch - 1)))
+    def px(x: float, y: float) -> tuple[int, int]:  # touchscreen pixels are the picture's, margins excluded
+      return int(round(x * (cw - 1))), int(round(y * (ch - 1)))
 
     for touch in touches:
       if touch.kind == "cancel":
