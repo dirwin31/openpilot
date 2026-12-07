@@ -55,7 +55,7 @@ class TestCurrentDisplaySource(unittest.TestCase):
     source = (SOURCE / "current_car_ui.py").read_text()
     self.assertIn("content = rl.load_render_texture(geometry.width, geometry.height)", source)
     self.assertIn("margin_w=request.margin_w, margin_h=request.margin_h, compose=True", source)
-    self.assertIn("output = rl.load_render_texture(request.width, request.height) if converter is None else None", source)
+    self.assertIn("output = rl.load_render_texture(request.width, request.height) if converter is None and not software else None", source)
     self.assertIn("regions = converter.convert(content.texture) if converter is not None else rgba_regions", source)
 
   def test_scissors_follow_the_ui_scale(self):
