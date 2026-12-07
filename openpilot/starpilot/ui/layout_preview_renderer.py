@@ -15,6 +15,7 @@ import numpy as np
 from dataclasses import replace
 
 from openpilot.starpilot.ui.raylib import rl
+from openpilot.starpilot.ui.render_target import load_render_target
 
 from openpilot.starpilot.ui.layout_preview_transport import SCENES, validate_preview_document
 from openpilot.starpilot.ui.pip_shaders import COMPACT_CORNER_FRACTION
@@ -337,7 +338,7 @@ class _Canvas:
         render_sidebar(self.fonts, rl.Rectangle((crop_width or width) - SIDEBAR_WIDTH, 0, SIDEBAR_WIDTH, height))
     finally:
       rl.end_texture_mode()
-    image = rl.load_image_from_texture(self.target.texture)
+    image = load_render_target(self.target)
     try:
       rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
       rl.image_flip_vertical(image)
@@ -444,7 +445,7 @@ class _Canvas:
           rl.end_blend_mode()
       finally:
         rl.end_texture_mode()
-      image = rl.load_image_from_texture(self.target.texture)
+      image = load_render_target(self.target)
       try:
         img_w, img_h = getattr(image, 'width', canvas_width), getattr(image, 'height', canvas_height)
         if horizon_art:
