@@ -28,7 +28,8 @@ Keep the logs outside the repository. They hold your road names and destinations
 ```
 
 This writes a small `nav.jsonl` beside each `rlog.zst`: navigation frames, mapd junctions, car speed and blinkers,
-GPS, and navigationd's status log lines. Segments already reduced are skipped; delete a `nav.jsonl` to redo it.
+GPS, navigationd's status log lines, and each update the phone sent (`phoneGuidance` rows: its own distance,
+road, step and lanes, before any map correction; drives from before this was logged have none). Segments already reduced are skipped; delete a `nav.jsonl` to redo it.
 The other tools read only these files.
 
 ## 3. Look
