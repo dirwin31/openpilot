@@ -393,7 +393,13 @@ class NavigationCard:
       bar_right -= eta_width + (12 if compact else 18)
     if lanes:
       lane_top = top + (6 if compact else 9)
-      self._lane_strip(lanes, rect.x + padding, lane_top, right, bar_center - (8 if compact else 12) - 6 - lane_top)
+      lane_height = bar_center - (8 if compact else 12) - 6 - lane_top
+      lane_left = rect.x + padding
+      if cue:
+        # The cue keeps its words beside a shorter lane strip, never just a tinted border.
+        chip = 20 if compact else 28
+        lane_left += self._cue(cue, lane_left, lane_top + (lane_height - chip) / 2, chip) + (8 if compact else 12)
+      self._lane_strip(lanes, lane_left, lane_top, right, lane_height)
     else:
       chip = 20 if compact else 28
       if cue:
@@ -418,7 +424,7 @@ class NavigationCard:
     gap = max(4., height * .12)
     cell = min(height * 1.2, (right - x + gap) / len(lanes) - gap)
     x += (right - x - (cell + gap) * len(lanes) + gap) / 2
-    size = height * .8
+    size = min(height * .8, cell * .9)
     for i, (active, directions, chosen) in enumerate(lanes):
       box = rl.Rectangle(x + i * (cell + gap), y, cell, height)
       rl.draw_rectangle_rounded(box, .3, 6, self._fade(rl.Color(78, 62, 128, 255)) if active else self._fade(rl.Color(34, 30, 46, 255)))
@@ -433,6 +439,7 @@ class NavigationCard:
     width = self.fonts.measure(label, FontRole.SEMI_BOLD, size - 4).width
     rl.draw_rectangle_rounded(rl.Rectangle(x, y - 4, width + 24, size + 8), .5, 8, rl.Color(*color, 48))
     self.fonts.draw(label, FontRole.SEMI_BOLD, size - 4, x + 12, y + 1, rl.Color(*color, 255))
+    return width + 24
 
   def _then(self, nav, x, y, size):
     """A "Then <arrow>" chip when the turn after this one comes soon after it."""
