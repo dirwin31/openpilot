@@ -124,6 +124,7 @@ def test_android_phone_connects_over_bluetooth_and_wifi(tmp_path, monkeypatch, r
     conn = socket.create_connection(("127.0.0.1", tcp_port), timeout=5)
     phone = ProjectionSession(conn, str(identity["phone_cert"]), str(identity["phone_key"]), ca=str(identity["root"]))
     phone.authenticate()
+    phone.touch_units = {"960x1080@1920x1080-960x0": "pixels"}  # Android Auto reads touches in the picture's own pixels
     mode = phone.start("Pixel", "Google")
     assert (mode.margin_width, mode.margin_height) == (960, 0)
     deadline = time.monotonic() + 5

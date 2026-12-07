@@ -48,7 +48,7 @@ def test_service_discovery_describes_video_and_touch():
   config = parse_fields(video[4][0])
   assert config[1] == [3] and config[3] == [960]
   touch = next(parse_fields(parse_fields(s[4][0])[2][0]) for s in services if 4 in s)
-  assert touch[1] == [1920] and touch[2] == [1080]
+  assert touch[1] == [960] and touch[2] == [1080]
 
 
 def test_service_discovery_offers_a_microphone():
@@ -108,6 +108,7 @@ def test_starport_phone_projects_into_the_head_unit(tmp_path):
 
   phone = ProjectionSession(phone_sock, str(identity["phone_cert"]), str(identity["phone_key"]), ca=str(identity["root"]))
   phone.authenticate()
+  phone.touch_units = {"960x1080@1920x1080-960x0": "pixels"}  # Android Auto reads touches in the picture's own pixels
   mode = phone.start("Pixel", "Google")
   assert (mode.width, mode.height) == (1920, 1080)
   deadline = time.monotonic() + 5
@@ -123,11 +124,12 @@ def test_starport_phone_projects_into_the_head_unit(tmp_path):
     phone.pump(0.1)
   assert sink.frames and sink.frames[-1].endswith(b"idr")
 
-  hu.send_touch(TOUCH_DOWN, [(960, 540, 0)])
+  hu.send_touch(TOUCH_DOWN, [(480, 540, 0)])  # the middle of the 960x1080 picture inside the margins
   deadline = time.monotonic() + 3
   while not phone.touch_events and time.monotonic() < deadline:
     phone.pump(0.1)
   assert phone.touch_events
+  assert abs(phone.touch_events[0].x - 0.5) < 0.01 and abs(phone.touch_events[0].y - 0.5) < 0.01
 
   phone_sock.close()
   assert sink.closed.wait(3)
