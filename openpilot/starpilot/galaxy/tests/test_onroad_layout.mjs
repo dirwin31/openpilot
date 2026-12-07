@@ -1476,6 +1476,15 @@ for (const blackWhileStreaming of [true, false]) {
 for (const blackWhileStreaming of [null, "", "On", 1]) {
   assert.equal(validDocument({ ...snapshot().document, blackWhileStreaming }, speedAdjustment.metadata), false)
 }
+for (const screenOffWhileStreaming of [true, false]) {
+  const document = { ...snapshot().document, screenOffWhileStreaming }
+  assert.ok(validDocument(document, speedAdjustment.metadata))
+  assert.equal(layoutDocument({ ...document, display: {} }).screenOffWhileStreaming, screenOffWhileStreaming)
+}
+for (const screenOffWhileStreaming of [null, "", "On", 1]) {
+  assert.equal(validDocument({ ...snapshot().document, screenOffWhileStreaming }, speedAdjustment.metadata), false)
+}
+assert.equal(validDocument({ ...snapshot().document, blackWhileStreaming: true, screenOffWhileStreaming: true }, speedAdjustment.metadata), false)
 {
   // "Reset to stock" restores colors and layouts and leaves the Developer page's choices alone.
   const owned = { driveRender: true, blackWhileStreaming: true }

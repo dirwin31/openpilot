@@ -561,6 +561,8 @@ class Device:
     self._screen_drive_state = None
     self._screen_axes = None
     self._wake_touch_active = False
+    self._starport_screen_off_reader: Callable[[], bool] | None = None
+    self._starport_screen_off = False
 
   def invalidate_display_preferences(self) -> None:
     self._display_refresh_time = None
@@ -623,6 +625,9 @@ class Device:
     if ui_state.projection_read_only:
       return
     self._start_brightness_thread()  # start thread after manager forks ui
+    if self._starport_screen_off_reader is None:
+      from openpilot.starpilot.ui.streaming_blackout import ScreenOffReader
+      self._starport_screen_off_reader = ScreenOffReader(ui_state.params)
     started_changed = self._display_started != bool(ui_state.started)
     if started_changed:
       self.invalidate_display_preferences()
@@ -732,6 +737,14 @@ class Device:
         self._onroad_screen_off_at = now + 60 * self._display_preferences.screen_off_minutes
     else:
       self._screen_drive_state = self._screen_axes = None
+    reader = self._starport_screen_off_reader
+    starport_screen_off = reader is not None and reader()
+    if starport_screen_off != self._starport_screen_off:
+      self._starport_screen_off = starport_screen_off
+      if starport_screen_off:
+        self._interaction_time = now
+      else:
+        self._reset_interactive_timeout()
     interaction_timeout = now > self._interaction_time
     if interaction_timeout and not self._prev_timed_out:
       for callback in self._interactive_timeout_callbacks:
@@ -741,6 +754,7 @@ class Device:
     screen_timeout = (now >= self._onroad_screen_off_at and self._override_interactive_timeout is None
                       if minutes_timer else interaction_timeout)
     auto_screen_off = ui_state.started and self._display_preferences.turn_off_screen and screen_timeout and not critical and not gpu_loading
+    auto_screen_off = auto_screen_off or (starport_screen_off and interaction_timeout and not critical)
     self._set_awake(not self._screen_off and not auto_screen_off and (ui_state.started or not interaction_timeout or PC),
                     after_frame=self.defer_ignition_wake and self._ignition and not critical)
     # The entire wake gesture belongs to the display, including its release.
