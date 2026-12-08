@@ -254,6 +254,8 @@ class PiPRenderer:
     self._gpu_enabled = COMMA_HARDWARE and os.environ.get("STARPORT_PIP_GPU", "1") == "1"
     self._gpu_shown: dict[str, tuple] = {}  # side: (key, pixels, submit, finish time) of the last bubble the GPU finished
     self._gpu_quick = True  # the GPU has been drawing bubbles within GPU_QUICK_NS
+    self._stats = {"gpu": 0, "last_shown": 0, "cpu": 0, "cached": 0, "wait_ms_max": 0.0}  # drive log, once a minute
+    self._stats_at = time.monotonic()
 
   def _shader(self) -> rl.Shader:
     if self.shader is None:
@@ -442,18 +444,39 @@ class PiPRenderer:
     width, height, key = sized
     cached = self._software_frames.get(side)
     if cached is None or cached[0] != key:
+      started = time.monotonic()
       pixels = self._gpu_pip(side, key, frame, width, height, crop, invert, gain, saturation)
       if pixels is None:
+        self._stats["cpu"] += 1
         pixels = _software_pip(frame, width, height, self.shape, crop.x, crop.y, crop.size, invert, gain, saturation)
         if pixels is None:
           return
         self._software_frames[side] = (key, pixels)
+      else:
+        shown = self._gpu_shown.get(side)
+        self._stats["gpu" if shown is not None and shown[0] == key else "last_shown"] += 1
+      self._stats["wait_ms_max"] = max(self._stats["wait_ms_max"], (time.monotonic() - started) * 1e3)
     else:
+      self._stats["cached"] += 1
       pixels = cached[1]
+    self._log_stats(width, height)
     target = rl.Rectangle(rect.x, rect.y, rect.width, rect.height)
     rl.cpu.target_raylib()
     rl.cpu.blit(pixels, width, height, 4*width, False, rl.Rectangle(0, 0, width, height), target, rl.Vector2(0, 0), 0., rl.WHITE, False)
     self._draw_outline(rect, target, warning)
+
+  def _log_stats(self, width: int, height: int) -> None:
+    now = time.monotonic()
+    if now - self._stats_at < 60.0:
+      return
+    gpu = self._gpu
+    ready = bool(gpu) and gpu.ready
+    cloudlog.event("pip.summary", shape=self.shape, bubble=[width, height], gpu_enabled=self._gpu_enabled,
+                   gpu_state="failed" if gpu is False else "ready" if ready else "starting" if gpu else "off",
+                   gpu_quick=self._gpu_quick, seconds=round(now - self._stats_at, 1), **self._stats)
+    self._stats = dict.fromkeys(self._stats, 0)
+    self._stats["wait_ms_max"] = 0.0
+    self._stats_at = now
 
   def _warm_gpu(self) -> None:
     """Open the GPU bubble's context while the cabin stream is kept warm, so the first blinker frame does not wait for it."""
