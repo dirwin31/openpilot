@@ -745,7 +745,20 @@ def _cpu_fan(points: np.ndarray, rgba) -> tuple:
   """A screen-space convex polygon in one colour, filled by Raylib's CPU span filler (software renderer only)."""
   r, g, b = (int(v) for v in rgba[:3])  # as _ccolor rounds
   a = int(max(0, min(255, round(rgba[3]))))
-  return _cpu_polygon, points, np.full(len(points), (a << 24) | (b << 16) | (g << 8) | r, np.uint32)
+  return _cpu_polygon, points, _solid((a << 24) | (b << 16) | (g << 8) | r)
+
+
+@lru_cache(maxsize=1024)
+def _solid(packed: int) -> np.ndarray:
+  """A one-entry color ramp: with no gradient rl.cpu.polygon fills with its first color. Shared: polygon only reads it."""
+  return np.array([packed], dtype=np.uint32)
+
+
+def _packed(rgba: np.ndarray) -> list[int]:
+  """Packed ABGR per row of (N, 4) colors, rounded as _ccolor and _cpu_fan round them."""
+  rgb = rgba[:, :3].astype(np.uint32)
+  alpha = np.clip(np.round(rgba[:, 3]), 0, 255).astype(np.uint32)
+  return ((alpha << 24) | (rgb[:, 2] << 16) | (rgb[:, 1] << 8) | rgb[:, 0]).tolist()
 
 
 def _keep(*_args) -> None:
@@ -2523,13 +2536,16 @@ class BirdsEyeRenderer(Widget):
       rgb = np.array([entry[0] for entry in palettes[c]], dtype=np.float64)[parts]
       alpha = np.array([entry[1] for entry in palettes[c]], dtype=np.float64)[parts]
       k = np.where(parts == LIGHT, 1.0, np.round(shade[c] * 64) / 64)  # few distinct colours, so the colour cache hits
-      colours = np.concatenate((np.minimum(255.0, rgb * k[:, None]), alpha[:, None]), axis=1).tolist()
+      face_colors = np.concatenate((np.minimum(255.0, rgb * k[:, None]), alpha[:, None]), axis=1)
       offset = base + c * per_car * vector2
       faces = np.flatnonzero(visible[c] & (alpha > 0)).tolist()
       if software:
-        ops: list = [_cpu_fan(points[c, starts[f]:starts[f + 1]], colours[f]) for f in faces]
+        # Every face's color packed at once; the fill reuses one array per color.
+        packed, car = _packed(face_colors), points[c]
+        ops: list = [(_cpu_polygon, car[starts[f]:starts[f + 1]], _solid(packed[f])) for f in faces]
       else:
-        ops = [(fan, offset + starts[f] * vector2, counts[f], _ccolor(colours[f])) for f in faces]
+        rgba = face_colors.tolist()
+        ops = [(fan, offset + starts[f] * vector2, counts[f], _ccolor(rgba[f])) for f in faces]
       ops.append((_keep, points))
       cars.append(ops)
     return cars, screen
