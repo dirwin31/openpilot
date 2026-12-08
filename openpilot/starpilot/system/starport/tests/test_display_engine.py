@@ -124,3 +124,16 @@ def test_rgba_to_nv12_matches_the_encoder_on_flat_colors():
 def test_csc_blob_outlives_its_python_reference():
   blob = de.csc_blob(np.eye(3), (0, 0, 0))
   assert ctypes.sizeof(blob) == struct.calcsize("<9q3I3I6I6I")
+
+
+def test_even_source_grows_outward_and_keeps_one_pixel_per_pixel():
+  placement = de.VideoPlacement(de.Rect(397.0, 3.0, 619.0, 677.0), de.Rect(620, 20, 619, 677), False)
+  source, target = de.even_source(placement, 1344, 760, 1280, 720)
+  assert (source.x, source.y, source.width, source.height) == (396.0, 2.0, 620.0, 678.0)
+  assert (target.x, target.y, target.width, target.height) == (619.0, 19.0, 620.0, 678.0)
+
+
+def test_even_source_shrinks_at_the_output_edge():
+  placement = de.VideoPlacement(de.Rect(1.0, 0.0, 99.0, 100.0), de.Rect(0, 0, 99, 100), False)
+  source, target = de.even_source(placement, 200, 200, 640, 480)
+  assert source.x == 2.0 and source.width == 98.0 and target.x == 0.0
