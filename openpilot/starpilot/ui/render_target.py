@@ -30,6 +30,24 @@ def _software_readback():
   return active, bind, read
 
 
+class _Matrix(ctypes.Structure):
+  _fields_ = [(f"m{i}", ctypes.c_float) for i in range(16)]
+
+
+@cache
+def _modelview() -> Callable[[], _Matrix]:
+  function = ctypes.CDLL(native.__file__).rlGetMatrixModelview
+  function.argtypes = []
+  function.restype = _Matrix
+  return function
+
+
+def modelview_scale() -> tuple[float, float]:
+  """Output pixels per drawing unit along x and y under the current matrix: rl has no binding for rlGetMatrixModelview."""
+  matrix = _modelview()()
+  return abs(matrix.m0), abs(matrix.m5)
+
+
 def bind_software_framebuffer(framebuffer: int) -> None:
   _software_readback()[1](framebuffer)
 

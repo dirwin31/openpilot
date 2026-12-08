@@ -26,8 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from openpilot.starpilot.ui.raylib import draw_triangle_strip, rl
-from openpilot.starpilot.ui.render_target import load_render_target
+from openpilot.starpilot.ui.raylib import rl
+from openpilot.starpilot.ui.render_target import load_render_target, modelview_scale
 
 from openpilot.starpilot.gps.acquisition import GpsAcquisition, acquisition_progress
 from openpilot.starpilot.gps.source import GPS_MAX_AGE_NS, PHONE_MAX_AGE_NS
@@ -530,6 +530,7 @@ class MapOverlay:
     self._widget_size: tuple[int, int] | None = None
     self._software = bool(getattr(getattr(rl, 'cpu', None), 'software', False))
     self._software_mask = None
+    self._software_pixels = None
     self._shader: rl.Shader | None = None
     self._uniforms: dict[str, int] = {}
     self._uniform_values = (rl.Vector2(), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32))
@@ -757,7 +758,7 @@ class MapOverlay:
         self._widget = self._guidance = None
         return False
       self._widget_size = (width, height)
-      self._software_mask = None
+      self._software_mask = self._software_pixels = None
       for target in (self._widget, self._guidance):
         rl.set_texture_filter(target.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     if not self._software and self._shader is None:
@@ -938,6 +939,8 @@ class MapOverlay:
     self._compose(width, height)
 
   def _draw_software(self, rect, opacity):
+    """The GPU shader's composite, done on the CPU in 8-bit steps; reused while neither layer nor the opacity changed."""
+    import cv2
     assert self._widget_size is not None
     width, height = self._widget_size
     if self._software_mask is None:
@@ -948,32 +951,53 @@ class MapOverlay:
       dy = abs(y + .5 - height / 2) - height / 2 + radius
       distance = np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)) + np.minimum(np.maximum(dx, dy), 0) - radius
       t = np.clip(-distance / feather, 0, 1)
-      edge = (t*t*(3-2*t)).astype(np.float32)[:, :, None]
+      edge = (t*t*(3-2*t)).astype(np.float32)
       t = np.clip((y + .5) / height / .22, 0, 1)
-      top = (.65 + .35*t*t*(3-2*t)).astype(np.float32)[:, :, None]
+      top = np.broadcast_to((.65 + .35*t*t*(3-2*t)).astype(np.float32), (height, width))
       t = np.clip(abs(distance + feather) / 1.6, 0, 1)
-      rim = (.14 * (1 - t*t*(3-2*t))).astype(np.float32)[:, :, None]
-      self._software_mask = edge, top, rim
-    edge, top, rim = self._software_mask
+      rim = (.14 * (1 - t*t*(3-2*t))).astype(np.float32)
+      edge8 = np.rint(edge * 255).astype(np.uint8)
+      self._software_mask = cv2.merge((edge8,) * 4), top * edge * 255, top * rim * 255, None
+    edge4, base_scale, rim_scale, scaled = self._software_mask
+    amount = max(0., min(1., opacity))
+    key = (self._base_pixels_key, self._guidance_pixels_key, round(amount * 255))
+    if self._software_pixels is None or self._software_pixels[0] != key:
+      if scaled is None or scaled[0] != key[2]:
+        base8 = np.rint(base_scale * amount).astype(np.uint8)
+        rim8 = np.rint(rim_scale * amount).astype(np.uint8)
+        scaled = key[2], cv2.merge((base8,) * 4), cv2.merge((rim8,) * 4)
+        self._software_mask = edge4, base_scale, rim_scale, scaled
+      _, base_mask, rim_mask = scaled
 
-    def read(target):
-      image = load_render_target(target)
-      try:
-        assert image.width > 0 and image.height > 0
-        return np.frombuffer(image.to_bytes(image.width * image.height * 4), dtype=np.uint8).reshape(image.height, image.width, 4)[::-1]
-      finally:
-        rl.unload_image(image)
+      def read(target):
+        image = load_render_target(target)
+        try:
+          assert image.width > 0 and image.height > 0
+          pixels = np.frombuffer(image.to_bytes(image.width * image.height * 4), dtype=np.uint8)
+          return cv2.flip(pixels.reshape(image.height, image.width, 4), 0)
+        finally:
+          rl.unload_image(image)
 
-    base, route = read(self._widget), read(self._guidance)
-    assert base.shape[:2] == (height, width)
-    factor = GUIDANCE_SUPERSAMPLE
-    route = route.reshape(height, factor, width, factor, 4).mean(axis=(1, 3), dtype=np.float32)
-    transmitted = 1 - route[:, :, 3:4] / 255
-    base_amount = max(0., min(1., opacity)) * top
-    composite = (route + base * base_amount * transmitted) * edge + 255 * rim * base_amount * transmitted
-    pixels = np.rint(np.clip(composite, 0, 255)).astype(np.uint8)
+      base, route = read(self._widget), read(self._guidance)
+      assert base.shape[:2] == (height, width)
+      # Box-filter the supersampled guidance down: INTER_AREA averages each factor x factor block.
+      route = cv2.resize(route, (width, height), interpolation=cv2.INTER_AREA)
+      # (route + base * amount * top * transmitted) * edge + 255 * rim * amount * top * transmitted
+      under = cv2.add(cv2.multiply(base, base_mask, scale=1 / 255), rim_mask)
+      transmitted = cv2.bitwise_not(route[:, :, 3])
+      under = cv2.multiply(under, cv2.merge((transmitted,) * 4), scale=1 / 255)
+      self._software_pixels = key, cv2.add(cv2.multiply(route, edge4, scale=1 / 255), under), None
+    # Scaled once to the output's pixels, then blitted 1:1: a scaled bilinear blit costs ~4x a 1:1 one on the comma.
+    scale_x, scale_y = modelview_scale()
+    size = max(1, round(rect.width * scale_x)), max(1, round(rect.height * scale_y))
+    if self._software_pixels[2] is None or self._software_pixels[2][0] != size:
+      composite = self._software_pixels[1]
+      shown = composite if size == (width, height) else cv2.resize(composite, size, interpolation=cv2.INTER_LINEAR)
+      self._software_pixels = (*self._software_pixels[:2], (size, shown))
+    (shown_width, shown_height), pixels = self._software_pixels[2]
     rl.cpu.target_raylib()
-    rl.cpu.blit(pixels, width, height, 4*width, False, rl.Rectangle(0, 0, width, height), rect, rl.Vector2(0, 0), 0., rl.WHITE, True)
+    rl.cpu.blit(pixels, shown_width, shown_height, 4 * shown_width, False, rl.Rectangle(0, 0, shown_width, shown_height), rect,
+                rl.Vector2(0, 0), 0., rl.WHITE, True)
 
   def draw(self, rect: rl.Rectangle, opacity: float) -> None:
     """Inside the frame: the composed widget, rounded, feathered and faded."""

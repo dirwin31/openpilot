@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+import numpy as np
 from msgq.visionipc import VisionIpcClient
 
 from openpilot.cereal.visionipc import VisionStreamType
@@ -57,6 +58,22 @@ void main() {
 }
 """
 PHONE_STREAMS = (VisionStreamType.VISION_STREAM_NARROW_ROAD, VisionStreamType.VISION_STREAM_WIDE_ROAD)
+# rl.cpu.nv12 maps each channel through a 1280-entry ramp over -512..767. Phone video is TV range (16-235), as the GPU
+# path's EGL import assumes, so the ramp stretches it to full range, and the chroma gain makes BT.601's 1.596 / 1.164.
+PHONE_CURVE = np.clip(np.rint((np.arange(1280) - 512 - 16) * 255 / 219), 0, 255).astype(np.uint8)
+PHONE_SATURATION = round(256 * 1.596 / 1.164 / 1.402)
+
+
+def crop_nv12(stride: int, width: int, height: int, uv_offset: int, crop) -> tuple[int, int, int, int]:
+  """(start, uv_offset from start, width, height) of crop in an NV12 frame, on even pixels inside the frame.
+
+  The software renderer converts whole frames, so a crop is passed as the frame starting at its first pixel.
+  """
+  cx, cy, cw, ch = (int(round(value)) for value in crop)
+  cx, cy = min(max(cx - cx % 2, 0), width - 2), min(max(cy - cy % 2, 0), height - 2)
+  cw, ch = min(cw - cw % 2, width - cx), min(ch - ch % 2, height - cy)
+  start = cy * stride + cx
+  return start, uv_offset + cy // 2 * stride + cx - start, max(cw, 2), max(ch, 2)
 
 
 class PhoneCamera(CameraView):
@@ -85,10 +102,26 @@ class PhoneCamera(CameraView):
     self.picture = picture
     src = rl.Rectangle(cx, cy, cw, ch)
     dst = rl.Rectangle(picture.x, picture.y, picture.width, picture.height)
-    if COMMA_HARDWARE:
+    if self._software_renderer:
+      self._render_software((cx, cy, cw, ch), dst)
+    elif COMMA_HARDWARE:
       self._render_egl(src, dst)
     else:
       self._render_textures(src, dst)
+
+  def _render_software(self, crop, dst: rl.Rectangle) -> None:
+    frame = self.frame
+    stride, width, height = frame.stride, frame.width, frame.height
+    if not 0 < width <= stride or height <= 0 or stride % 2 or height % 2 or frame.uv_offset < stride * height:
+      return
+    start, uv_offset, crop_width, crop_height = crop_nv12(stride, width, height, frame.uv_offset, crop)
+    data = frame.data
+    if len(data) < frame.uv_offset + stride * (height // 2):
+      return
+    rl.cpu.target_raylib()
+    cameraview.draw_nv12_software(data[start:], uv_offset, stride, crop_width, crop_height, dst, False, PHONE_CURVE,
+                                  PHONE_SATURATION, self._texture_needs_update)
+    self._texture_needs_update = False
 
 
 class PhoneView:
