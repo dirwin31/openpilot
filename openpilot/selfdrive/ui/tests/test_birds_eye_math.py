@@ -323,8 +323,9 @@ def _drawn_faces(ops, car, mesh) -> set:
   return {mesh.starts.index((op[1] - base) // 8 - car * mesh.index.size) for op in _draw_ops(ops)}
 
 
-def test_car_bodies_draw_only_the_faces_that_look_toward_the_camera():
+def test_car_bodies_draw_only_the_faces_that_look_toward_the_camera(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  monkeypatch.setattr(ber, 'rl', SimpleNamespace(cpu=SimpleNamespace(software=False)))
   stream = SimpleNamespace(x=0.0, y=0.0, width=1280.0, height=720.0)
   view = bem.view_params(stream, SPEED_ZOOM_CONFIG)  # low camera: from high above a side car's lower flank faces away
   mesh = ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH)
@@ -364,11 +365,30 @@ def test_car_bodies_draw_only_the_faces_that_look_toward_the_camera():
   assert len(_draw_ops(cars[0])) < len(ahead)
 
 
+def test_software_renderer_fills_the_same_car_faces_as_cpu_polygons(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  view = bem.view_params(SimpleNamespace(x=0.0, y=0.0, width=1280.0, height=720.0), ber.BirdsEyeRenderer().config)
+  mesh = ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH)
+  palette = [(((200, 100, 50), 255), ((10, 20, 30), 255), ((250, 0, 0), 255))]
+  monkeypatch.setattr(ber, 'rl', SimpleNamespace(cpu=SimpleNamespace(software=False)))
+  [fans], screens = ber.BirdsEyeRenderer._cars(view, [(40.0, 0.0, 0.0)], mesh, palette)
+  monkeypatch.setattr(ber, 'rl', SimpleNamespace(cpu=SimpleNamespace(software=True)))
+  [polygons], _ = ber.BirdsEyeRenderer._cars(view, [(40.0, 0.0, 0.0)], mesh, palette)
+  polygons = _draw_ops(polygons)
+  assert [op[0] for op in polygons] == [ber._cpu_polygon] * len(_draw_ops(fans))
+  assert [(c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24) for c in (op[2][0] for op in polygons)] == _fan_colors(fans)
+  faces = sorted(_drawn_faces(fans, 0, mesh))
+  for op, face in zip(polygons, faces, strict=True):
+    np.testing.assert_allclose(op[1], screens[0, mesh.starts[face]:mesh.starts[face + 1]], atol=1e-3)
+    assert len(set(op[2].tolist())) == 1
+
+
 def test_the_ego_tail_lights_follow_braking(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   view, _ = _renderer_with_scene()
   drawn = []
   monkeypatch.setattr(ber, '_run', lambda ops: drawn.append(_fan_colors(ops)))
+  monkeypatch.setattr(ber.rl, 'cpu', SimpleNamespace(software=False), raising=False)
   camera = bem.view_params(RECT, view.config)
   view._ego(view.scene, camera)
   assert (*ber.EGO_LIGHT, 255) in drawn[-1] and (*ber.EGO_BRAKE, 255) not in drawn[-1]

@@ -736,6 +736,18 @@ def _strips(points: np.ndarray, runs, colors) -> list:
   return ops
 
 
+def _cpu_polygon(points: np.ndarray, colors: np.ndarray) -> None:
+  rl.cpu.target_raylib()
+  rl.cpu.polygon(points, colors)
+
+
+def _cpu_fan(points: np.ndarray, rgba) -> tuple:
+  """A screen-space convex polygon in one colour, filled by Raylib's CPU span filler (software renderer only)."""
+  r, g, b = (int(v) for v in rgba[:3])  # as _ccolor rounds
+  a = int(max(0, min(255, round(rgba[3]))))
+  return _cpu_polygon, points, np.full(len(points), (a << 24) | (b << 16) | (g << 8) | r, np.uint32)
+
+
 def _keep(*_args) -> None:
   """The no-op an op list ends with to hold its shared point buffer."""
 
@@ -2505,6 +2517,7 @@ class BirdsEyeRenderer(Widget):
     base, vector2, per_car = points.ctypes.data, 2 * points.itemsize, mesh.index.size
     fan, starts, parts = _raw.DrawTriangleFan, mesh.starts, np.asarray(mesh.parts)
     counts = np.diff(starts).tolist()
+    software = getattr(getattr(rl, "cpu", None), "software", False)
     cars = []
     for c in range(screen.shape[0]):
       rgb = np.array([entry[0] for entry in palettes[c]], dtype=np.float64)[parts]
@@ -2512,8 +2525,11 @@ class BirdsEyeRenderer(Widget):
       k = np.where(parts == LIGHT, 1.0, np.round(shade[c] * 64) / 64)  # few distinct colours, so the colour cache hits
       colours = np.concatenate((np.minimum(255.0, rgb * k[:, None]), alpha[:, None]), axis=1).tolist()
       offset = base + c * per_car * vector2
-      ops: list = [(fan, offset + starts[f] * vector2, counts[f], _ccolor(colours[f]))
-                   for f in np.flatnonzero(visible[c] & (alpha > 0)).tolist()]
+      faces = np.flatnonzero(visible[c] & (alpha > 0)).tolist()
+      if software:
+        ops: list = [_cpu_fan(points[c, starts[f]:starts[f + 1]], colours[f]) for f in faces]
+      else:
+        ops = [(fan, offset + starts[f] * vector2, counts[f], _ccolor(colours[f])) for f in faces]
       ops.append((_keep, points))
       cars.append(ops)
     return cars, screen
