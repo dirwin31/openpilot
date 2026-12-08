@@ -51,8 +51,7 @@ WB_SATURATION = 0.75
 WB_PARAM = "CabinWhiteBalance"
 WB_PARAM_INTERVAL = 1.0
 GPU_STALE_NS = 1_000_000_000    # an older GPU bubble is not shown while the next one is drawn
-GPU_FIRST_WAIT_NS = 100_000_000  # how long a bubble with nothing recent to show waits for the GPU before the CPU builds it
-GPU_QUICK_NS = 4_000_000  # while the GPU draws a bubble this fast, the frame waits for it rather than show the last one
+GPU_QUICK_NS = 4_000_000  # the longest a frame waits for a GPU bubble: past it, the last one is shown or the CPU builds it
 
 
 def crop_white_balance(frame, crop) -> tuple[float, float, float] | None:
@@ -510,7 +509,8 @@ class PiPRenderer:
     The GPU draws on a worker thread, started when the PiP layer was laid out, so normally the bubble is done by the time
     it is blitted. If not, while the GPU draws bubbles within GPU_QUICK_NS the frame waits for this one; when the GPU is
     busy, the last bubble is shown instead (if it is recent and the same size), so a busy GPU never holds up the frame.
-    With nothing to show, this waits a little for the new one."""
+    With nothing to show, the frame waits at most GPU_QUICK_NS (nothing while the worker is still starting) and then the
+    CPU builds the bubble."""
     if not self._gpu_enabled or self._gpu is False:
       return None
     try:
@@ -520,13 +520,13 @@ class PiPRenderer:
       gpu = self._gpu
       self._gpu_begin(gpu, side, key, frame, width, height, crop, invert, gain, saturation)
       shown = self._gpu_shown.get(side)
-      if (shown is None or shown[0] != key) and gpu.pending(side) and self._gpu_quick:
+      if (shown is None or shown[0] != key) and gpu.pending(side) and self._gpu_quick and gpu.ready:
         if (done := gpu.collect(side, GPU_QUICK_NS)) is not None:
           shown = self._take_gpu_bubble(side, done)
         else:
           self._gpu_quick = False  # busy: show the last bubble until one lands within GPU_QUICK_NS again
       if shown is None or shown[1].shape[:2] != (height, width) or time.monotonic_ns() - shown[2] > GPU_STALE_NS:
-        if (shown := gpu.collect(side, GPU_FIRST_WAIT_NS)) is None:
+        if (shown := gpu.collect(side, GPU_QUICK_NS if gpu.ready else 0)) is None:
           return None
         self._take_gpu_bubble(side, shown)
       return shown[1]
