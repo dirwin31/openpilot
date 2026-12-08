@@ -27,7 +27,7 @@ class _Gpu:
 
   def __init__(self, error=None):
     self.error, self.calls, self.closed = error, 0, False
-    self.inflight, self.finished, self.ready = None, None, True
+    self.inflight, self.ready, self.latency_ns = None, True, 0
 
   def pending(self, slot):
     return self.inflight is not None
@@ -36,10 +36,11 @@ class _Gpu:
     self.calls += 1
     if self.error is not None:
       raise self.error
-    self.inflight = (key, np.full((4, 4, 4), self.calls, np.uint8), time.monotonic_ns())
+    now = time.monotonic_ns()
+    self.inflight = (key, np.full((4, 4, 4), self.calls, np.uint8), now, now + self.latency_ns)
 
   def collect(self, slot, timeout_ns=0):
-    if self.inflight is None or not self.ready:
+    if self.inflight is None or not self.ready or self.inflight[3] > time.monotonic_ns() + timeout_ns:
       return None
     done, self.inflight = self.inflight, None
     return done
@@ -78,24 +79,33 @@ def test_a_gpu_failure_closes_it_and_the_cpu_builds_every_bubble_after():
   warning.assert_called_once()
 
 
-def test_a_new_frame_shows_the_last_bubble_while_the_gpu_draws_it():
+def test_a_quick_gpu_shows_this_frames_bubble():
   gpu = _Gpu()
   renderer = _renderer(gpu)
-  first = _pip(renderer, key=1)  # nothing to show yet: waits for the first bubble
-  assert first is not None and first[0, 0, 0] == 1
+  assert _pip(renderer, key=1)[0, 0, 0] == 1
+  assert _pip(renderer, key=2)[0, 0, 0] == 2  # waited GPU_QUICK_NS for it: no frame of added latency
+
+
+def test_a_busy_gpu_shows_the_last_bubble_while_it_draws_the_next():
+  gpu = _Gpu()
+  renderer = _renderer(gpu)
+  assert _pip(renderer, key=1)[0, 0, 0] == 1
   gpu.ready = False
   assert _pip(renderer, key=2)[0, 0, 0] == 1 and gpu.pending("left")  # drawing frame 2, frame 1 still shown
   assert _pip(renderer, key=3)[0, 0, 0] == 1 and gpu.calls == 2  # one bubble in flight at a time
-  gpu.ready = True
-  assert _pip(renderer, key=3)[0, 0, 0] == 2 and gpu.calls == 3  # frame 2 lands; frame 3 is submitted
+  gpu.ready, gpu.latency_ns = True, 2 * pip_render.GPU_QUICK_NS
+  assert _pip(renderer, key=3)[0, 0, 0] == 2 and gpu.calls == 3  # frame 2 lands slowly; frame 3 is submitted
+  assert not renderer._gpu_quick  # so the next frame does not wait for its bubble
+  gpu.ready = False
+  assert _pip(renderer, key=4)[0, 0, 0] == 2
 
 
 def test_an_old_bubble_is_never_shown_again():
   gpu = _Gpu()
   renderer = _renderer(gpu)
   _pip(renderer, key=1)
-  key, pixels, _ = renderer._gpu_shown["left"]
-  renderer._gpu_shown["left"] = (key, pixels, time.monotonic_ns() - 2 * pip_render.GPU_STALE_NS)
+  key, pixels, _, finished = renderer._gpu_shown["left"]
+  renderer._gpu_shown["left"] = (key, pixels, time.monotonic_ns() - 2 * pip_render.GPU_STALE_NS, finished)
   gpu.ready = False
   assert _pip(renderer, key=2) is None  # too old to show and the new one is not done: the CPU builds this one
   renderer.deactivate()
