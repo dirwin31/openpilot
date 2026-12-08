@@ -253,7 +253,10 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     software = software_renderer()
     if software:
       from openpilot.starpilot.ui import software_fills
+      from openpilot.selfdrive.ui.onroad import cameraview
       software_fills.install(rl)
+      cameraview.FAST_NV12 = True  # its worker thread inherits this renderer's idle placement
+      cameraview.MIN_ZOOM = 1.0 / geometry.scale
     scale_scissors(rl, geometry.scale, left + (phone_split.comma.x * geometry.scale if phone_split else 0), top)
     if phone_split:
       from openpilot.starpilot.ui.onroad import PhoneSplit
@@ -443,7 +446,11 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       if software:
         readback.target()
       try:
-        rl.clear_background(rl.BLACK)
+        if software:
+          rl.cpu.target_raylib()  # an opaque CPU fill: Raylib's software clear costs ~5x as much
+          rl.cpu.rect(0, 0, geometry.width, geometry.height, rl.BLACK, rl.BLACK, rl.BLACK, rl.BLACK)
+        else:
+          rl.clear_background(rl.BLACK)
         if phone_split:
           phone.refresh()
           phone.render(phone_split.phone.inside_border(30 * geometry.scale, phone_split.side == 'left'))  # the backmost layer

@@ -31,6 +31,14 @@ def content_origin(margin_w: int, margin_h: int, content_left: int | None, conte
 def _screen_buffer(width: int, height: int) -> np.ndarray | None:
   """Raylib's software screen buffer as an array, if it is exactly the content's size."""
   try:
+    from openpilot.starpilot.ui.raylib import rl
+    screen = getattr(getattr(rl, "cpu", None), "screen", None)
+  except ImportError:
+    screen = None
+  if screen is not None:  # Raylib post116 (AGNOS 20.8.3) hands out the buffer itself and no longer exports swGetColorBuffer
+    buffer = screen()
+    return buffer if buffer.shape == (height, width, 4) and buffer.dtype == np.uint8 else None
+  try:
     from raylib_nb._backend import native
     color_buffer = ctypes.CDLL(native.__file__).swGetColorBuffer
   except (AttributeError, ImportError, OSError):

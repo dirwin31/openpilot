@@ -60,8 +60,9 @@ class ViewSource:
     self.unfocused_since: float | None = None
     self.frames = 0
     self.restarts: list[float] = []
-    # The GPU Raylib renders the car view until it fails to show a first frame.
-    self.gpu_raylib = gpu_kit.available()
+    # The car view renders on the CPU with the installed Raylib. STARPORT_GPU_RAYLIB=1 opts into the GPU kit instead,
+    # which falls back to the CPU when it fails to show a first frame.
+    self.gpu_raylib = os.environ.get("STARPORT_GPU_RAYLIB") == "1" and gpu_kit.available()
     if synthetic:
       self.view = "synthetic"
       self.source = SyntheticFrames()
