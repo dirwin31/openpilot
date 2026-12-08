@@ -474,7 +474,8 @@ class PiPRenderer:
     if (done := gpu.collect(side)) is not None:
       self._take_gpu_bubble(side, done)
     shown = self._gpu_shown.get(side)
-    if not gpu.pending(side) and (shown is None or shown[0] != key):
+    # Nothing is queued while the worker starts: the CPU builds those bubbles, and a slow start is not a stuck bubble.
+    if gpu.ready and not gpu.pending(side) and (shown is None or shown[0] != key):
       gpu.submit(side, key, frame, width, height, self.shape, float(crop.x), float(crop.y), float(crop.size), bool(invert),
                  gain, saturation)
 
