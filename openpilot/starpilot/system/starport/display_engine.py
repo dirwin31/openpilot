@@ -64,7 +64,8 @@ FAILED_PATH = Path("/tmp/starpilot_starport_display_engine_failed")  # /tmp: cle
 def supported() -> bool:
   """The display engine can compose the car view: AGNOS shares DRM master and Raylib renders in software, and it has
   not failed since boot (a renderer whose frame the engine dropped starts again on the CPU)."""
-  if os.environ.get("STARPORT_DISPLAY_ENGINE", "1") == "0" or FAILED_PATH.exists():
+  # Off unless asked for while it waits for approval: it changes the car view's video pipeline.
+  if os.environ.get("STARPORT_DISPLAY_ENGINE", "0") != "1" or FAILED_PATH.exists():
     return False
   try:
     if not os.path.exists(SOCKET_PATH) or WRITEBACK_STATUS.read_text().strip() != "connected":
@@ -184,6 +185,32 @@ def video_placement(frame_width: int, frame_height: int, src: Rect, dst: Rect, c
   source = Rect(max(0.0, sx0), max(0.0, src.y + fy0 * src.height),
                 min(float(frame_width), (fx1 - fx0) * src_width), min(float(frame_height), (fy1 - fy0) * src.height))
   return VideoPlacement(source, Rect(px0, py0, px1 - px0, py1 - py0), mirror)
+
+
+def even_source(placement: VideoPlacement, frame_width: int, frame_height: int, right: int, bottom: int,
+                left: int = 0, top: int = 0) -> tuple[Rect, Rect]:
+  """(source, target) for a placement on an NV12 plane, whose source must start and end on even pixels.
+
+  The source grows outward to even pixels and the target with it at the same scale, so a frame drawn one pixel per
+  pixel stays unscaled (the plane would otherwise resample all of it); the few pixels past the clip lie under the UI
+  drawn before the video. Where growing would leave the output (left, top, right, bottom), it shrinks instead."""
+  source, pixels = placement.source, placement.pixels
+
+  def axis(start: float, length: float, limit: int, at: float, size: float, low: int, high: int, flip: bool) -> tuple[float, float, float, float]:
+    ratio = size / length
+    first, last = math.floor(start / 2) * 2, min(limit, math.ceil((start + length) / 2) * 2)
+    before, after = (start - first) * ratio, (last - start - length) * ratio
+    if flip:
+      before, after = after, before
+    begin, end = round(at - before), round(at + size + after)
+    if begin < low or end > high:
+      first, last = math.ceil(start / 2) * 2, math.floor((start + length) / 2) * 2
+      return float(first), float(max(0, last - first)), float(round(at)), float(round(size))
+    return float(first), float(last - first), float(begin), float(end - begin)
+
+  sx, sw, tx, tw = axis(source.x, source.width, frame_width, pixels.x, pixels.width, left, right, placement.mirror)
+  sy, sh, ty, th = axis(source.y, source.height, frame_height, pixels.y, pixels.height, top, bottom, False)
+  return Rect(sx, sy, sw, sh), Rect(tx, ty, tw, th)
 
 
 # ---- DRM and ION
@@ -586,6 +613,7 @@ class Compositor:
     self.layers: list[Layer] = []
     self._blobs: dict[int, C.Array] = {}  # each video plane's conversion, alive until its next commit
     self._conversions: dict[tuple, tuple[float, C.Array]] = {}
+    self.last_target: Rect | None = None  # content pixels the last video plane covers, a pixel or two past its clip
     self.failures = 0
 
   @property
@@ -613,13 +641,14 @@ class Compositor:
     """A frame on a video plane under the UI, False when every video plane is taken."""
     if self.video_count >= len(self.engine.video_planes):
       return False
-    source, pixels = placement.source, placement.pixels
-    source = Rect(float(int(source.x) & ~1), float(int(source.y) & ~1), float(int(source.width) & ~1), float(int(source.height) & ~1))
+    source, target = even_source(placement, frame.width, frame.height, self.engine.width - self.left, self.engine.height - self.top,
+                                 -self.left, -self.top)
     if source.width < 2 or source.height < 2:
       return True
     plane = self.engine.video_planes[self.video_count]
+    self.last_target = target
     self.layers.append(Layer(plane, self._videos.framebuffer(frame), source,
-                             Rect(pixels.x + self.left, pixels.y + self.top, pixels.width, pixels.height),
+                             Rect(target.x + self.left, target.y + self.top, target.width, target.height),
                              _ROTATE_0 | (_REFLECT_X if placement.mirror else 0), _BLEND_OPAQUE, C.addressof(csc)))
     self._blobs[plane] = csc
     return True
@@ -736,6 +765,7 @@ class ComposedReadback:
     self._composing = False
     self._last: memoryview | None = None
     self._fallback: np.ndarray | None = None
+    self._darken: dict[tuple, np.ndarray] = {}
     self.size = compositor.frame_bytes
 
   @property
@@ -757,11 +787,20 @@ class ComposedReadback:
     from openpilot.starpilot.ui.render_target import active_software_framebuffer
     return not self.broken and active_software_framebuffer() == 0
 
-  def _erase(self, pixels: Rect) -> None:
-    """Nothing drawn before a video plane shows through it: clear its area of the UI, as the opaque video covers it."""
+  def _erase(self, pixels: Rect, target: Rect | None = None) -> None:
+    """Nothing drawn before a video plane shows through it: clear its area of the UI, as the opaque video covers it.
+
+    Past the clip, where the plane reaches a pixel or two further (target), the UI is made opaque instead: what it
+    drew there stays, over black, as over the CPU's black clear."""
     self.rl.rl_draw_render_batch_active()
-    height = self._screen.shape[0]
+    height, width = self._screen.shape[:2]
     x, y, w, h = int(pixels.x), int(pixels.y), int(pixels.width), int(pixels.height)
+    if target is not None:
+      tx0, ty0 = max(0, int(target.x)), max(0, int(target.y))
+      tx1, ty1 = min(width, int(target.x + target.width)), min(height, int(target.y + target.height))
+      for sx0, sy0, sx1, sy1 in ((tx0, ty0, tx1, y), (tx0, y + h, tx1, ty1), (tx0, y, x, y + h), (x + w, y, tx1, y + h)):
+        if sx1 > sx0 and sy1 > sy0:
+          self._screen[height - sy1:height - sy0, sx0:sx1, 3] = 255
     self._screen[height - y - h:height - y, x:x + w] = 0
 
   def video(self, frame, src, dst, curve, saturation: int, adapt: bool) -> bool:
@@ -779,11 +818,12 @@ class ComposedReadback:
       return True
     try:
       csc = self.compositor.conversion(frame, curve, saturation, self.clock(), adapt)
+      self.compositor.last_target = None
       if not self.compositor.video(frame, placement, csc):
         return False
     except (OSError, RuntimeError, ValueError):
       return False
-    self._erase(placement.pixels)
+    self._erase(placement.pixels, self.compositor.last_target)
     return True
 
   def shade(self, x: int, y: int, width: int, bands) -> bool:
@@ -833,8 +873,19 @@ class ComposedReadback:
         return False
     except (OSError, RuntimeError, ValueError):
       return False
-    # The rest, around the video, over what the UI drew there before the shade.
     self.rl.rl_draw_render_batch_active()
+    # Over the video, the UI drawn before the shade (the model's path and lanes) is darkened as the shade would have:
+    # (1 - s)(u + (1 - a)v) is u' + (1 - a)(1 - s)v with u' = (1 - s)u, so its color scales and its alpha stays.
+    factor = self._darken.get((key, ix0, iy0, ix1, iy1))
+    if factor is None:
+      factor = np.full((iy1 - iy0, ix1 - ix0, 4), 255, np.uint8)
+      factor[..., :3] = 255 - picture[iy0 - top:iy1 - top, ix0 - left:ix1 - left, 3:4]
+      factor = np.ascontiguousarray(factor[::-1])
+      self._darken[(key, ix0, iy0, ix1, iy1)] = factor
+    import cv2
+    under = self._screen[screen_height - iy1:screen_height - iy0, ix0:ix1]
+    cv2.multiply(under, factor, dst=under, scale=1 / 255)
+    # The rest, around the video, over what the UI drew there before the shade.
     for sx0, sy0, sx1, sy1 in ((left, top, right, iy0), (left, iy1, right, bottom), (left, iy0, ix0, iy1), (ix1, iy0, right, iy1)):
       if sx1 > sx0 and sy1 > sy0:
         part = picture[sy0 - top:sy1 - top, sx0 - left:sx1 - left][::-1]
