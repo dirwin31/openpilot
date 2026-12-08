@@ -895,3 +895,27 @@ def test_stream_upload_reuses_storage_and_preserves_strip_bridges():
   assert gp._staging is staging and uploads[-1] == b.tobytes()
   gp.stream_upload([])
   assert gp.stream.count == 0 and len(uploads) == 2
+
+
+def test_the_software_renderer_gets_the_ground_camera_on_its_own_matrix_stack(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  calls = []
+
+  class Raw:
+    def __getattr__(self, name):
+      if name == 'rlGetMatrixModelview':
+        return lambda: ber._CMatrix(*np.eye(4, dtype=np.float32).ravel().tolist())
+      if name == 'rlMultMatrixf':
+        return lambda pointer: calls.append((name, np.ctypeslib.as_array(pointer, (16,)).copy()))
+      return lambda *args: calls.append((name, None))
+
+  monkeypatch.setattr(ber, '_raw', Raw())
+  monkeypatch.setattr(ber, '_software', lambda: True)
+  view = bem.view_params(RECT, bem.BirdsEyeConfig())
+  saved = ber._begin_ground(view)
+  names = [name for name, _ in calls]
+  # rlSetMatrixModelview only feeds the GPU batch: the software renderer would draw the ground in meters at the origin.
+  assert 'rlSetMatrixModelview' not in names and names[-2:] == ['rlPushMatrix', 'rlMultMatrixf']
+  assert np.allclose(calls[-1][1].reshape(4, 4).T, bem.ground_matrix(view), atol=1e-4)
+  ber._end_ground(saved)
+  assert [name for name, _ in calls][-1] == 'rlPopMatrix' and 'rlSetMatrixModelview' not in [name for name, _ in calls]
