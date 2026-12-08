@@ -131,7 +131,7 @@ class DeviceSettingsOwner:
                           reason=(HOLD_DESCRIPTION if parked else "Park the vehicle to change this setting.") if hold_valid else
                                  "Invalid saved value", default_value="Off", level=SettingLevel.ADVANCED)
     return (row, hold_row) + tuple(self._bool_row(vision_dsp.KEYS[feature], vision_dsp.LABELS[feature], vision_dsp.DESCRIPTIONS[feature], parked)
-                                   for feature in ("VASM", "SIGNS"))
+                                   for feature in vision_dsp.KEYS)
 
   def _bool_row(self, key, label, description, parked):
     raw, readable = read_saved(self.params, key, 8)

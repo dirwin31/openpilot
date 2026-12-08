@@ -163,15 +163,12 @@ def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
 
 
-# The FastRPC listener serves every opted-in SNPE session on this device.
-shadow_path = Path(os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR", ""))
-shadow = shadow_path.is_absolute()
-listener_stage = shadow_path if shadow else Path(os.getenv("STARPILOT_DRIVING_DSP_DIR") or BUNDLED_DIRECTORY)
+# The FastRPC listener for the opt-in DSP sign reader. V-ASM's DSP worker starts its own (spot_monitor/dsp.py).
+listener_stage = Path(os.getenv("STARPILOT_DRIVING_DSP_DIR") or BUNDLED_DIRECTORY)
 
 
 def vision_dsp_listener(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return ((driving_directory("SIGNS", params) is not None and vision_slc_development(started, params, CP)) or
-          ((shadow or driving_directory("VASM", params) is not None) and vasm_monitor(started, params, CP)))
+  return driving_directory("SIGNS", params) is not None and vision_slc_development(started, params, CP)
 
 
 vision_listeners = []

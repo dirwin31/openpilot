@@ -11,20 +11,20 @@ from openpilot.starpilot.speed_limits.vision.dsp import DrivingSignNetworks, Fal
 from openpilot.starpilot.vision_dsp import BUNDLED_DIRECTORY, driving_directory
 
 
-def test_independent_opt_in(monkeypatch, tmp_path):
+def test_opt_in_and_staged_directory(monkeypatch, tmp_path):
   monkeypatch.setenv("STARPILOT_DRIVING_DSP_DIR", str(tmp_path))
   monkeypatch.delenv("STARPILOT_SIGNS_DSP", raising=False)
-  monkeypatch.setenv("STARPILOT_VASM_DSP", "1")
-  assert driving_directory("SIGNS") is None
-  assert driving_directory("VASM") == tmp_path
+  params = SimpleNamespace(get_bool=lambda key: False)
+  assert driving_directory("SIGNS", params) is None
+  monkeypatch.setenv("STARPILOT_SIGNS_DSP", "1")
+  assert driving_directory("SIGNS") == tmp_path
 
 
 def test_developer_toggles_select_bundled_models(monkeypatch):
-  for name in ("STARPILOT_DRIVING_DSP_DIR", "STARPILOT_SIGNS_DSP", "STARPILOT_VASM_DSP"):
+  for name in ("STARPILOT_DRIVING_DSP_DIR", "STARPILOT_SIGNS_DSP"):
     monkeypatch.delenv(name, raising=False)
   params = SimpleNamespace(get_bool=lambda key: key == "SignReaderOnDSP")
   assert driving_directory("SIGNS", params) == BUNDLED_DIRECTORY
-  assert driving_directory("VASM", params) is None
   assert (BUNDLED_DIRECTORY / "vision_runner").is_file()
 
 
