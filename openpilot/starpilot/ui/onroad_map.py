@@ -23,12 +23,10 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
 from pathlib import Path
 
 import numpy as np
 from openpilot.starpilot.ui.raylib import rl
-from openpilot.starpilot.ui.render_target import load_render_target, modelview_scale
 
 from openpilot.starpilot.gps.acquisition import GpsAcquisition, acquisition_progress
 from openpilot.starpilot.gps.source import GPS_MAX_AGE_NS, PHONE_MAX_AGE_NS
@@ -277,6 +275,20 @@ def route_guidance(route, request: CanvasRequest, latitude: float):
     if len(strip):
       layers.append((premultiplied(color), strip))
   return layers
+
+
+def route_polylines(route, request: CanvasRequest, latitude: float) -> tuple[np.ndarray, np.ndarray, float] | None:
+  """route_guidance's route as canvas polylines (points, run offsets, width scale), for the software map's smooth lines."""
+  if route is None or len(route) < 2:
+    return None
+  scale = meters_per_tile(latitude) * request.supersample / request.m_per_px
+  points = ((route - request.center) * scale + request.side / 2).astype(np.float32)
+  width_scale = request.supersample * min(1.35, max(0.7, math.sqrt(REFERENCE_M_PER_PX / request.m_per_px)))
+  reach = 8.0 + 17.0 * width_scale / 2
+  points, offsets = visible_runs(points, (-reach, -reach, request.side + reach, request.side + reach))
+  if len(points) < 2:
+    return None
+  return points.astype(np.float64), offsets, width_scale
 
 
 def visible_runs(points: np.ndarray, bounds: tuple[float, float, float, float]) -> tuple[np.ndarray, np.ndarray]:
@@ -530,8 +542,12 @@ class MapOverlay:
     self._guidance_at: tuple[float, float] | None = None
     self._widget_size: tuple[int, int] | None = None
     self._software = bool(getattr(getattr(rl, 'cpu', None), 'software', False))
-    self._software_mask = None
-    self._software_pixels: Any = None
+    self._cpu = None
+    if self._software:
+      from openpilot.starpilot.ui.onroad_map_cpu import CpuMap
+      glass = premultiplied(GLASS)
+      self._cpu = CpuMap((glass.r, glass.g, glass.b, glass.a))
+    self._software_route_points: tuple | None = None
     self._shader: rl.Shader | None = None
     self._uniforms: dict[str, int] = {}
     self._uniform_values = (rl.Vector2(), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32))
@@ -743,6 +759,9 @@ class MapOverlay:
   # ---- GPU
 
   def _ensure_targets(self, width: int, height: int, side: int) -> bool:
+    if self._software:  # composed from NumPy buffers in draw(): no render textures
+      self._widget_size = (width, height)
+      return True
     if self._widget_size != (width, height):
       self._base_pixels_key = self._guidance_pixels_key = None
       if self._widget is not None:
@@ -759,7 +778,6 @@ class MapOverlay:
         self._widget = self._guidance = None
         return False
       self._widget_size = (width, height)
-      self._software_mask = self._software_pixels = None
       for target in (self._widget, self._guidance):
         rl.set_texture_filter(target.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     if not self._software and self._shader is None:
@@ -774,6 +792,11 @@ class MapOverlay:
     if geometry.request is not self._canvas_request:
       self._guidance_pixels_key = None
     side = geometry.request.side
+    if self._cpu is not None:
+      self._cpu.build(side, geometry.layers)
+      self._raster_drawn = self._paste_raster(geometry.request)
+      self._canvas_drawn(geometry)
+      return
     if self._canvas is None or self._canvas.texture.width != side:
       if self._canvas is not None:
         rl.unload_render_texture(self._canvas)
@@ -793,6 +816,9 @@ class MapOverlay:
       self._raster_drawn = self._draw_raster(geometry.request)
     finally:
       rl.end_texture_mode()
+    self._canvas_drawn(geometry)
+
+  def _canvas_drawn(self, geometry: CanvasGeometry) -> None:
     self._geometry = geometry
     self._guidance_key = None
     self._canvas_request = geometry.request
@@ -817,6 +843,29 @@ class MapOverlay:
     finally:
       rl.end_blend_mode()
     return len(textures)
+
+  def _paste_raster(self, request: CanvasRequest) -> int:
+    """The software canvas's Google tiles: only the ones not yet pasted, since they cover each other only at seams."""
+    if self.raster is None or not request.raster or self._cpu is None:
+      return 0
+    self._raster_generation = self.raster.generation
+    textures = self.raster.textures(request.raster)
+    px_per_unit = meters_per_tile(lat_lon(*request.center)[0]) * request.supersample / request.m_per_px
+    return self._cpu.paste(request, textures, px_per_unit, DATA_ZOOM)
+
+  def _software_route(self) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """The route ahead of the car as canvas polylines, trimmed at the car only once it has moved a few pixels."""
+    request = self._canvas_request
+    if request is None or self._world is None or self._route_world is None:
+      return None
+    moved = math.inf if self._guidance_at is None else math.hypot(self._world[0] - self._guidance_at[0], self._world[1] - self._guidance_at[1])
+    slack = GUIDANCE_SLACK_PX * self._m_per_px / meters_per_tile(self._latitude)
+    if self._guidance_key != id(request) or moved > slack:
+      _, ahead = split_route(self._route_world, self._world)
+      self._software_route_points = route_polylines(ahead, request, self._latitude)
+      self._guidance_key = id(request)
+      self._guidance_at = self._world
+    return self._software_route_points
 
   def _puck(self, x: float, y: float) -> None:
     rl.draw_circle_v(rl.Vector2(x, y), 26, premultiplied((150, 110, 255, 70)))
@@ -933,80 +982,26 @@ class MapOverlay:
         if (self._geometry is not None and self.raster.generation != self._raster_generation and
             now - self._raster_redrawn >= RASTER_REDRAW_S):
           self._raster_redrawn = now
-          self._draw_canvas(self._geometry)
+          if self._cpu is not None:
+            geometry = self._geometry
+            self._raster_drawn = self._paste_raster(geometry.request)
+            self.has_roads = geometry.tiles_missing < len(geometry.request.tiles) or self._raster_drawn > 0
+          else:
+            self._draw_canvas(self._geometry)
       in_flight = self._pending is not None and self._canvas_request is not self._pending and now - self._pending_at < 2.0
       if not in_flight and self._needs_canvas(side):
         self._schedule(self._request(side))
-    self._compose(width, height)
-
-  def _draw_software(self, rect, opacity):
-    """The GPU shader's composite, done on the CPU in 8-bit steps; reused while neither layer nor the opacity changed."""
-    import cv2
-    assert self._widget_size is not None
-    width, height = self._widget_size
-    if self._software_mask is None:
-      y, x = np.ogrid[:height, :width]
-      radius = min(width, height) * .09
-      feather = max(10., min(width, height) * .07)
-      dx = abs(x + .5 - width / 2) - width / 2 + radius
-      dy = abs(y + .5 - height / 2) - height / 2 + radius
-      distance = np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)) + np.minimum(np.maximum(dx, dy), 0) - radius
-      t = np.clip(-distance / feather, 0, 1)
-      edge = (t*t*(3-2*t)).astype(np.float32)
-      t = np.clip((y + .5) / height / .22, 0, 1)
-      top = np.broadcast_to((.65 + .35*t*t*(3-2*t)).astype(np.float32), (height, width))
-      t = np.clip(abs(distance + feather) / 1.6, 0, 1)
-      rim = (.14 * (1 - t*t*(3-2*t))).astype(np.float32)
-      edge8 = np.rint(edge * 255).astype(np.uint8)
-      self._software_mask = cv2.merge((edge8,) * 4), top * edge * 255, top * rim * 255, None
-    edge4, base_scale, rim_scale, scaled = self._software_mask
-    amount = max(0., min(1., opacity))
-    key = (self._base_pixels_key, self._guidance_pixels_key, round(amount * 255))
-    if self._software_pixels is None or self._software_pixels[0] != key:
-      if scaled is None or scaled[0] != key[2]:
-        base8 = np.rint(base_scale * amount).astype(np.uint8)
-        rim8 = np.rint(rim_scale * amount).astype(np.uint8)
-        scaled = key[2], cv2.merge((base8,) * 4), cv2.merge((rim8,) * 4)
-        self._software_mask = edge4, base_scale, rim_scale, scaled
-      _, base_mask, rim_mask = scaled
-
-      def read(target):
-        image = load_render_target(target)
-        try:
-          assert image.width > 0 and image.height > 0
-          pixels = np.frombuffer(image.to_bytes(image.width * image.height * 4), dtype=np.uint8)
-          return cv2.flip(pixels.reshape(image.height, image.width, 4), 0)
-        finally:
-          rl.unload_image(image)
-
-      base, route = read(self._widget), read(self._guidance)
-      assert base.shape[:2] == (height, width)
-      # Box-filter the supersampled guidance down: INTER_AREA averages each factor x factor block.
-      route = cv2.resize(route, (width, height), interpolation=cv2.INTER_AREA)
-      # (route + base * amount * top * transmitted) * edge + 255 * rim * amount * top * transmitted
-      under = cv2.add(cv2.multiply(base, base_mask, scale=1 / 255), rim_mask)
-      transmitted = cv2.bitwise_not(route[:, :, 3])
-      under = cv2.multiply(under, cv2.merge((transmitted,) * 4), scale=1 / 255)
-      self._software_pixels = key, cv2.add(cv2.multiply(route, edge4, scale=1 / 255), under), None
-    # Scaled once to the output's pixels, then blitted 1:1: a scaled bilinear blit costs ~4x a 1:1 one on the comma.
-    scale_x, scale_y = modelview_scale()
-    size = max(1, round(rect.width * scale_x)), max(1, round(rect.height * scale_y))
-    if self._software_pixels[2] is None or self._software_pixels[2][0] != size:
-      pixels_key, composite = self._software_pixels[0], self._software_pixels[1]
-      shown = composite if size == (width, height) else cv2.resize(composite, size, interpolation=cv2.INTER_LINEAR)
-      self._software_pixels = pixels_key, composite, (size, shown)
-    shown_size, pixels = self._software_pixels[2]
-    shown_width, shown_height = shown_size
-    rl.cpu.target_raylib()
-    rl.cpu.blit(pixels, shown_width, shown_height, 4 * shown_width, False, rl.Rectangle(0, 0, shown_width, shown_height), rect,
-                rl.Vector2(0, 0), 0., rl.WHITE, True)
+    if self._cpu is None:
+      self._compose(width, height)
 
   def draw(self, rect: rl.Rectangle, opacity: float) -> None:
     """Inside the frame: the composed widget, rounded, feathered and faded."""
-    if self._widget is None or (self._shader is None and not self._software):
+    if self._cpu is not None:
+      if self._widget_size is None:
+        return
+      self._cpu.draw(self, rect, opacity, self.clock())
+    elif self._widget is None or self._shader is None:
       return
-    if self._software:
-      self._draw_software(rect, opacity)
     else:
       self._draw_gpu(rect, opacity)
     self._draw_map_status(rect, opacity)
@@ -1187,12 +1182,15 @@ class MapOverlay:
     self._canvas = self._widget = self._guidance = None
     self._route_layers = []
     self._shader = None
+    if self._cpu is not None:
+      self._cpu.close()
 
 
 def live_overlay(fonts=None) -> MapOverlay:
   """The driving map: road lines from disk, with Google tiles over them when Google is the chosen map style."""
   from openpilot.starpilot.ui.onroad_google_map import GoogleRaster
-  return MapOverlay(fonts=fonts, raster=GoogleRaster())
+  software = bool(getattr(getattr(rl, 'cpu', None), 'software', False))
+  return MapOverlay(fonts=fonts, raster=GoogleRaster(software=software))
 
 
 # ---------------------------------------------------------------- live input
