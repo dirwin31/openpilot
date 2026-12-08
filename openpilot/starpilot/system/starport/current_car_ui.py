@@ -254,6 +254,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     if software:
       from openpilot.starpilot.ui import software_fills
       from openpilot.selfdrive.ui.onroad import cameraview
+      from openpilot.starpilot.ui import retained
       software_fills.install(rl)
       cameraview.FAST_NV12 = True  # its worker thread inherits this renderer's idle placement
       cameraview.MIN_ZOOM = 1.0 / geometry.scale
@@ -291,6 +292,8 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       from openpilot.starpilot.system.starport.software_readback import SoftwareReadback, content_origin
       readback = SoftwareReadback(request.width, request.height, geometry.width, geometry.height,
                                   *content_origin(request.margin_w, request.margin_h, request.content_left, request.content_top))
+      # Widget caches are drawn in the screen buffer, so only while the frame is drawn there too.
+      retained.ENABLED = readback.direct
     else:
       readback = create_readback(FrameReadback, frame_bytes(request.width, request.height, pixel_format),
                                  asynchronous=bool(request.flags & FLAG_ASYNC_READBACK))
@@ -432,6 +435,8 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         sampler.onroad = ui_state.started
       phase = time.monotonic()
       layout.prepare()  # offscreen passes (the map) must not run inside the content target
+      if retained.ENABLED:
+        retained.prepare(content)  # widget caches asked for last frame, drawn where the frame will blit them
       summary.add("prepare", time.monotonic() - phase)
       # ANDROID AUTO VIDEO PERFORMANCE GUARDRAIL: Publish the previous frame before drawing the next; moving this later adds video latency.
       # Altering this can degrade video smoothness or introduce lag on Android Auto.
