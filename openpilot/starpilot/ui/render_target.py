@@ -31,7 +31,8 @@ def _software_readback():
 
 
 class _Matrix(ctypes.Structure):
-  _fields_ = [(f"m{i}", ctypes.c_float) for i in range(16)]
+  # Raylib's Matrix declares its fields row by row: m0, m4, m8, m12, m1, ...
+  _fields_ = [(f"m{column * 4 + row}", ctypes.c_float) for row in range(4) for column in range(4)]
 
 
 @cache
@@ -42,10 +43,29 @@ def _modelview() -> Callable[[], _Matrix]:
   return function
 
 
-def modelview_scale() -> tuple[float, float]:
-  """Output pixels per drawing unit along x and y under the current matrix: rl has no binding for rlGetMatrixModelview."""
+@cache
+def _load_identity() -> Callable[[], None]:
+  function = ctypes.CDLL(native.__file__).rlLoadIdentity
+  function.argtypes = []
+  function.restype = None
+  return function
+
+
+def load_identity() -> None:
+  """rlLoadIdentity on the current matrix, which rl does not bind: draw in output pixels until the matching pop."""
+  _load_identity()()
+
+
+def modelview_transform() -> tuple[float, float, float, float]:
+  """(scale x, scale y, offset x, offset y) from drawing units to output pixels: rl has no binding for rlGetMatrixModelview."""
   matrix = _modelview()()
-  return abs(matrix.m0), abs(matrix.m5)
+  return matrix.m0, matrix.m5, matrix.m12, matrix.m13
+
+
+def modelview_scale() -> tuple[float, float]:
+  """Output pixels per drawing unit along x and y under the current matrix."""
+  scale_x, scale_y, _, _ = modelview_transform()
+  return abs(scale_x), abs(scale_y)
 
 
 def bind_software_framebuffer(framebuffer: int) -> None:
