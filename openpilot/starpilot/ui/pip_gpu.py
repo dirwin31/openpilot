@@ -92,6 +92,7 @@ class _Job:
   invert: bool
   gains: tuple[float, float, float]
   saturation: float
+  highlight: bool
   submitted_ns: int
   epoch: int
 
@@ -236,7 +237,7 @@ class _Context:
         gl.glGetProgramInfoLog(program, 2048, None, log)
         gl.glDeleteProgram(program)
         raise RuntimeError(f"PiP GPU program: {log.value.decode(errors='replace')}")
-      names = ("texture0", "texture1", "uCropMin", "uCropSize", "uFlipX", "uGain", "uSaturation", "uRectSize")
+      names = ("texture0", "texture1", "uCropMin", "uCropSize", "uFlipX", "uGain", "uSaturation", "uHighlight", "uRectSize")
       self._programs[shape] = (program, {name: gl.glGetUniformLocation(program, name.encode()) for name in names})
     return self._programs[shape]
 
@@ -282,6 +283,8 @@ class _Context:
       gl.glUniform1i(uniforms["uFlipX"], 1 if job.invert else 0)
       gl.glUniform3f(uniforms["uGain"], *job.gains)
       gl.glUniform1f(uniforms["uSaturation"], job.saturation)
+      if uniforms["uHighlight"] >= 0:
+        gl.glUniform1f(uniforms["uHighlight"], 1.0 if job.highlight else 0.0)
       if uniforms["uRectSize"] >= 0:
         gl.glUniform2f(uniforms["uRectSize"], float(width), float(height))
       gl.glVertexAttribPointer(0, 2, GL_FLOAT, 0, 0, self._quad)
@@ -333,23 +336,21 @@ class GpuPip:
     self._done: dict[str, tuple] = {}      # slot: (key, pixels, submit time)
     self._error: BaseException | None = None
     self._epoch = 0
-    self._opened = threading.Event()
+    # The context opens and compiles both shapes on the worker: a bubble asked for meanwhile waits in the queue.
     self._thread = threading.Thread(target=self._run, name="pip_gpu", daemon=True)
     self._thread.start()
-    if not self._opened.wait(OPEN_TIMEOUT_S):
-      raise RuntimeError("PiP GPU context did not open")
-    if self._error is not None:
-      raise RuntimeError(f"PiP GPU unavailable: {self._error}")
 
   def _run(self) -> None:
     try:
       context = _Context()
     except BaseException as error:  # reported to the caller, which falls back to the CPU
-      self._error = error
-      self._opened.set()
+      with self._lock:
+        self._error = error
+        self._lock.notify_all()
       return
-    self._opened.set()
     try:
+      for shape in ("bubble", "curved"):
+        context._program(shape)
       while (job := self._jobs.get()) is not None:
         try:
           pixels = context.draw(job)
@@ -361,7 +362,7 @@ class GpuPip:
           break
         with self._lock:
           if job.epoch == self._epoch and job.slot in self._pending:
-            self._done[job.slot] = (job.key, pixels, job.submitted_ns)
+            self._done[job.slot] = (job.key, pixels, job.submitted_ns, time.monotonic_ns())
           self._pending.pop(job.slot, None)
           self._lock.notify_all()
     finally:
@@ -376,7 +377,7 @@ class GpuPip:
       return slot in self._pending
 
   def submit(self, slot: str, key, frame, width: int, height: int, shape: str, crop_x: float, crop_y: float, crop_size: float,
-             invert: bool, gain, saturation: float) -> None:
+             invert: bool, gain, saturation: float, highlight: bool = False) -> None:
     """Start drawing a bubble; collect() it once the GPU is done. The frame is read before this returns.
 
     ValueError: this frame cannot be drawn here (the CPU can try it). RuntimeError: the GPU path failed."""
@@ -409,10 +410,10 @@ class GpuPip:
       epoch = self._epoch
     self._jobs.put(_Job(slot, key, luma, chroma, width, height, shape, ((crop_x - x0) / region_width, (crop_y - y0) / region_height),
                         (crop_size / region_width, crop_size / region_height), bool(invert), (gains[0], gains[1], gains[2]),
-                        float(saturation), now, epoch))
+                        float(saturation), bool(highlight), now, epoch))
 
-  def collect(self, slot: str, timeout_ns: int = 0) -> tuple[object, np.ndarray, int] | None:
-    """The submitted bubble's (key, premultiplied RGBA top row first, submit time) once the GPU has drawn it, else None.
+  def collect(self, slot: str, timeout_ns: int = 0) -> tuple[object, np.ndarray, int, int] | None:
+    """The submitted bubble's (key, premultiplied RGBA top row first, submit time, finish time) once drawn, else None.
 
     Waits up to timeout_ns. RuntimeError when a bubble is stuck past STUCK_NS or the GPU failed."""
     deadline = time.monotonic_ns() + timeout_ns
@@ -439,9 +440,9 @@ class GpuPip:
       self._done.clear()
 
   def render(self, frame, width: int, height: int, shape: str, crop_x: float, crop_y: float, crop_size: float,
-             invert: bool, gain, saturation: float) -> np.ndarray:
+             invert: bool, gain, saturation: float, highlight: bool = False) -> np.ndarray:
     """One bubble, waiting for it: the bubble's premultiplied RGBA (height x width x 4, top row first)."""
-    self.submit("render", None, frame, width, height, shape, crop_x, crop_y, crop_size, invert, gain, saturation)
+    self.submit("render", None, frame, width, height, shape, crop_x, crop_y, crop_size, invert, gain, saturation, highlight)
     done = self.collect("render", STUCK_NS)
     if done is None:
       raise RuntimeError("PiP GPU: a bubble did not finish")
