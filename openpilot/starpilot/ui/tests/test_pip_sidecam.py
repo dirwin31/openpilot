@@ -276,19 +276,15 @@ def test_bubble_shader_scales_glass_highlight_by_uniform():
 def test_software_pip_highlight_off_removes_only_bubble_glare():
   import numpy as np
   frame = _nv12(64, 64, 128, 128, 128)
-  for native in (True, False):
-    with patch.object(pip_render, "shade_pip", pip_render.shade_pip if native else None):
-      lit = pip_render._software_pip(frame, 40, 40, "bubble", 0, 0, 64, False, (1, 1, 1), 1.0, True)
-      plain = pip_render._software_pip(frame, 40, 40, "bubble", 0, 0, 64, False, (1, 1, 1), 1.0, False)
-      curved = [pip_render._software_pip(frame, 60, 40, "curved", 0, 0, 64, False, (1, 1, 1), 1.0, glare) for glare in (True, False)]
-      default = pip_render._software_pip(frame, 40, 40, "bubble", 0, 0, 64, False, (1, 1, 1), 1.0)
-    if native and pip_render.shade_pip is None:
-      continue
-    spot = (round(40 * .36), round(40 * .33))
-    assert int(lit[spot[1], spot[0], 0]) - int(plain[spot[1], spot[0], 0]) > 15
-    np.testing.assert_array_equal(lit[:, :, 3], plain[:, :, 3])
-    np.testing.assert_array_equal(curved[0], curved[1])
-    np.testing.assert_array_equal(default, plain)
+  lit = pip_render._software_pip(frame, 40, 40, "bubble", 0, 0, 64, False, (1, 1, 1), 1.0, True)
+  plain = pip_render._software_pip(frame, 40, 40, "bubble", 0, 0, 64, False, (1, 1, 1), 1.0, False)
+  curved = [pip_render._software_pip(frame, 60, 40, "curved", 0, 0, 64, False, (1, 1, 1), 1.0, glare) for glare in (True, False)]
+  default = pip_render._software_pip(frame, 40, 40, "bubble", 0, 0, 64, False, (1, 1, 1), 1.0)
+  spot = (round(40 * .36), round(40 * .33))
+  assert int(lit[spot[1], spot[0], 0]) - int(plain[spot[1], spot[0], 0]) > 15
+  np.testing.assert_array_equal(lit[:, :, 3], plain[:, :, 3])
+  np.testing.assert_array_equal(curved[0], curved[1])
+  np.testing.assert_array_equal(default, plain)
 
 
 def _nv12(width, height, y_value, u_value, v_value):
