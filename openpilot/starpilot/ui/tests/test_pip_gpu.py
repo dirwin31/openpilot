@@ -1,0 +1,140 @@
+"""The GPU bubble for the software car view: its shader, its fallbacks and, on a comma, its pixels."""
+
+import os
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+from openpilot.starpilot.ui import pip_render
+from openpilot.starpilot.ui.pip_gpu import fragment_shader
+
+
+@pytest.mark.parametrize("shape", ["bubble", "curved"])
+def test_shader_reads_rg8_chroma_applies_the_comma_gamma_and_premultiplies(shape):
+  source = fragment_shader(shape)
+  assert source.startswith("#version 300 es\nprecision highp float;\n")
+  assert ".rg - 0.5" in source and ".ra - 0.5" not in source
+  assert "pow(clamp(rgb, 0.0, 1.0), vec3(1.0 / 1.28))" in source
+  alpha = "surfaceAlpha" if shape == "bubble" else "alpha"
+  assert f"fragColor = vec4(clamp(rgb, 0.0, 1.0) * {alpha}, {alpha});" in source
+
+
+class _Gpu:
+  """GpuPip's submit/collect, finishing a bubble when told to."""
+
+  def __init__(self, error=None):
+    self.error, self.calls, self.closed = error, 0, False
+    self.inflight, self.finished, self.ready = None, None, True
+
+  def pending(self, slot):
+    return self.inflight is not None
+
+  def submit(self, slot, key, *args):
+    self.calls += 1
+    if self.error is not None:
+      raise self.error
+    self.inflight = (key, np.full((4, 4, 4), self.calls, np.uint8), time.monotonic_ns())
+
+  def collect(self, slot, timeout_ns=0):
+    if self.inflight is None or not self.ready:
+      return None
+    done, self.inflight = self.inflight, None
+    return done
+
+  def discard(self):
+    self.inflight = None
+
+  def close(self):
+    self.closed = True
+
+
+def _renderer(gpu):
+  renderer = pip_render.PiPRenderer("bubble")
+  renderer._gpu_enabled, renderer._gpu = True, gpu
+  return renderer
+
+
+def _pip(renderer, key=1):
+  return renderer._gpu_pip("left", key, SimpleNamespace(), 4, 4, SimpleNamespace(x=0, y=0, size=4), False, (1, 1, 1), 1.0)
+
+
+def test_a_frame_the_gpu_cannot_draw_falls_back_for_that_frame_only():
+  gpu = _Gpu(ValueError("odd frame"))
+  renderer = _renderer(gpu)
+  assert _pip(renderer) is None and _pip(renderer) is None
+  assert gpu.calls == 2 and renderer._gpu is gpu
+
+
+def test_a_gpu_failure_closes_it_and_the_cpu_builds_every_bubble_after():
+  gpu = _Gpu(RuntimeError("context lost"))
+  renderer = _renderer(gpu)
+  with patch.object(pip_render.cloudlog, "warning") as warning:
+    assert _pip(renderer) is None
+    assert _pip(renderer) is None
+  assert gpu.calls == 1 and gpu.closed and renderer._gpu is False
+  warning.assert_called_once()
+
+
+def test_a_new_frame_shows_the_last_bubble_while_the_gpu_draws_it():
+  gpu = _Gpu()
+  renderer = _renderer(gpu)
+  first = _pip(renderer, key=1)  # nothing to show yet: waits for the first bubble
+  assert first is not None and first[0, 0, 0] == 1
+  gpu.ready = False
+  assert _pip(renderer, key=2)[0, 0, 0] == 1 and gpu.pending("left")  # drawing frame 2, frame 1 still shown
+  assert _pip(renderer, key=3)[0, 0, 0] == 1 and gpu.calls == 2  # one bubble in flight at a time
+  gpu.ready = True
+  assert _pip(renderer, key=3)[0, 0, 0] == 2 and gpu.calls == 3  # frame 2 lands; frame 3 is submitted
+
+
+def test_an_old_bubble_is_never_shown_again():
+  gpu = _Gpu()
+  renderer = _renderer(gpu)
+  _pip(renderer, key=1)
+  key, pixels, _ = renderer._gpu_shown["left"]
+  renderer._gpu_shown["left"] = (key, pixels, time.monotonic_ns() - 2 * pip_render.GPU_STALE_NS)
+  gpu.ready = False
+  assert _pip(renderer, key=2) is None  # too old to show and the new one is not done: the CPU builds this one
+  renderer.deactivate()
+  assert renderer._gpu_shown == {} and not gpu.pending("left")
+
+
+def test_disabled_gpu_is_never_opened():
+  renderer = pip_render.PiPRenderer("bubble")
+  renderer._gpu_enabled = False
+  assert _pip(renderer) is None and renderer._gpu is None
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/dri/renderD128") or not os.path.exists("/AGNOS"), reason="needs the comma's GPU")
+@pytest.mark.parametrize("shape,width,height,invert,gain", [("bubble", 388, 388, False, (1, 1, 1)),
+                                                            ("bubble", 360, 360, True, (1.15, 1.0, 0.85)),
+                                                            ("curved", 480, 300, False, (1.1, 1.0, 0.9))])
+def test_gpu_bubble_matches_the_cpu_bubble(shape, width, height, invert, gain):
+  from openpilot.starpilot.ui.pip_gpu import GpuPip
+  frame_width, frame_height, stride = 1344, 760, 1408
+  uv_offset = stride * 768
+  rng = np.random.default_rng(1)
+  yy, xx = np.mgrid[0:frame_height, 0:frame_width]
+  data = np.zeros(uv_offset + stride * frame_height // 2, np.uint8)
+  luma = 120 + 60 * np.sin(xx / 37) + 50 * np.cos(yy / 23) + rng.normal(0, 4, (frame_height, frame_width))
+  data[:stride * frame_height].reshape(frame_height, stride)[:, :frame_width] = luma.clip(0, 255)
+  chroma = data[uv_offset:].reshape(frame_height // 2, stride)
+  chroma[:, 0:frame_width:2] = 128 + 40 * np.sin(xx[::2, ::2] / 51)
+  chroma[:, 1:frame_width:2] = 128 + 40 * np.cos(yy[::2, ::2] / 41)
+  frame = SimpleNamespace(data=data, width=frame_width, height=frame_height, stride=stride, uv_offset=uv_offset, frame_id=1)
+  args = (width, height, shape, 300.0, 150.0, 420.0, invert, gain, 0.75)
+  gpu = GpuPip()
+  try:
+    drawn = gpu.render(frame, *args)
+  finally:
+    gpu.close()
+  expected = pip_render._software_pip(frame, *args)
+  difference = np.abs(drawn.astype(np.int16) - expected.astype(np.int16))
+  inside = expected[..., 3] == 255
+  # The same look: color within a few levels; only the antialiased rim differs (fwidth against a fixed width).
+  assert np.percentile(difference[..., :3][inside], 99) <= 4
+  assert difference[..., :3][inside].max() <= 10
+  assert difference[..., 3].max() <= 32
