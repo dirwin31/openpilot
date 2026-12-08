@@ -27,7 +27,8 @@ class _Gpu:
 
   def __init__(self, error=None):
     self.error, self.calls, self.closed = error, 0, False
-    self.inflight, self.ready, self.latency_ns = None, True, 0
+    self.inflight, self.finishing, self.latency_ns = None, True, 0
+    self.ready = True  # the worker's context is open
 
   def pending(self, slot):
     return self.inflight is not None
@@ -40,7 +41,7 @@ class _Gpu:
     self.inflight = (key, np.full((4, 4, 4), self.calls, np.uint8), now, now + self.latency_ns)
 
   def collect(self, slot, timeout_ns=0):
-    if self.inflight is None or not self.ready or self.inflight[3] > time.monotonic_ns() + timeout_ns:
+    if self.inflight is None or not self.ready or not self.finishing or self.inflight[3] > time.monotonic_ns() + timeout_ns:
       return None
     done, self.inflight = self.inflight, None
     return done
@@ -90,13 +91,13 @@ def test_a_busy_gpu_shows_the_last_bubble_while_it_draws_the_next():
   gpu = _Gpu()
   renderer = _renderer(gpu)
   assert _pip(renderer, key=1)[0, 0, 0] == 1
-  gpu.ready = False
+  gpu.finishing = False
   assert _pip(renderer, key=2)[0, 0, 0] == 1 and gpu.pending("left")  # drawing frame 2, frame 1 still shown
   assert _pip(renderer, key=3)[0, 0, 0] == 1 and gpu.calls == 2  # one bubble in flight at a time
-  gpu.ready, gpu.latency_ns = True, 2 * pip_render.GPU_QUICK_NS
+  gpu.finishing, gpu.latency_ns = True, 2 * pip_render.GPU_QUICK_NS
   assert _pip(renderer, key=3)[0, 0, 0] == 2 and gpu.calls == 3  # frame 2 lands slowly; frame 3 is submitted
   assert not renderer._gpu_quick  # so the next frame does not wait for its bubble
-  gpu.ready = False
+  gpu.finishing = False
   assert _pip(renderer, key=4)[0, 0, 0] == 2
 
 
@@ -106,7 +107,7 @@ def test_an_old_bubble_is_never_shown_again():
   _pip(renderer, key=1)
   key, pixels, _, finished = renderer._gpu_shown["left"]
   renderer._gpu_shown["left"] = (key, pixels, time.monotonic_ns() - 2 * pip_render.GPU_STALE_NS, finished)
-  gpu.ready = False
+  gpu.finishing = False
   assert _pip(renderer, key=2) is None  # too old to show and the new one is not done: the CPU builds this one
   renderer.deactivate()
   assert renderer._gpu_shown == {} and not gpu.pending("left")
@@ -148,3 +149,53 @@ def test_gpu_bubble_matches_the_cpu_bubble(shape, width, height, invert, gain):
   assert np.percentile(difference[..., :3][inside], 99) <= 4
   assert difference[..., :3][inside].max() <= 10
   assert difference[..., 3].max() <= 32
+
+
+def test_a_starting_worker_never_holds_up_the_frame():
+  gpu = _Gpu()
+  gpu.ready = False
+  renderer = _renderer(gpu)
+  assert _pip(renderer, key=1) is None and gpu.pending("left")  # the CPU builds it; the job waits for the worker
+  gpu.ready = True
+  assert _pip(renderer, key=2)[0, 0, 0] == 2  # ready: this frame's bubble comes from the GPU
+
+
+def test_a_reopened_slot_keeps_its_new_job_when_a_discarded_one_finishes():
+  import threading
+  from openpilot.starpilot.ui import pip_gpu
+
+  class Context:
+    def __init__(self):
+      self.release, self.drawn = threading.Event(), []
+
+    def _program(self, shape):
+      pass
+
+    def draw(self, job):
+      self.drawn.append(job.key)
+      if job.key == "old":
+        self.release.wait(2)
+      return np.zeros((2, 2, 4), np.uint8)
+
+    def close(self):
+      pass
+
+  context = Context()
+  frame = SimpleNamespace(data=np.zeros(64 * 48 * 3 // 2, np.uint8), width=64, height=48, stride=64, uv_offset=64 * 48)
+  with patch.object(pip_gpu, "_Context", lambda: context):
+    gpu = pip_gpu.GpuPip()
+    try:
+      gpu.submit("left", "old", frame, 2, 2, "bubble", 4., 4., 16., False, (1, 1, 1), 1.)
+      deadline = time.monotonic() + 2
+      while "old" not in context.drawn and time.monotonic() < deadline:
+        time.sleep(0.001)
+      gpu.discard()  # hidden while "old" is on the GPU
+      gpu.submit("left", "skipped", frame, 2, 2, "bubble", 4., 4., 16., False, (1, 1, 1), 1.)
+      gpu.discard()  # hidden again before the worker reaches it
+      gpu.submit("left", "new", frame, 2, 2, "bubble", 4., 4., 16., False, (1, 1, 1), 1.)
+      context.release.set()
+      done = gpu.collect("left", 1_000_000_000)
+      assert done is not None and done[0] == "new"
+      assert "skipped" not in context.drawn
+    finally:
+      gpu.close(1.0)
