@@ -83,6 +83,7 @@ class _Raw:
     self.rlPushMatrix = bind("rlPushMatrix")
     self.rlPopMatrix = bind("rlPopMatrix")
     self.rlLoadIdentity = bind("rlLoadIdentity")
+    self.rlMultMatrixf = bind("rlMultMatrixf", ctypes.POINTER(ctypes.c_float))
 
 
 _raw = _Raw(native_library_path)
@@ -881,6 +882,13 @@ def _begin_ground(view: bem.ViewParams) -> _CMatrix:
   matrix pushed, rlgl's transform slot holds a copy of the modelview and is not applied, so it is left out."""
   _raw.rlDrawRenderBatchActive()
   saved = _raw.rlGetMatrixModelview()
+  if _software():
+    # Raylib's software renderer keeps OpenGL 1.1's matrix stack: pushes and scales already went into its modelview,
+    # and rlSetMatrixModelview (the GPU batch's matrix) never reaches it. The ground matrix is multiplied on instead.
+    _raw.rlPushMatrix()
+    ground = bem.ground_matrix(view).T.astype(np.float32).ravel()  # column-major, as rlMultMatrixf reads it
+    _raw.rlMultMatrixf(ground.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
+    return saved
   modelview, outer = _matrix_array(saved), _matrix_array(_raw.rlGetMatrixTransform())
   if np.allclose(outer, modelview):
     outer = np.eye(4)
@@ -893,8 +901,13 @@ def _begin_ground(view: bem.ViewParams) -> _CMatrix:
 
 def _end_ground(saved: _CMatrix) -> None:
   _raw.rlDrawRenderBatchActive()
-  _raw.rlSetMatrixModelview(saved)
+  if not _software():
+    _raw.rlSetMatrixModelview(saved)
   _raw.rlPopMatrix()
+
+
+def _software() -> bool:
+  return bool(getattr(getattr(rl, "cpu", None), "software", False))
 
 
 # ---- car bodies ---------------------------------------------------------------------------------
