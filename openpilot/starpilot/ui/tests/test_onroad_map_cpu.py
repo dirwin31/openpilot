@@ -205,8 +205,9 @@ def test_a_new_canvas_is_drawn_in_steps_and_shown_only_once_whole(fake, monkeypa
     steps += 1
     assert composer.canvas is old and composer.version == version and composer.building
   assert steps == 64 // 16 + 4 + 1 and not composer.building       # 4 bands of glass, 4 strip pieces, then the tile
-  assert composer.canvas is not old and composer.canvas.shape == (64, 64, 4) and composer.version == version + 1
-  assert (composer.canvas[32:41, 32:41] == 255).all() and composer.canvas[0, 0].tolist() == [4, 6, 10, 132]
+  canvas = composer.canvas
+  assert canvas is not None and canvas is not old and canvas.shape == (64, 64, 4) and composer.version == version + 1
+  assert (canvas[32:41, 32:41] == 255).all() and canvas[0, 0].tolist() == [4, 6, 10, 132]
   assert len(composer.pasted) == 1
   triangles = [tuple(map(tuple, piece[i:i + 3])) for piece in pieces for i in range(len(piece) - 2)]
   assert triangles == [tuple(map(tuple, strip[i:i + 3])) for i in range(len(strip) - 2)], "each triangle once, in order"
