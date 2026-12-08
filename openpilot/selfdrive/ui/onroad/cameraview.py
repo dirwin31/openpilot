@@ -84,10 +84,10 @@ TEXTURE_FRAGMENT_SHADER = VERSION + """
 
 
 # Set by the StarPort car view only; the comma's own UI keeps converting whole frames on its one thread.
-FAST_NV12 = False
+FAST_NV12: bool = False
 # Drawing units per road camera pixel that the road view zooms to at least. The software car view sets one output
 # pixel per camera pixel: rl.cpu.nv12 costs ~40% more per pixel when it shrinks a frame than when it enlarges it.
-MIN_ZOOM = 0.0
+MIN_ZOOM: float = 0.0
 _nv12_worker: ThreadPoolExecutor | None = None
 
 
