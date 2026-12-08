@@ -22,7 +22,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -202,6 +202,7 @@ class CanvasRequest:
   tiles: tuple[TileKey, ...]
   raster: tuple[TileKey, ...] = ()     # Google tiles drawn over the road lines
   supersample: float = SUPERSAMPLE     # canvas pixels per screen pixel
+  roads: bool = True                   # False: opaque Google tiles covered all of it when planned, so no road strips
 
 
 @dataclass
@@ -209,7 +210,6 @@ class CanvasGeometry:
   request: CanvasRequest
   layers: list[tuple[rl.Color, np.ndarray]] = field(default_factory=list)
   tiles_missing: int = 0
-  guidance: list[tuple[rl.Color, np.ndarray]] = field(default_factory=list)
 
 
 def build_canvas(request: CanvasRequest, tiles: dict[TileKey, RoadTile], latitude: float) -> CanvasGeometry:
@@ -227,6 +227,8 @@ def build_canvas(request: CanvasRequest, tiles: dict[TileKey, RoadTile], latitud
     tile = tiles.get(key)
     if tile is None:
       geometry.tiles_missing += 1
+      continue
+    if not request.roads:
       continue
     ox = (key.x - cx) * px_per_unit + side / 2
     oy = (key.y - cy) * px_per_unit + side / 2
@@ -254,8 +256,6 @@ def build_canvas(request: CanvasRequest, tiles: dict[TileKey, RoadTile], latitud
     strip = line_strip(*merged[road_class], style.width * width_scale / 2, bounds)
     if len(strip):
       geometry.layers.append((premultiplied(style.fill), strip))
-
-  geometry.guidance = route_guidance(request.route, request, latitude)
   return geometry
 
 
@@ -802,7 +802,11 @@ class MapOverlay:
       if self.raster is not None and request.raster:
         textures = self.raster.textures(request.raster)
         tiles = (request, textures, meters_per_tile(lat_lon(*request.center)[0]) * request.supersample / request.m_per_px, DATA_ZOOM)
-      self._cpu.start(side, () if self._raster_covers(request) else geometry.layers, tiles)
+      covered = self._raster_covers(request)
+      if not covered and not request.roads:
+        # A Google tile went missing since this was planned: build the roads that show through, keep this canvas meanwhile.
+        self._schedule(replace(request, roads=True))
+      self._cpu.start(side, () if covered else geometry.layers, tiles)
       self._building = geometry
       self._advance_canvas()
       return
@@ -1022,7 +1026,10 @@ class MapOverlay:
       in_flight = self._building is not None or \
         (self._pending is not None and self._canvas_request is not self._pending and now - self._pending_at < 2.0)
       if not in_flight and self._needs_canvas(side):
-        self._schedule(self._request(side))
+        request = self._request(side)
+        if self._cpu is not None and self._raster_covers(request):
+          request.roads = False  # the software canvas would draw none of its road strips
+        self._schedule(request)
     if self._cpu is None:
       self._compose(width, height)
 
