@@ -11,6 +11,8 @@ The route, the car and the compass are drawn on top, smoothed with OpenCV's anti
 from __future__ import annotations
 
 import math
+import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 import numpy as np
@@ -24,6 +26,8 @@ ZOOM_EPSILON = 0.0025
 REFINE_AFTER_S = 0.4      # while the map turns or zooms it is resampled nearest; once it settles, smoothly again
 SPRITE_SCALE = 4          # the car and compass are drawn this much larger and averaged down, for smooth edges
 SUBPIXEL_BITS = 4
+FILL_ROWS = 256           # a new canvas is drawn in steps this small (rows of glass, strip vertices, one tile), so no
+STRIP_VERTICES = 4096     # frame waits on a whole canvas: even, so every piece of a triangle strip keeps its winding
 
 
 def straight(color) -> tuple[int, int, int, int]:
@@ -55,14 +59,15 @@ def cpu_target(pixels: np.ndarray):
     rl.rl_pop_matrix()
 
 
-def blit(pixels: np.ndarray, src: tuple[int, int, int, int], x: int, y: int) -> None:
-  """Premultiplied-over copy of src (x, y, width, height in pixels) to x, y in the current CPU target."""
+def blit(pixels: np.ndarray, src: tuple[int, int, int, int], x: int, y: int, fade: int = 255) -> None:
+  """Premultiplied-over copy of src (x, y, width, height in pixels) to x, y in the current CPU target, scaled by fade/255."""
   height, width = pixels.shape[:2]
   sx, sy, sw, sh = src
   if sw <= 0 or sh <= 0:
     return
+  tint = rl.WHITE if fade == 255 else rl.Color(255, 255, 255, fade)   # Raylib premultiplies it: every channel times fade
   rl.cpu.blit(pixels, width, height, pixels.strides[0], False, rl.Rectangle(sx, sy, sw, sh), rl.Rectangle(x, y, sw, sh),
-              rl.Vector2(0, 0), 0., rl.WHITE, False)
+              rl.Vector2(0, 0), 0., tint, False)
 
 
 def smoothstep(t: np.ndarray) -> np.ndarray:
@@ -114,11 +119,11 @@ class Mask:
       self._rims = amount, rims
     return self._rims[1]
 
-  def band(self, picture: np.ndarray, band: tuple[int, int, int, int], amount: int) -> np.ndarray:
-    """picture's pixels in band (picture is the widget-sized view), masked as the shader masks the map."""
+  def band(self, picture: np.ndarray, band: tuple[int, int, int, int], amount: int, fade: int = 255) -> np.ndarray:
+    """picture's pixels in band (picture is the widget-sized view) faded by fade/255, masked as the shader masks the map."""
     import cv2
     x, y, w, h = band
-    out = cv2.multiply(np.ascontiguousarray(picture[y:y + h, x:x + w]), self._shade4[band], scale=1 / 255)
+    out = cv2.multiply(np.ascontiguousarray(picture[y:y + h, x:x + w]), self._shade4[band], scale=fade / (255 * 255))
     return cv2.add(out, self.rims(amount)[band])
 
   def fade_edges(self, pixels: np.ndarray, x: int, y: int) -> None:
@@ -139,15 +144,27 @@ class Mask:
       pixels[y0 - y:y1 - y, x0 - x:x1 - x] = keep
 
 
+def canvas_steps(canvas: np.ndarray, layers, background: tuple[int, int, int, int]) -> Iterator[None]:
+  """Draw the north-up road canvas over the glass color (rows top-down, premultiplied), yielding between small steps.
+
+  A strip of N vertices is N - 2 triangles; pieces that overlap by two vertices draw each of them exactly once."""
+  for row in range(0, canvas.shape[0], FILL_ROWS):
+    canvas[row:row + FILL_ROWS] = background
+    yield
+  for color, strip in layers:
+    points = np.ascontiguousarray(strip, np.float32).reshape(-1, 2)
+    colors = np.full(min(len(points), STRIP_VERTICES + 2), packed(straight(color)), np.uint32)
+    for start in range(0, len(points) - 2, STRIP_VERTICES):
+      piece = points[start:start + STRIP_VERTICES + 2]
+      with cpu_target(canvas):
+        rl.cpu.triangles(piece, colors[:len(piece)], rl.cpu.TRIANGLE_STRIP)
+      yield
+
+
 def draw_canvas(side: int, layers, background: tuple[int, int, int, int]) -> np.ndarray:
-  """The north-up road canvas over the glass color, rows top-down and premultiplied."""
   canvas = np.empty((side, side, 4), np.uint8)
-  canvas[:] = background
-  with cpu_target(canvas):
-    for color, strip in layers:
-      points = np.ascontiguousarray(strip, np.float32).reshape(-1, 2)
-      if len(points) >= 3:
-        rl.cpu.triangles(points, np.full(len(points), packed(straight(color)), np.uint32), rl.cpu.TRIANGLE_STRIP)
+  for _ in canvas_steps(canvas, layers, background):
+    pass
   return canvas
 
 
@@ -162,9 +179,21 @@ def paste_tile(canvas: np.ndarray, tile: np.ndarray, x: float, y: float, size: f
   if left >= width or top >= height or left + side <= 0 or top + side <= 0:
     return
   interpolation = cv2.INTER_AREA if side < tile.shape[1] else cv2.INTER_LINEAR
+  if left >= 0 and top >= 0 and left + side <= width and top + side <= height and tile[..., 3].min() == 255:
+    # An opaque tile (Google's are) covers what is under it: scaled straight into the canvas, nothing to blend.
+    cv2.resize(tile, (side, side), dst=canvas[top:top + side, left:left + side], interpolation=interpolation)
+    return
   scaled = cv2.resize(tile, (side, side), interpolation=interpolation)
   with cpu_target(canvas):
     blit(scaled, (0, 0, side, side), left, top)
+
+
+def tile_place(request, key, px_per_unit: float, data_zoom: int) -> tuple[float, float, float]:
+  """Where a Google tile goes on the canvas: x, y and side in canvas pixels (a pixel of overlap hides the seams)."""
+  scale = 2.0 ** (data_zoom - key.z)
+  x = (key.x * scale - request.center[0]) * px_per_unit + request.side / 2
+  y = (key.y * scale - request.center[1]) * px_per_unit + request.side / 2
+  return x, y, scale * px_per_unit + 1.0
 
 
 def circle_points(cx: float, cy: float, radius: float) -> np.ndarray:
@@ -201,7 +230,6 @@ class CpuMap:
     self.canvas: np.ndarray | None = None
     self.version = 0
     self.pasted: dict = {}
-    self._scaled: tuple[tuple, np.ndarray] | None = None
     self._picture: np.ndarray | None = None
     self._picture_key: tuple | None = None
     self._picture_pose: tuple | None = None
@@ -216,59 +244,82 @@ class CpuMap:
     self._route_key: tuple | None = None
     self._puck: tuple[tuple, np.ndarray] | None = None
     self._compass: tuple[tuple, np.ndarray] | None = None
+    self._next: tuple[np.ndarray, Iterator[None], dict] | None = None
 
   # ---- canvas
 
   def build(self, side: int, layers) -> None:
-    self.canvas = draw_canvas(side, layers, self.glass)
-    self.pasted = {}
-    self.version += 1
+    self.start(side, layers)
+    self.advance(math.inf)
 
-  def paste(self, request, textures, px_per_unit: float, data_zoom: int) -> int:
-    """Paste Google tiles not yet on this canvas; the count of tiles it shows."""
+  def start(self, side: int, layers, tiles: tuple | None = None) -> None:
+    """Begin a new canvas (roads, then tiles: (request, textures, px_per_unit, data_zoom)) beside the one shown."""
+    canvas, pasted = np.empty((side, side, 4), np.uint8), {}
+    self._next = canvas, self._steps(canvas, layers, tiles, pasted), pasted
+
+  def _steps(self, canvas: np.ndarray, layers, tiles: tuple | None, pasted: dict) -> Iterator[None]:
+    yield from canvas_steps(canvas, layers, self.glass)
+    if tiles is not None:
+      request, textures, px_per_unit, data_zoom = tiles
+      for key, tile in textures.items():
+        paste_tile(canvas, tile, *tile_place(request, key, px_per_unit, data_zoom))
+        pasted[key] = tile
+        yield
+
+  @property
+  def building(self) -> bool:
+    return self._next is not None
+
+  def advance(self, budget_s: float) -> bool:
+    """Draw the new canvas for about budget_s; True once it is done and shown in place of the old one."""
+    if self._next is None:
+      return False
+    canvas, steps, pasted = self._next
+    deadline = time.monotonic() + budget_s
+    for _ in steps:
+      if time.monotonic() >= deadline:
+        return False
+    self.canvas, self.pasted, self._next = canvas, pasted, None
+    self.version += 1
+    return True
+
+  def paste(self, request, textures, px_per_unit: float, data_zoom: int, budget_s: float = math.inf) -> tuple[int, bool]:
+    """Paste Google tiles not yet on this canvas, for about budget_s; the count of tiles it shows and whether all are on."""
     if self.canvas is None:
-      return 0
-    changed = False
+      return 0, True
+    changed, done = False, True
+    deadline = time.monotonic() + budget_s
     for key, tile in textures.items():
       if self.pasted.get(key) is tile:
         continue
-      scale = 2.0 ** (data_zoom - key.z)
-      x = (key.x * scale - request.center[0]) * px_per_unit + request.side / 2
-      y = (key.y * scale - request.center[1]) * px_per_unit + request.side / 2
-      paste_tile(self.canvas, tile, x, y, scale * px_per_unit + 1.0)
+      if changed and time.monotonic() >= deadline:
+        done = False
+        break
+      paste_tile(self.canvas, tile, *tile_place(request, key, px_per_unit, data_zoom))
       self.pasted[key] = tile
       changed = True
     if changed:
       self.version += 1
-    return len(textures)
+    return len(textures), done
 
   def close(self) -> None:
-    self.canvas = self._picture = self._scaled = self._route = None
+    self.canvas = self._picture = self._route = self._next = None
     self.pasted = {}
 
   # ---- frame
 
-  def _faded_canvas(self, amount: int) -> np.ndarray:
-    """The canvas with the map opacity applied (the route and car are not faded)."""
+  def _place(self, transform: np.ndarray, size: tuple[int, int], now: float, steady: bool) -> None:
+    """Rotate the canvas into the picture (the widget plus MARGIN on each side) for this transform.
+
+    The map opacity is applied as the picture is copied to the frame, so neither the canvas nor this picture is faded."""
     import cv2
     assert self.canvas is not None
-    key = (self.version, amount)
-    if self._scaled is None or self._scaled[0] != key:
-      canvas = self.canvas if amount == 255 else cv2.convertScaleAbs(self.canvas, alpha=amount / 255)
-      self._scaled = key, canvas
-    return self._scaled[1]
-
-  def _place(self, transform: np.ndarray, size: tuple[int, int], amount: int, now: float, steady: bool) -> None:
-    """Rotate the canvas into the picture (the widget plus MARGIN on each side) for this transform."""
-    import cv2
     width, height = size
-    canvas = self._faded_canvas(amount)
     matrix = transform.copy()
     matrix[:, 2] += MARGIN
-    glass = tuple(round(channel * amount / 255) for channel in self.glass)
     flags = cv2.INTER_LINEAR if steady else cv2.INTER_NEAREST
-    self._picture = cv2.warpAffine(canvas, matrix, (width + 2 * MARGIN, height + 2 * MARGIN), flags=flags,
-                                   borderMode=cv2.BORDER_CONSTANT, borderValue=glass)
+    self._picture = cv2.warpAffine(self.canvas, matrix, (width + 2 * MARGIN, height + 2 * MARGIN), flags=flags,
+                                   borderMode=cv2.BORDER_CONSTANT, borderValue=self.glass)
     self._smooth = steady
     self._serial += 1
 
@@ -306,7 +357,7 @@ class CpuMap:
       anchor = np.array((units_wide / 2 * sx, units_high * overlay_anchor() * sy))
       transform = np.hstack((linear, (anchor - linear @ car)[:, None]))
 
-      key = (self.version, width, height, amount)
+      key = (self.version, width, height)
       pose = self._picture_pose
       turned = pose is None or abs((overlay._bearing - pose[0] + 180) % 360 - 180) > TURN_EPSILON_DEG or \
         abs(zoom / pose[1] - 1) > ZOOM_EPSILON
@@ -320,14 +371,14 @@ class CpuMap:
         if not (0 <= shift[0] <= 2 * MARGIN and 0 <= shift[1] <= 2 * MARGIN) or (steady and not self._smooth):
           shift = None
       if shift is None:
-        self._place(transform, (width, height), amount, now, steady)
+        self._place(transform, (width, height), now, steady)
         self._picture_key, self._picture_pose = key, (overlay._bearing, zoom, car, linear)
         shift = (MARGIN, MARGIN)
       picture = self._picture
       assert picture is not None
       x0, y0 = shift
       view = picture[y0:y0 + height, x0:x0 + width]
-      source, origin = picture, (x0, y0)
+      source, origin, fade = picture, (x0, y0), amount
       bands_key = ('picture', self._serial, x0, y0, amount, mask_key)
     else:
       plain_key = (width, height, amount)
@@ -336,17 +387,17 @@ class CpuMap:
         plain[:] = tuple(round(channel * amount / 255) for channel in self.glass)
         self._plain = plain_key, plain
       view = source = self._plain[1]
-      origin = (0, 0)
+      origin, fade = (0, 0), 255
       bands_key = ('plain', plain_key, mask_key)
 
     if self._bands is None or self._bands[0] != bands_key:
-      self._bands = bands_key, [(band, mask.band(view, band, amount)) for band in mask.bands]
+      self._bands = bands_key, [(band, mask.band(view, band, amount, fade)) for band in mask.bands]
     rl.rl_push_matrix()
     try:
       load_identity()
       rl.cpu.target_raylib()  # after the identity: Raylib's CPU target takes the matrix current when it is set
       mx, my, mw, mh = mask.middle
-      blit(source, (origin[0] + mx, origin[1] + my, mw, mh), left + mx, top + my)
+      blit(source, (origin[0] + mx, origin[1] + my, mw, mh), left + mx, top + my, fade)
       for (bx, by, _, _), pixels in self._bands[1]:
         blit(pixels, (0, 0, pixels.shape[1], pixels.shape[0]), left + bx, top + by)
       if visible:
@@ -424,7 +475,7 @@ class CpuMap:
     scale = (sx + sy) / 2
     size = math.ceil(30 * scale) | 1
     x, y = round(cx - size / 2), round(cy - size / 2)
-    key = (round(overlay._bearing, 1), round(scale, 4), x, y, mask.size)
+    key = (round(overlay._bearing), round(scale, 4), x, y, mask.size)  # a degree turns its tip a quarter pixel
     if self._compass is None or self._compass[0] != key:
       c = size / 2
       angle = math.radians(-overlay._bearing)
