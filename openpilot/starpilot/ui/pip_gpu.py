@@ -48,7 +48,6 @@ GL_FRAGMENT_SHADER, GL_VERTEX_SHADER = 0x8B30, 0x8B31
 GL_COMPILE_STATUS, GL_LINK_STATUS = 0x8B81, 0x8B82
 GL_PACK_ALIGNMENT = 0x0D05
 STUCK_NS = 1_000_000_000  # a bubble the GPU has not finished in this long: the GPU path is given up
-OPEN_TIMEOUT_S = 5.0
 
 
 VERTEX_SHADER = """#version 300 es
@@ -93,7 +92,7 @@ class _Job:
   gains: tuple[float, float, float]
   saturation: float
   submitted_ns: int
-  epoch: int
+  job_id: int
 
 
 class _Target:
@@ -329,10 +328,11 @@ class GpuPip:
   def __init__(self):
     self._jobs: queue.SimpleQueue = queue.SimpleQueue()
     self._lock = threading.Condition()
-    self._pending: dict[str, int] = {}     # slot: submit time of its bubble in flight
-    self._done: dict[str, tuple] = {}      # slot: (key, pixels, submit time)
+    self._pending: dict[str, tuple[int, int]] = {}  # slot: (job id, submit time) of its bubble in flight
+    self._done: dict[str, tuple] = {}               # slot: (key, pixels, submit time, finish time)
     self._error: BaseException | None = None
-    self._epoch = 0
+    self._next_id = 0
+    self.ready = False  # the context is open and both shapes compiled: until then a bubble would only wait in the queue
     # The context opens and compiles both shapes on the worker: a bubble asked for meanwhile waits in the queue.
     self._thread = threading.Thread(target=self._run, name="pip_gpu", daemon=True)
     self._thread.start()
@@ -348,22 +348,29 @@ class GpuPip:
     try:
       for shape in ("bubble", "curved"):
         context._program(shape)
+      self.ready = True
       while (job := self._jobs.get()) is not None:
+        if not self._current(job):
+          continue  # discarded, or its slot was reopened since: not worth GPU time
         try:
           pixels = context.draw(job)
         except BaseException as error:
           with self._lock:
             self._error = error
-            self._pending.pop(job.slot, None)
             self._lock.notify_all()
           break
         with self._lock:
-          if job.epoch == self._epoch and job.slot in self._pending:
+          # Only this job's own completion clears its slot: one discarded meanwhile leaves the new job alone.
+          if self._pending.get(job.slot, (None,))[0] == job.job_id:
             self._done[job.slot] = (job.key, pixels, job.submitted_ns, time.monotonic_ns())
-          self._pending.pop(job.slot, None)
+            del self._pending[job.slot]
           self._lock.notify_all()
     finally:
       context.close()
+
+  def _current(self, job: _Job) -> bool:
+    with self._lock:
+      return self._pending.get(job.slot, (None,))[0] == job.job_id
 
   def _raise_if_failed(self) -> None:
     if self._error is not None:
@@ -402,12 +409,13 @@ class GpuPip:
     with self._lock:
       if slot in self._pending:
         raise RuntimeError("PiP GPU: previous bubble not collected")
-      self._pending[slot] = now
+      self._next_id += 1
+      job_id = self._next_id
+      self._pending[slot] = (job_id, now)
       self._done.pop(slot, None)
-      epoch = self._epoch
     self._jobs.put(_Job(slot, key, luma, chroma, width, height, shape, ((crop_x - x0) / region_width, (crop_y - y0) / region_height),
                         (crop_size / region_width, crop_size / region_height), bool(invert), (gains[0], gains[1], gains[2]),
-                        float(saturation), now, epoch))
+                        float(saturation), now, job_id))
 
   def collect(self, slot: str, timeout_ns: int = 0) -> tuple[object, np.ndarray, int, int] | None:
     """The submitted bubble's (key, premultiplied RGBA top row first, submit time, finish time) once drawn, else None.
@@ -419,10 +427,9 @@ class GpuPip:
         self._raise_if_failed()
         if slot in self._done:
           return self._done.pop(slot)
-        submitted = self._pending.get(slot)
-        if submitted is None:
+        if (pending := self._pending.get(slot)) is None:
           return None
-        now = time.monotonic_ns()
+        submitted, now = pending[1], time.monotonic_ns()
         if now - submitted > STUCK_NS:
           raise RuntimeError("PiP GPU: a bubble did not finish")
         if now >= deadline:
@@ -432,7 +439,6 @@ class GpuPip:
   def discard(self) -> None:
     """Forget every bubble in flight (the PiP was hidden): none is collected later."""
     with self._lock:
-      self._epoch += 1
       self._pending.clear()
       self._done.clear()
 
@@ -445,7 +451,10 @@ class GpuPip:
       raise RuntimeError("PiP GPU: a bubble did not finish")
     return done[1]
 
-  def close(self) -> None:
+  def close(self, wait_s: float = 0.0) -> None:
+    """Retire the worker: it closes its context on its own thread, so the caller need not wait (wait_s bounds it)."""
+    self.discard()
     if self._thread.is_alive():
       self._jobs.put(None)
-      self._thread.join(OPEN_TIMEOUT_S)
+      if wait_s > 0:
+        self._thread.join(wait_s)
