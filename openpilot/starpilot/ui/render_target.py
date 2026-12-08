@@ -62,6 +62,14 @@ def modelview_transform() -> tuple[float, float, float, float]:
   return matrix.m0, matrix.m5, matrix.m12, matrix.m13
 
 
+HEADLESS_STARTED: bool = False  # set once the headless software renderer is up (headless_egl.HeadlessContext); it has no window
+
+
+def matrix_ready() -> bool:
+  """Raylib's matrices can be read: a window is open, or the headless software renderer was started."""
+  return rl.is_window_ready() or HEADLESS_STARTED
+
+
 def modelview_scale() -> tuple[float, float]:
   """Output pixels per drawing unit along x and y under the current matrix."""
   scale_x, scale_y, _, _ = modelview_transform()
