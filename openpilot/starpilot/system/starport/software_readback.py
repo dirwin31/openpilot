@@ -70,6 +70,11 @@ class SoftwareReadback:
     self.converter = "opencv" if cv2 is not None else "numpy"
     self._screen = _screen_buffer(content_width, content_height) if cv2 is not None else None
 
+  @property
+  def direct(self) -> bool:
+    """The content is drawn straight into Raylib's screen buffer and read from there."""
+    return self._screen is not None
+
   def target(self) -> None:
     """Called inside the content target's texture mode: draw to the screen buffer instead, when it can be read directly."""
     if self._screen is not None:
