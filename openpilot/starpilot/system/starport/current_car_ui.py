@@ -148,6 +148,12 @@ def saved_render_layer(params) -> bool:
   return drive_render.read(params)
 
 
+def headless_size(width: int, height: int, geometry, software: bool) -> tuple[int, int]:
+  """The headless framebuffer: the software renderer draws the visible area straight into its screen buffer, which
+  the display engine and the widget caches use only when it is exactly that size; the margins are added on readback."""
+  return (geometry.width, geometry.height) if software else (width, height)
+
+
 def run(frames_path: str, touch_path: str | None = None, control_path: str | None = None) -> int:
   if os.geteuid() == 0:
     raise RuntimeError("Car display must run as the comma user")
@@ -183,7 +189,8 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     resources.callback(producer.close)
     request = wait_for_request(producer)
     geometry = projection_geometry(request.width, request.height, request.margin_w, request.margin_h)
-    context = HeadlessContext(request.width, request.height)
+    from openpilot.starpilot.ui.render_target import software_renderer
+    context = HeadlessContext(*headless_size(request.width, request.height, geometry, software_renderer()))
     resources.callback(context.close)
     resources.callback(gui_app.unload_assets)
     gui_app._width, gui_app._height = geometry.logical_width, geometry.logical_height
