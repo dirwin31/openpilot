@@ -55,8 +55,19 @@ def test_extension_follows_the_raylib_that_was_imported():
   assert gpu_kit.extension_for('/usr/local/venv/lib/python3.12/site-packages/raylib_nb/__init__.py') is None
 
 
+def test_car_view_renders_in_software_unless_the_gpu_kit_is_asked_for(monkeypatch):
+  monkeypatch.setattr(gpu_kit, 'available', lambda: True)
+  monkeypatch.delenv('STARPORT_GPU_RAYLIB', raising=False)
+  source = view.ViewSource('car', FrameRequest(1280, 720, 0, 0, 33_333), lambda event, **fields: None, synthetic=True)
+  try:
+    assert not source.gpu_raylib
+  finally:
+    source.close()
+
+
 def test_car_view_falls_back_to_software_raylib_without_spending_a_restart(tmp_path, monkeypatch):
   monkeypatch.setattr(gpu_kit, 'available', lambda: True)
+  monkeypatch.setenv('STARPORT_GPU_RAYLIB', '1')
   monkeypatch.setattr(gpu_kit, 'environment', lambda base: {**base, 'STARPORT_TEST_GPU': '1'})
   events = []
   script = "import os, sys, time; sys.exit(3) if os.environ.get('STARPORT_TEST_GPU') else time.sleep(60)"

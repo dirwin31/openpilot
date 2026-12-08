@@ -20,7 +20,7 @@ def fake_rl():
     setattr(rl, name, lambda *args, _name=name: calls.append(("raylib", _name, args)))
   rl.cpu = SimpleNamespace(target_raylib=lambda: None,
                            rect=lambda *args: calls.append(("cpu", "rect", args)),
-                           polygon=lambda points, colors: calls.append(("cpu", "polygon", (points, colors))))
+                           polygon=lambda points, colors: calls.append(("cpu", "polygon", (np.array(points), colors))))
   software_fills.install(rl)
   return rl
 
@@ -71,3 +71,25 @@ def test_rounded_rectangle_is_one_polygon_in_its_color():
 
 def test_square_corners_are_the_rectangle_itself():
   np.testing.assert_array_equal(software_fills.rounded_outline(0, 0, 4, 2, 0, 0), [[0, 0], [4, 0], [4, 2], [0, 2]])
+
+
+def test_circles_are_cached_polygons_around_their_center():
+  rl = fake_rl()
+  rl.draw_circle(300, 200, 60, RED)
+  rl.draw_circle_v(SimpleNamespace(x=50, y=40), 60, BLUE)
+  rl.draw_circle(0, 0, 10, RED)  # small: Raylib's own
+  (_, _, (points, colors)), (_, _, (moved, _)), small = rl.calls
+  assert np.allclose(points.min(0), (240, 140), atol=0.5) and np.allclose(points.max(0), (360, 260), atol=0.5)
+  assert np.allclose(moved - (50, 40), points - (300, 200))
+  assert (colors == software_fills.packed(RED)).all() and not colors.flags.writeable
+  assert small[:2] == ("raylib", "draw_circle")
+
+
+def test_rounded_rectangles_reuse_their_outline():
+  rl = fake_rl()
+  rec = SimpleNamespace(x=10, y=10, width=200, height=80)
+  rl.draw_rectangle_rounded(rec, 0.5, 8, RED)
+  rl.draw_rectangle_rounded(rec, 0.5, 8, RED)
+  first, second = (call[2][0] for call in rl.calls)
+  assert np.array_equal(first, second)
+  assert software_fills._outline.cache_info().hits >= 1

@@ -1,12 +1,13 @@
 """Draw the software car view's rectangle fills with Raylib's CPU span filler, many times faster than its rasterizer."""
 
 import math
+from functools import lru_cache
 
 import numpy as np
 
 SMALL_AREA = 1024  # px^2 in drawing units; smaller fills stay in Raylib's batch
 PATCHED = ("draw_rectangle", "draw_rectangle_rec", "draw_rectangle_gradient_v", "draw_rectangle_gradient_h",
-           "draw_rectangle_rounded", "draw_rectangle_lines_ex", "begin_blend_mode", "end_blend_mode")
+           "draw_rectangle_rounded", "draw_rectangle_lines_ex", "draw_circle", "draw_circle_v", "begin_blend_mode", "end_blend_mode")
 
 
 def packed(color) -> int:
@@ -25,6 +26,31 @@ def rounded_outline(x: float, y: float, width: float, height: float, roundness: 
              (x + radius, y + height - radius, math.pi / 2), (x + radius, y + radius, math.pi))
   return np.concatenate([np.stack([cx + radius * np.cos(start + steps), cy + radius * np.sin(start + steps)], 1)
                          for cx, cy, start in corners]).astype(np.float32)
+
+
+@lru_cache(maxsize=512)
+def _outline(x: float, y: float, width: float, height: float, roundness: float, segments: int) -> np.ndarray:
+  """rounded_outline, built once per shape: most widgets draw the same rectangles every frame."""
+  points = rounded_outline(x, y, width, height, roundness, segments)
+  points.flags.writeable = False
+  return points
+
+
+@lru_cache(maxsize=256)
+def _circle(radius: float) -> np.ndarray:
+  """A circle around the origin as polygon points, with Raylib's own segment count for that radius or more."""
+  segments = max(36, math.ceil(2 * math.pi * radius / 4))
+  angles = np.linspace(0, 2 * math.pi, segments, endpoint=False)
+  points = np.stack([radius * np.cos(angles), radius * np.sin(angles)], 1).astype(np.float32)
+  points.flags.writeable = False
+  return points
+
+
+@lru_cache(maxsize=256)
+def _colors(count: int, color: int) -> np.ndarray:
+  colors = np.full(count, color, np.uint32)
+  colors.flags.writeable = False
+  return colors
 
 
 def install(rl) -> None:
@@ -62,9 +88,24 @@ def install(rl) -> None:
   def draw_rectangle_rounded(rec, roundness, segments, color):
     if not fast(rec.width, rec.height):
       return original["draw_rectangle_rounded"](rec, roundness, segments, color)
-    points = rounded_outline(rec.x, rec.y, rec.width, rec.height, roundness, segments)
+    points = _outline(rec.x, rec.y, rec.width, rec.height, roundness, segments)
     rl.cpu.target_raylib()
-    rl.cpu.polygon(points, np.full(len(points), packed(color), np.uint32))
+    rl.cpu.polygon(points, _colors(len(points), packed(color)))
+
+  def circle(x: float, y: float, radius: float, color) -> None:
+    points = _circle(float(radius)) + np.array((x, y), np.float32)
+    rl.cpu.target_raylib()
+    rl.cpu.polygon(points, _colors(len(points), packed(color)))
+
+  def draw_circle(x, y, radius, color):
+    if not fast(2 * radius, 2 * radius):
+      return original["draw_circle"](x, y, radius, color)
+    circle(x, y, radius, color)
+
+  def draw_circle_v(center, radius, color):
+    if not fast(2 * radius, 2 * radius):
+      return original["draw_circle_v"](center, radius, color)
+    circle(center.x, center.y, radius, color)
 
   def draw_rectangle_lines_ex(rec, thickness, color):
     x, y, width, height = rec.x, rec.y, rec.width, rec.height
@@ -86,5 +127,5 @@ def install(rl) -> None:
     original["end_blend_mode"]()
 
   for function in (draw_rectangle, draw_rectangle_rec, draw_rectangle_gradient_v, draw_rectangle_gradient_h,
-                   draw_rectangle_rounded, draw_rectangle_lines_ex, begin_blend_mode, end_blend_mode):
+                   draw_rectangle_rounded, draw_rectangle_lines_ex, draw_circle, draw_circle_v, begin_blend_mode, end_blend_mode):
     setattr(rl, function.__name__, function)

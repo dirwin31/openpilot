@@ -1,5 +1,6 @@
 import platform
 import time
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from openpilot.starpilot.ui.raylib import rl
 
@@ -80,6 +81,43 @@ TEXTURE_FRAGMENT_SHADER = VERSION + """
     fragColor = vec4(rgb, 1.0);
   }
   """
+
+
+# Set by the StarPort car view only; the comma's own UI keeps converting whole frames on its one thread.
+FAST_NV12 = False
+# Drawing units per road camera pixel that the road view zooms to at least. The software car view sets one output
+# pixel per camera pixel: rl.cpu.nv12 costs ~40% more per pixel when it shrinks a frame than when it enlarges it.
+MIN_ZOOM = 0.0
+_nv12_worker: ThreadPoolExecutor | None = None
+
+
+def draw_nv12_software(data, uv_offset: int, stride: int, width: int, height: int, dst: rl.Rectangle, flip_x: bool,
+                       curve, saturation: int, new_frame: bool) -> None:
+  """rl.cpu.nv12, with FAST_NV12 converting a new frame as two halves at once.
+
+  The call releases the GIL, so a worker thread (which inherits the renderer's placement) converts the top half on
+  another core while this thread does the bottom; the halves match one whole conversion pixel for pixel, and leave
+  Raylib's cache holding the whole frame for repeats.
+  """
+  global _nv12_worker
+  if not FAST_NV12 or not new_frame or height < 8:
+    rl.cpu.nv12(data, uv_offset, stride, width, height, dst, flip_x, curve, saturation, new_frame)
+    return
+  half = height // 4 * 2
+  if _nv12_worker is None:
+    _nv12_worker = ThreadPoolExecutor(1, thread_name_prefix="nv12")
+
+  def rows(first: int, last: int) -> None:
+    start = first * stride
+    part = rl.Rectangle(dst.x, dst.y + dst.height * first / height, dst.width, dst.height * (last - first) / height)
+    rl.cpu.nv12(data[start:], uv_offset + first // 2 * stride - start, stride, width, last - first, part, flip_x, curve,
+                saturation, True)
+
+  top = _nv12_worker.submit(rows, 0, half)
+  try:
+    rows(half, height)
+  finally:
+    top.result()
 
 
 class CameraView(Widget):
@@ -272,8 +310,8 @@ class CameraView(Widget):
         return
       curve, saturation = self._frame_color()
       rl.cpu.target_raylib()
-      rl.cpu.nv12(data, frame.uv_offset, stride, frame.width, height, dst_rect,
-                  src_rect.width < 0, curve, round(saturation * 256), self._texture_needs_update)
+      draw_nv12_software(data, frame.uv_offset, stride, frame.width, height, dst_rect,
+                         src_rect.width < 0, curve, round(saturation * 256), self._texture_needs_update)
       self._texture_needs_update = False
     elif self._use_egl:
       self._render_egl(src_rect, dst_rect)
