@@ -155,9 +155,9 @@ def test_a_starting_worker_never_holds_up_the_frame():
   gpu = _Gpu()
   gpu.ready = False
   renderer = _renderer(gpu)
-  assert _pip(renderer, key=1) is None and gpu.pending("left")  # the CPU builds it; the job waits for the worker
+  assert _pip(renderer, key=1) is None and not gpu.pending("left")  # the CPU builds it; nothing waits in the queue
   gpu.ready = True
-  assert _pip(renderer, key=2)[0, 0, 0] == 2  # ready: this frame's bubble comes from the GPU
+  assert _pip(renderer, key=2)[0, 0, 0] == 1 and gpu.calls == 1  # ready: the first job is this frame's bubble
 
 
 def test_a_reopened_slot_keeps_its_new_job_when_a_discarded_one_finishes():
@@ -199,3 +199,36 @@ def test_a_reopened_slot_keeps_its_new_job_when_a_discarded_one_finishes():
       assert "skipped" not in context.drawn
     finally:
       gpu.close(1.0)
+
+
+def test_a_worker_slow_to_start_is_not_taken_for_a_stuck_gpu():
+  from openpilot.starpilot.ui import pip_gpu
+
+  class Context:
+    def __init__(self):
+      time.sleep(0.05)
+
+    def _program(self, shape):
+      pass
+
+    def draw(self, job):
+      return np.full((4, 4, 4), 7, np.uint8)
+
+    def close(self):
+      pass
+
+  frame = SimpleNamespace(data=np.zeros(64 * 48 * 3 // 2, np.uint8), width=64, height=48, stride=64, uv_offset=64 * 48,
+                          frame_id=1)
+  renderer = pip_render.PiPRenderer("bubble")
+  renderer._gpu_enabled = True
+  with patch.object(pip_gpu, "_Context", Context), patch.object(pip_gpu, "STUCK_NS", 10_000_000):
+    renderer._gpu = pip_gpu.GpuPip()
+    try:
+      crop = SimpleNamespace(x=4., y=4., size=16.)
+      for key in range(40):  # the start outlasts STUCK_NS several times over
+        renderer._gpu_pip("left", key, frame, 4, 4, crop, False, (1, 1, 1), 1.0)
+        time.sleep(0.005)
+      assert renderer._gpu is not False and renderer._gpu.ready
+      assert renderer._gpu_pip("left", 99, frame, 4, 4, crop, False, (1, 1, 1), 1.0)[0, 0, 0] == 7
+    finally:
+      renderer.close()
