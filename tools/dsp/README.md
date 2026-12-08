@@ -33,16 +33,9 @@ On the offroad device checkout at `949e4a9638`, the first 32 decoded 1344×760 f
 
 Network execution dominated this short replay. Offroad CPU power state, the recorded resolution, and the particular scenes limit comparisons with live driving. The historical DLC timing above cannot predict the DSP latency of either StarPilot model. Conversion, calibrated quantization, replay parity and shadow evaluation remain pending.
 
-## V-ASM calibration inputs
+## V-ASM
 
-Run from a checkout with the camera dependencies available. Supply saved cabin segments and the V-ASM preferences containing the vehicle's configured polygons.
-
-```sh
-PYTHONPATH="$PWD" python tools/dsp/vasm_calibration.py \
-  /data/media/0/realdata /data/params/d/VASMPreferences /data/tmp/vasm-calibration
-```
-
-The sampler selects 160 segments spread across the sorted recording paths, decodes the first cabin frame of each, reconstructs NV12, and applies the production side-crop function. Each raw file contains normalized little-endian float32 RGB in NHWC order. The input list uses paths relative to the output directory. Reserve separate segments for replay parity. On the test vehicle this produced 320 inputs, all finite and within [0, 1].
+V-ASM runs only on the DSP, with its own pinned SNPE runtime, worker and binary model under `starpilot/assets/vision_models/vasm` (see `openpilot/starpilot/spot_monitor/dsp.py`, `dsp_runner.cc` and `build_dsp_runner.py`). The earlier three-class V-ASM conversion, its CPU-confirmation hybrid, shadow mode, calibration and replay scripts, and `v_asm_axis.dlc` are in Git history before the commit that added that runtime. The V-ASM measurements below refer to that earlier model.
 
 ## Experimental StarPilot model conversion
 
@@ -71,12 +64,7 @@ Build the persistent worker in the device staging directory.
 
 ```sh
 clang++ -O2 -std=c++14 -Ithird_party/snpe/include vision_runner.cc -L. -lSNPE -ldl -o vision_runner
-export PYTHONPATH=/data/openpilot
-/usr/local/venv/bin/python record_vasm_reference.py reference /path/to/segment/dcamera.hevc
-./with_listener.sh /usr/local/venv/bin/python replay_vasm.py ./vision_runner MODEL.dlc EXPECTED_SHA256 reference/reference.json results.json
 ```
-
-The recorder uses the configured vehicle polygons and writes the original OpenCV scores, timestamps, warning states and input tensors. The comparison replays those timestamps to isolate model differences. It does not measure changes in follow-up scheduling caused by DSP predictions.
 
 For sign replay, put the joint detector DLC, numeric classifier DLC, identity DLC and split decoder ONNX together in STAGE. On the conversion host, generate a manifest from the prepared graphs and copy it with the models to the device staging directory.
 
@@ -102,49 +90,17 @@ The identity preparation now preserves the input channel reversal by reordering 
 
 Rebuilding the corrected DLC from this converter and replaying 16 event-adjacent frames from two additional routes reproduced 11 of 12 OpenCV STOP positives and all four negatives. The comparison used the original CPU thresholds, detector decoder and verifier decision code. Multiple frames can show the same sign, so these counts measure frame agreement.
 
-### V-ASM worker failure replay
-
-With the branch Python code available on the device, the following check runs the first three frames of a recorded cabin video through the normal NV12 inference entry point. It loads the verified OpenCV model and an offroad DSP worker, interrupts the worker after frame one, and compares both subsequent results against a separate OpenCV instance. Run once with each fault.
-
-```sh
-export PYTHONPATH=/data/openpilot
-./with_listener.sh /usr/local/venv/bin/python check_vasm_fallback.py ./vision_runner MODEL.dlc EXPECTED_SHA256 /path/to/segment/dcamera.hevc --fault exit
-./with_listener.sh /usr/local/venv/bin/python check_vasm_fallback.py ./vision_runner MODEL.dlc EXPECTED_SHA256 /path/to/segment/dcamera.hevc --fault stall
-```
-
-On AGNOS the worker exit and the one-second inference timeout both triggered same-frame recovery. The two following CPU scores, including the recovered frame, matched the independent reference exactly in both runs. The instance logs the first DSP failure and stays on CPU across reloads. The default runtime constructs the CPU backend.
-
-### Reproduce the V-ASM channel grouping experiment
-
-Run `python tools/dsp/equalize_vasm_stem.py PREPARED.onnx calibration/input_list.txt STEM.onnx` in the ONNX preparation environment. The script groups channels in each of the first two convolutions using every seventh calibration crop, compensates the downstream convolution weights, and checks floating-point outputs before saving. Convert the result and quantize it on the full calibration list with `--axis_quant --bias_bitwidth 32`.
-
-On the same 336-frame trace, the rebuilt stem model reduced the 95th percentile absolute car-score error from 0.510 to 0.294. It reproduced the earlier 88 warning-state disagreements, with a median round-trip time of 46.7 ms versus 28.1 ms for the baseline. Applying similar grouping to the final convolution as well gave 92 disagreements.
-
-### V-ASM driving shadow and conditional CPU confirmation
-
-The driving process supports an opt-in asynchronous V-ASM shadow. Set `STARPILOT_VASM_DSP_SHADOW_DIR` in the driving process environment to an absolute directory containing the worker, SNPE and FastRPC libraries, and the tested `v_asm_axis.dlc` (SHA-256 `65e96af30bd6564da3b9d313310ffc908d195e63610d22b7311b955104d73fb3`). The staging helper copies this converted V-ASM model from the repository. Use the Python code and worker from the same branch. In the staged AGNOS directory build the worker with:
-
-```sh
-clang++ -O2 -std=c++14 -Ithird_party/snpe/include vision_runner.cc -L. -lSNPE -ldl -o vision_runner
-```
-
-The process starts the worker on its first eligible V-ASM crop. The manager starts one FastRPC listener shared by the opted-in workers. Each completed comparison logs a `vasm.dsp_shadow` event with the frame ID, source timestamp, side, both scores, DSP latency and whether the hybrid policy would request CPU confirmation. If the worker is busy, the driving process skips that shadow sample. OpenCV supplies every driving warning during shadow operation. A worker failure disables the comparison for the rest of that process. Verify warning transitions against emitted observations, modeld timing and thermal behavior on shadow drives before enabling an authoritative hybrid path.
-
-The offroad hybrid benchmark runs the DSP on every crop and requests OpenCV confirmation for DSP car scores in [0.05, 0.99]. The thresholds were selected on the original three segments, avoiding 115 of 336 OpenCV forwards with zero displayed-state disagreements. On two additional segments held out from that selection, it avoided 137 of 184 forwards with zero disagreements (84 samples with an active warning). The always-DSP baseline had two disagreements there. OpenCV consumed 63.98 CPU seconds. Conditional inference used 16.77 host CPU seconds and 0.61 worker CPU seconds. These process measurements cover network inference on prepared crops, exclude image preparation and the separate listener, and do not measure total driving CPU load.
-
-```sh
-PYTHONPATH=/data/openpilot ./with_listener.sh /usr/local/venv/bin/python replay_vasm_hybrid.py ./vision_runner v_asm_axis.dlc EXPECTED_SHA256 reference/reference.json hybrid-results.json
-```
+### Sign reader CPU use
 
 The nine-frame diagnostic sign replay used 5.25 CPU seconds with OpenCV and 1.04 CPU seconds with the DSP host and workers combined. Its DSP output still missed one of seven CPU STOP detections. This comparison includes the reader's CPU decoding and verification logic; it excludes camera capture and decoding.
 
 ### Driving configuration on this branch
 
-The ARM64 `vision_runner` in `starpilot/assets/vision_models` is built from `vision_runner.cc` with `python3 tools/dsp/build_runner.py` (run from the repository root with Docker and the SNPE headers from the pinned historical revision). The binary built on 2026-11-30 (SHA-256 `8d60ee27d59dc0f7a060f8247e1360749602dd6cfb9b06ffda8bfc0084b80d49`) ran the joint sign, STOP-only and V-ASM hybrid paths on a parked AGNOS 20.6.1 device against the bundled libraries, with the manager's `vision_runner --listener` command. Killing a worker fell back to OpenCV on the same frame. The manager only starts the listener when the staged directory contains `vision_runner`.
+The ARM64 `vision_runner` in `starpilot/assets/vision_models` is built from `vision_runner.cc` with `python3 tools/dsp/build_runner.py` (run from the repository root with Docker and the SNPE headers from the pinned historical revision). The binary built on 2026-11-30 (SHA-256 `8d60ee27d59dc0f7a060f8247e1360749602dd6cfb9b06ffda8bfc0084b80d49`) ran the joint sign and STOP-only paths on a parked AGNOS 20.6.1 device against the bundled libraries, with the manager's `vision_runner --listener` command. Killing a worker fell back to OpenCV on the same frame. The manager only starts the listener when the staged directory contains `vision_runner`.
 
-Both driving producers default to OpenCV. For a staged SDM845 experiment, set an absolute `STARPILOT_DRIVING_DSP_DIR` and explicitly enable each feature with `STARPILOT_SIGNS_DSP=1` or `STARPILOT_VASM_DSP=1` in the manager environment. These are process-start settings. The existing V-ASM and sign feature settings still control whether their producers perform inference. Configuring both authoritative V-ASM and a shadow directory logs a conflict and leaves V-ASM on CPU.
+The sign reader defaults to OpenCV. For a staged SDM845 experiment, set an absolute `STARPILOT_DRIVING_DSP_DIR` and enable it with `STARPILOT_SIGNS_DSP=1` in the manager environment, or with the Run Sign Reader on DSP developer toggle. These are process-start settings. The existing sign feature settings still control whether the producer performs inference.
 
-The sign experiment has lower observed STOP recall and has no CPU confirmation of successful DSP outputs. Numeric readings and localization still need independent qualification. V-ASM uses its hybrid confirmation policy. The three tuning segments and two additional segments only establish warning agreement on those recordings. Neither experiment has been road-qualified.
+The sign experiment has lower observed STOP recall and has no CPU confirmation of successful DSP outputs. Numeric readings and localization still need independent qualification. It has not been road-qualified.
 
 Sign worker construction and retirement run on one background thread. Each network continues using its CPU counterpart until its DSP initialization completes. A failed sign worker latches the producer to CPU and retries the current forward on the original blob. The existing CPU mode change still constructs and validates the required CPU networks synchronously.
 
@@ -156,4 +112,4 @@ The bundled SNPE 1.61 ARM64 libraries and v65 skeleton match the LFS object hash
 
 The SNPE 1.59 converter archive contains a Qualcomm license PDF (SHA-256 `73645bde586982091a5f873389506d970f92799ced74c6ec38b82942fe92fda5`). Its object-code distribution clause specifies product and agreement conditions. The review did not establish a redistribution grant for the specific 1.61 libraries or FastRPC binaries. The six tested runtime libraries are included in this branch. Qualcomm publishes a product license agreement on its [SDK page](https://www.qualcomm.com/developer/software/neural-processing-sdk-for-ai).
 
-The DLCs and split decoders are conversions of this repository’s ONNX files. V-ASM, the joint detector and the value classifier identify Ultralytics and AGPL-3.0 in their source metadata. The STOP-only projection derives from the detector; it has no standalone license metadata. The identity network identifies Apache-2.0 and ships with its [source notice](../../openpilot/starpilot/speed_limits/vision/assets/traffic_sign_identity.LICENSE). The [model provenance record](../../openpilot/starpilot/speed_limits/vision/assets/PROVENANCE.md) describes model derivation and retained obligations. Output hashes for the sign models are in the sign manifest; V-ASM is pinned in the shadow module. The conversion instructions above describe the SDK, graph preparation and quantization. Reproducing the exact calibrated binaries depends on the original calibration crops.
+The DLCs and split decoders are conversions of this repository’s ONNX files. V-ASM, the joint detector and the value classifier identify Ultralytics and AGPL-3.0 in their source metadata. The STOP-only projection derives from the detector; it has no standalone license metadata. The identity network identifies Apache-2.0 and ships with its [source notice](../../openpilot/starpilot/speed_limits/vision/assets/traffic_sign_identity.LICENSE). The [model provenance record](../../openpilot/starpilot/speed_limits/vision/assets/PROVENANCE.md) describes model derivation and retained obligations. Output hashes for the sign models are in the sign manifest; V-ASM is pinned in `spot_monitor/inference.py` and `vasm/runtime.json`. The conversion instructions above describe the SDK, graph preparation and quantization. Reproducing the exact calibrated binaries depends on the original calibration crops.
