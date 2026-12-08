@@ -64,8 +64,8 @@ FAILED_PATH = Path("/tmp/starpilot_starport_display_engine_failed")  # /tmp: cle
 def supported() -> bool:
   """The display engine can compose the car view: AGNOS shares DRM master and Raylib renders in software, and it has
   not failed since boot (a renderer whose frame the engine dropped starts again on the CPU)."""
-  # Off unless asked for while it waits for approval: it changes the car view's video pipeline.
-  if os.environ.get("STARPORT_DISPLAY_ENGINE", "0") != "1" or FAILED_PATH.exists():
+  # On by default; STARPORT_DISPLAY_ENGINE=0 keeps the car view on the CPU path.
+  if os.environ.get("STARPORT_DISPLAY_ENGINE", "1") != "1" or FAILED_PATH.exists():
     return False
   try:
     if not os.path.exists(SOCKET_PATH) or WRITEBACK_STATUS.read_text().strip() != "connected":
