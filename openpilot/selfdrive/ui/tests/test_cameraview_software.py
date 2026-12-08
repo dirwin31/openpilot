@@ -1,6 +1,7 @@
 """The software road view's NV12 conversion: whole frames normally, two halves at once for the StarPort car view."""
 
 from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -16,7 +17,8 @@ def calls(monkeypatch):
 
 
 def draw(data, new_frame=True):
-  cameraview.draw_nv12_software(data, 1000 * 768, 1000, 1000, 760, SimpleNamespace(x=-10, y=-20, width=1300, height=780),
+  dst = cast(Any, SimpleNamespace(x=-10, y=-20, width=1300, height=780))
+  cameraview.draw_nv12_software(data, 1000 * 768, 1000, 1000, 760, dst,
                                 False, "curve", 256, new_frame)
 
 
