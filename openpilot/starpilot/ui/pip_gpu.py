@@ -333,23 +333,21 @@ class GpuPip:
     self._done: dict[str, tuple] = {}      # slot: (key, pixels, submit time)
     self._error: BaseException | None = None
     self._epoch = 0
-    self._opened = threading.Event()
+    # The context opens and compiles both shapes on the worker: a bubble asked for meanwhile waits in the queue.
     self._thread = threading.Thread(target=self._run, name="pip_gpu", daemon=True)
     self._thread.start()
-    if not self._opened.wait(OPEN_TIMEOUT_S):
-      raise RuntimeError("PiP GPU context did not open")
-    if self._error is not None:
-      raise RuntimeError(f"PiP GPU unavailable: {self._error}")
 
   def _run(self) -> None:
     try:
       context = _Context()
     except BaseException as error:  # reported to the caller, which falls back to the CPU
-      self._error = error
-      self._opened.set()
+      with self._lock:
+        self._error = error
+        self._lock.notify_all()
       return
-    self._opened.set()
     try:
+      for shape in ("bubble", "curved"):
+        context._program(shape)
       while (job := self._jobs.get()) is not None:
         try:
           pixels = context.draw(job)
@@ -361,7 +359,7 @@ class GpuPip:
           break
         with self._lock:
           if job.epoch == self._epoch and job.slot in self._pending:
-            self._done[job.slot] = (job.key, pixels, job.submitted_ns)
+            self._done[job.slot] = (job.key, pixels, job.submitted_ns, time.monotonic_ns())
           self._pending.pop(job.slot, None)
           self._lock.notify_all()
     finally:
@@ -411,8 +409,8 @@ class GpuPip:
                         (crop_size / region_width, crop_size / region_height), bool(invert), (gains[0], gains[1], gains[2]),
                         float(saturation), now, epoch))
 
-  def collect(self, slot: str, timeout_ns: int = 0) -> tuple[object, np.ndarray, int] | None:
-    """The submitted bubble's (key, premultiplied RGBA top row first, submit time) once the GPU has drawn it, else None.
+  def collect(self, slot: str, timeout_ns: int = 0) -> tuple[object, np.ndarray, int, int] | None:
+    """The submitted bubble's (key, premultiplied RGBA top row first, submit time, finish time) once drawn, else None.
 
     Waits up to timeout_ns. RuntimeError when a bubble is stuck past STUCK_NS or the GPU failed."""
     deadline = time.monotonic_ns() + timeout_ns

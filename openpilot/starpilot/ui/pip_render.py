@@ -52,6 +52,7 @@ WB_PARAM = "CabinWhiteBalance"
 WB_PARAM_INTERVAL = 1.0
 GPU_STALE_NS = 1_000_000_000    # an older GPU bubble is not shown while the next one is drawn
 GPU_FIRST_WAIT_NS = 100_000_000  # how long a bubble with nothing recent to show waits for the GPU before the CPU builds it
+GPU_QUICK_NS = 4_000_000  # while the GPU draws a bubble this fast, the frame waits for it rather than show the last one
 
 
 def crop_white_balance(frame, crop) -> tuple[float, float, float] | None:
@@ -252,7 +253,8 @@ class PiPRenderer:
     self._software_frames = {}
     self._gpu: GpuPip | Literal[False] | None = None  # the bubble on the GPU for the software car view; False once it failed
     self._gpu_enabled = COMMA_HARDWARE and os.environ.get("STARPORT_PIP_GPU", "1") == "1"
-    self._gpu_shown: dict[str, tuple] = {}  # side: (key, pixels, submit time) of the last bubble the GPU finished
+    self._gpu_shown: dict[str, tuple] = {}  # side: (key, pixels, submit, finish time) of the last bubble the GPU finished
+    self._gpu_quick = True  # the GPU has been drawing bubbles within GPU_QUICK_NS
 
   def _shader(self) -> rl.Shader:
     if self.shader is None:
@@ -360,6 +362,7 @@ class PiPRenderer:
     # While a bubble can still appear, keep the cabin stream connected and current even
     # when none is shown, so a blinker or blind-spot warning draws on the very next frame.
     self.stream.set_active(True)
+    self._warm_gpu()
     frame = self.stream.poll(observed_now)
     if self._stream_generation != self.stream.generation:
       self._clear_images()
@@ -405,6 +408,9 @@ class PiPRenderer:
       warning = (signals.vasm_left or signals.left_blindspot) if side == "left" else (signals.vasm_right or signals.right_blindspot)
       balanced = self._white_balance_switch.enabled(observed_now)
       gain = self._white_balance.update(side, frame, crop, observed_now) if balanced else NEUTRAL_GAIN
+      if software:
+        # Start the GPU on this bubble now: it is drawn while the layers under it are, and blitted when its turn comes.
+        self._start_gpu_bubble(side, frame, rect, crop, invert, gain, WB_SATURATION if balanced else 1.0)
       def draw(rect=rect, crop=crop, warning=warning, gain=gain, balanced=balanced, side=side):
         saturation = WB_SATURATION if balanced else 1.0
         if software:
@@ -419,14 +425,21 @@ class PiPRenderer:
         submit(f"pip_{side}", draw)
     return "rendered"
 
-  def _draw_software(self, frame, rect, crop, invert, warning, gain, saturation, side):
+  def _bubble_key(self, frame, rect, crop, invert, gain, saturation) -> tuple | None:
+    """The software bubble's (width, height, cache key), or None when it has no pixels."""
     # Built at output size (the car screen draws the layout scaled), so no pixel is computed only to be scaled away.
     from openpilot.starpilot.ui.render_target import modelview_scale
     scale_x, scale_y = modelview_scale() if rl.is_window_ready() else (1., 1.)
     width, height = round(rect.width * (scale_x or 1)), round(rect.height * (scale_y or 1))
     if width <= 0 or height <= 0:
+      return None
+    return width, height, (self._stream_generation, frame.frame_id, width, height, crop.x, crop.y, crop.size, invert, gain, saturation)
+
+  def _draw_software(self, frame, rect, crop, invert, warning, gain, saturation, side):
+    sized = self._bubble_key(frame, rect, crop, invert, gain, saturation)
+    if sized is None:
       return
-    key = (self._stream_generation, frame.frame_id, width, height, crop.x, crop.y, crop.size, invert, gain, saturation)
+    width, height, key = sized
     cached = self._software_frames.get(side)
     if cached is None or cached[0] != key:
       pixels = self._gpu_pip(side, key, frame, width, height, crop, invert, gain, saturation)
@@ -442,6 +455,50 @@ class PiPRenderer:
     rl.cpu.blit(pixels, width, height, 4*width, False, rl.Rectangle(0, 0, width, height), target, rl.Vector2(0, 0), 0., rl.WHITE, False)
     self._draw_outline(rect, target, warning)
 
+  def _warm_gpu(self) -> None:
+    """Open the GPU bubble's context while the cabin stream is kept warm, so the first blinker frame does not wait for it."""
+    if self._gpu is None and self._gpu_enabled and getattr(getattr(rl, 'cpu', None), 'software', False):
+      from openpilot.starpilot.ui.pip_gpu import GpuPip
+      try:
+        self._gpu = GpuPip()
+      except (OSError, RuntimeError) as error:
+        cloudlog.warning(f"PiP GPU unavailable, the CPU builds the bubble: {error}")
+        self._gpu = False
+
+  def _take_gpu_bubble(self, side, done) -> tuple:
+    self._gpu_shown[side] = done
+    self._gpu_quick = done[3] - done[2] <= GPU_QUICK_NS
+    return done
+
+  def _gpu_begin(self, gpu, side, key, frame, width, height, crop, invert, gain, saturation) -> None:
+    """Take a finished bubble, and start this frame's unless it is shown already or one is in flight."""
+    if (done := gpu.collect(side)) is not None:
+      self._take_gpu_bubble(side, done)
+    shown = self._gpu_shown.get(side)
+    if not gpu.pending(side) and (shown is None or shown[0] != key):
+      gpu.submit(side, key, frame, width, height, self.shape, float(crop.x), float(crop.y), float(crop.size), bool(invert),
+                 gain, saturation)
+
+  def _start_gpu_bubble(self, side, frame, rect, crop, invert, gain, saturation) -> None:
+    if not self._gpu or (sized := self._bubble_key(frame, rect, crop, invert, gain, saturation)) is None:
+      return
+    width, height, key = sized
+    cached = self._software_frames.get(side)
+    if cached is not None and cached[0] == key:
+      return
+    try:
+      self._gpu_begin(self._gpu, side, key, frame, width, height, crop, invert, gain, saturation)
+    except ValueError:
+      pass  # the draw builds this one on the CPU
+    except (OSError, RuntimeError) as error:
+      self._gpu_failed(error)
+
+  def _gpu_failed(self, error) -> None:
+    cloudlog.warning(f"PiP GPU unavailable, the CPU builds the bubble: {error}")
+    if self._gpu:
+      self._gpu.close()
+    self._gpu = False
+
   def _forget_gpu_bubbles(self) -> None:
     self._gpu_shown.clear()
     if self._gpu:
@@ -450,8 +507,10 @@ class PiPRenderer:
   def _gpu_pip(self, side, key, frame, width, height, crop, invert, gain, saturation):
     """The bubble the PiP shader drew on the GPU, or None: the CPU builds it instead (and from then on, if the GPU failed).
 
-    The GPU draws behind a fence, so a busy GPU never holds up the frame: until this frame's bubble is done, the last one
-    is shown, if it is recent and the same size. Otherwise this waits a little for the new one."""
+    The GPU draws on a worker thread, started when the PiP layer was laid out, so normally the bubble is done by the time
+    it is blitted. If not, while the GPU draws bubbles within GPU_QUICK_NS the frame waits for this one; when the GPU is
+    busy, the last bubble is shown instead (if it is recent and the same size), so a busy GPU never holds up the frame.
+    With nothing to show, this waits a little for the new one."""
     if not self._gpu_enabled or self._gpu is False:
       return None
     try:
@@ -459,26 +518,22 @@ class PiPRenderer:
         from openpilot.starpilot.ui.pip_gpu import GpuPip
         self._gpu = GpuPip()
       gpu = self._gpu
-      done = gpu.collect(side)
-      if done is not None:
-        self._gpu_shown[side] = done
+      self._gpu_begin(gpu, side, key, frame, width, height, crop, invert, gain, saturation)
       shown = self._gpu_shown.get(side)
-      if not gpu.pending(side) and (shown is None or shown[0] != key):
-        gpu.submit(side, key, frame, width, height, self.shape, float(crop.x), float(crop.y), float(crop.size), bool(invert),
-                   gain, saturation)
+      if (shown is None or shown[0] != key) and gpu.pending(side) and self._gpu_quick:
+        if (done := gpu.collect(side, GPU_QUICK_NS)) is not None:
+          shown = self._take_gpu_bubble(side, done)
+        else:
+          self._gpu_quick = False  # busy: show the last bubble until one lands within GPU_QUICK_NS again
       if shown is None or shown[1].shape[:2] != (height, width) or time.monotonic_ns() - shown[2] > GPU_STALE_NS:
-        shown = gpu.collect(side, GPU_FIRST_WAIT_NS)
-        if shown is None:
+        if (shown := gpu.collect(side, GPU_FIRST_WAIT_NS)) is None:
           return None
-        self._gpu_shown[side] = shown
+        self._take_gpu_bubble(side, shown)
       return shown[1]
     except ValueError:
       return None  # this frame only
     except (OSError, RuntimeError) as error:
-      cloudlog.warning(f"PiP GPU unavailable, the CPU builds the bubble: {error}")
-      if self._gpu:
-        self._gpu.close()
-      self._gpu = False
+      self._gpu_failed(error)
       return None
 
   def _draw(self, shader: rl.Shader, texture: rl.Texture, frame, rect: Rect,
