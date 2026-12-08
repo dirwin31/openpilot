@@ -104,7 +104,7 @@ class DeviceSettingsTest(unittest.TestCase):
     service = SimpleNamespace(call=Mock(side_effect=RuntimeError("off")))
     owner = DeviceSettingsOwner(self.params, lambda: self.parked, starport=lambda: service)
     self.assertEqual([row.key for row in owner.snapshot("developer").rows],
-                     [KEY, HOLD_KEY, "VASMOnDSP", "SignReaderOnDSP", DRIVER_MONITORING_RESET, CALIBRATION_RESET])
+                     [KEY, HOLD_KEY, "SignReaderOnDSP", DRIVER_MONITORING_RESET, CALIBRATION_RESET])
     self.assertNotIn("resets", PAGES)
     service.call.assert_not_called()
     self.assertEqual(owner.snapshot("starport_options").rows, ())

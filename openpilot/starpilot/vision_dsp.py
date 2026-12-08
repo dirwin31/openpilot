@@ -12,10 +12,10 @@ import numpy as np
 
 
 BUNDLED_DIRECTORY = Path(__file__).resolve().parents[2] / "starpilot/assets/vision_models"
-KEYS = {"VASM": "VASMOnDSP", "SIGNS": "SignReaderOnDSP"}
-LABELS = {"VASM": "Run V-ASM on DSP", "SIGNS": "Run Sign Reader on DSP"}
+# V-ASM always runs on the DSP with its own runtime (spot_monitor/dsp.py); only the sign reader is opt-in here.
+KEYS = {"SIGNS": "SignReaderOnDSP"}
+LABELS = {"SIGNS": "Run Sign Reader on DSP"}
 DESCRIPTIONS = {
-  "VASM": "Experimental. Runs Vision-ASM on the comma's DSP and checks uncertain results on the CPU. Applies next drive.",
   "SIGNS": "Experimental. Runs the speed limit and stop sign reader on the comma's DSP. It may miss some stop signs. Applies next drive.",
 }
 
@@ -41,7 +41,7 @@ def driving_directory(feature, params=None):
 
 
 class ReplayNet:
-  def __init__(self, runner: Path, model: Path, digest: str, image_shape: tuple, outputs: dict, *, decoder=None, vasm_shadow=False, driving=False):
+  def __init__(self, runner: Path, model: Path, digest: str, image_shape: tuple, outputs: dict, *, decoder=None, driving=False):
     with model.open("rb") as stream:
       if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
         raise ValueError(f"Unexpected DLC digest for {model.name}")
@@ -54,11 +54,11 @@ class ReplayNet:
     try:
       command = [runner, model, *outputs]
       env = None
-      if vasm_shadow or driving:
+      if driving:
         stage = str(runner.resolve().parent)
         env = dict(os.environ, LD_LIBRARY_PATH=os.pathsep.join(filter(None, (stage, os.getenv("LD_LIBRARY_PATH")))),
                    ADSP_LIBRARY_PATH=f"{stage};/;/dsp/cdsp")
-        command.insert(1, "--driving" if driving else "--vasm-shadow")
+        command.insert(1, "--driving")
       self.process = subprocess.Popen(command, stdin=child, stdout=child, env=env)
       child.close()
       startup_deadline = monotonic() + 10

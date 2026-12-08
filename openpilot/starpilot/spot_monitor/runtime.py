@@ -17,20 +17,18 @@ from openpilot.common.realtime import set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.feature_runtime import requested as feature_requested
 from openpilot.starpilot.speed_limits.vision.observation import clock_pair_ns
-from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference, state_confirmation_range
+from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH, VASMInference
 from openpilot.starpilot.spot_monitor.policy import WarningPolicy, WarningState
 from openpilot.starpilot.spot_monitor.preferences import SavedPreferences, read_preferences
 from openpilot.starpilot.vision_cpu import LITTLE_CORES, VASM_WITH_VISION
 
 
-TICK_SECONDS = 0.1
+TICK_SECONDS = 0.05
 SETTINGS_REFRESH_NS = 2_000_000_000
 SOURCE_TTL_NS = 500_000_000
 DEVICE_TTL_NS = 1_500_000_000  # hardwared publishes at 2 Hz; allow one missed sample.
 RESUME_SKEW_NS = 5_000_000
-BASE_INTERVAL_NS = 1_000_000_000
-FOLLOWUP_INTERVAL_NS = 300_000_000
-FOLLOWUP_WINDOW_NS = 1_000_000_000
+BASE_INTERVAL_NS = 50_000_000
 BACKOFF_START_NS = SOURCE_TTL_NS * 4 // 5
 MAX_BACKOFF_FACTOR = 4
 MODEL_RETRY_NS = 5_000_000_000
@@ -164,8 +162,6 @@ class VASMRuntime:
     self.last_side_mono_ns = {"left": 0, "right": 0}
     self.side_frame_id = {"left": 0, "right": 0}
     self.side_eof_boot_ns = {"left": 0, "right": 0}
-    self.next_side = "left"
-    self.followup_until_ns = 0
     self.status = "disabled"
     self.last_diagnostic_ns: int | None = None
 
@@ -200,7 +196,6 @@ class VASMRuntime:
     self.last_side_mono_ns = {"left": 0, "right": 0}
     self.side_frame_id = {"left": 0, "right": 0}
     self.side_eof_boot_ns = {"left": 0, "right": 0}
-    self.followup_until_ns = 0
     self.status = status
     if changed:
       self.emit(self._observation(status, now_ns, 0, 0, 0, ""))
@@ -295,8 +290,7 @@ class VASMRuntime:
         self.client = self.client_factory()
         self.client.connect(False)
         return None
-      base_interval_ns = FOLLOWUP_INTERVAL_NS if now_ns < self.followup_until_ns else BASE_INTERVAL_NS
-      interval_ns = _post_completion_interval_ns(base_interval_ns, self.last_inference_duration_ns)
+      interval_ns = _post_completion_interval_ns(BASE_INTERVAL_NS, self.last_inference_duration_ns)
       if self.last_processed_ns and now_ns - self.last_processed_ns < interval_ns:
         return None
       frame = copy_cabin_nv12(self.client)
@@ -321,37 +315,31 @@ class VASMRuntime:
       self.last_pair_offset_ns = offset_ns
       self.last_eof_boot_ns, self.last_frame_id = eof_boot_ns, frame_id
       sides = self.saved.preferences.annotation.configured_sides
-      side = self.next_side if self.next_side in sides else sides[0]
+      side = sides[0]  # Event discriminator; each side retains its own source fields.
       source_mono_ns = eof_boot_ns - offset_ns
-      previous_side_ns = self.last_side_mono_ns[side]
-      dt = (source_mono_ns - previous_side_ns) / 1e9 if previous_side_ns else interval_ns / 1e9
       inference_started_ns = self.mono_clock()
-      score = self.model.infer_nv12(image, width=image.shape[1], height=image.shape[0] * 2 // 3,
-                                    annotation=self.saved.preferences.annotation, side=side, frame_id=frame_id, source_mono_ns=source_mono_ns,
-                                    confirmation_range=state_confirmation_range(self.policy.active[side], self.saved.preferences.confidence))
+      scores = self.model.infer_nv12(image, width=image.shape[1], height=image.shape[0] * 2 // 3,
+                                     annotation=self.saved.preferences.annotation)
       inference_duration_ns = self.mono_clock() - inference_started_ns
-      if score is None:
+      if scores is None:
         self._diagnostic(self.mono_clock(), "stale", "inference", detail=self.model.last_error, side=side)
+        self.model.close()
         self.model = None
         self.last_model_attempt_ns = self.mono_clock()
         self._reset("stale", now_ns)
         return None
-      checks_started = self.mono_clock()
       self.messages.update(0)
       saved_current = self._settings_current()
       after = self.pair_clock()
-      timing = dict(getattr(self.model, "last_timing", {}), side=side,
-                    entry_age_ms=(pair[1] - eof_boot_ns) / 1e6, checks_ms=(self.mono_clock() - checks_started) / 1e6)
       if (after is None or inference_duration_ns < 0 or abs((after[1] - after[0]) - offset_ns) > RESUME_SKEW_NS or
           after[1] < eof_boot_ns):
-        self._reset("stale", self.mono_clock(), reason="clock_changed_after_inference", **timing)
+        self._reset("stale", self.mono_clock(), reason="clock_changed_after_inference")
         return None
       if not saved_current or not self._fresh_authority(after[0]):
         self._reset("unavailable", after[0], reason="state_or_settings_after_inference", settings_current=saved_current)
         return None
       self.last_processed_ns = after[0]
       self.last_inference_duration_ns = inference_duration_ns
-      self.next_side = sides[(sides.index(side) + 1) % len(sides)]
       if after[1] - eof_boot_ns > SOURCE_TTL_NS:
         self._diagnostic(after[0], "stale", "camera_expired_after_inference",
                          frame_age_ms=(after[1] - eof_boot_ns) / 1e6,
@@ -364,12 +352,16 @@ class VASMRuntime:
          self.policy.smooth_seconds != self.saved.preferences.smooth_seconds:
         self.policy = WarningPolicy(threshold=self.saved.preferences.confidence,
                                     smooth_seconds=self.saved.preferences.smooth_seconds)
-      self.policy.update(side, [1.0 - score, score, 0.0], now=source_mono_ns / 1e9, dt=dt)
-      self.last_side_mono_ns[side] = source_mono_ns
-      self.side_frame_id[side], self.side_eof_boot_ns[side] = frame_id, eof_boot_ns
+      if set(scores) != set(sides):
+        raise ValueError("Incomplete DSP side scores")
+      for camera_side in sides:
+        score = scores[camera_side]
+        previous_side_ns = self.last_side_mono_ns[camera_side]
+        dt = (source_mono_ns - previous_side_ns) / 1e9 if previous_side_ns else 0.05
+        self.policy.update(camera_side, [1.0 - score, score], now=source_mono_ns / 1e9, dt=dt)
+        self.last_side_mono_ns[camera_side] = source_mono_ns
+        self.side_frame_id[camera_side], self.side_eof_boot_ns[camera_side] = frame_id, eof_boot_ns
       state = self.policy.state(source_mono_ns / 1e9)
-      if state.display_left or state.display_right:
-        self.followup_until_ns = after[0] + FOLLOWUP_WINDOW_NS
       self.status = "valid"
       self.sequence += 1
       observation = self._observation("valid", after[0], after[1], eof_boot_ns, frame_id, side, state)
@@ -378,16 +370,17 @@ class VASMRuntime:
                        frame_age_ms=(after[1] - eof_boot_ns) / 1e6, inference_ms=(after[0] - pair[0]) / 1e6,
                        interval_ms=interval_ns / 1e6, left_confidence=state.display_left_confidence,
                        right_confidence=state.display_right_confidence,
-                       opencv_version=getattr(self.model.cv2, "__version__", "unknown"), **timing)
+                       backend="snpe_dsp", batch=2)
       return observation
     except Exception as error:
       self._reset("unavailable", now_ns, reason="exception", detail=str(error), error=True)
       return None
 
   def close(self) -> None:
+    self._reset("disabled", self.mono_clock())
     if self.model is not None:
       self.model.close()
-    self._reset("disabled", self.mono_clock())
+      self.model = None
     for socket in getattr(self.messages, "sock", {}).values():
       close = getattr(socket, "close", None)
       if close is not None:
@@ -408,28 +401,9 @@ def main() -> None:
   model_path = Path(path) if path and Path(path).is_absolute() else None
   messages = messaging.SubMaster(["deviceState", "carState"])
   pm = messaging.PubMaster(["spotMonitorState"])
-  shadow = None
-  dsp_factory = None
-  from openpilot.starpilot.vision_dsp import driving_directory
-  directory = driving_directory("VASM")
-  shadow_dir = os.getenv("STARPILOT_VASM_DSP_SHADOW_DIR")
-  if shadow_dir and directory is not None:
-    cloudlog.warning("Conflicting V-ASM DSP and shadow settings; using OpenCV")
-    directory = shadow_dir = None
-  if directory is not None:
-    from openpilot.starpilot.spot_monitor.dsp_shadow import DLC_SHA256
-    from openpilot.starpilot.vision_dsp import ReplayNet
-    def dsp_factory():
-      return ReplayNet(directory / "vision_runner", directory / "v_asm_axis.dlc", DLC_SHA256,
-                       (1, 3, 352, 352), {"output0": (1, 3)}, driving=True)
-  if dsp_factory is None and shadow_dir and Path(shadow_dir).is_absolute():
-    from openpilot.starpilot.spot_monitor.dsp_shadow import VASMShadow
-    shadow = VASMShadow(Path(shadow_dir))
   runtime = VASMRuntime(Params(), messages,
                         lambda: cabin_client_factory(VisionIpcClient, VisionStreamType),
-                        lambda observation: publish_observation(pm, observation), model_path=model_path,
-                        model_factory=lambda path: VASMInference(path, shadow=shadow, dsp_factory=dsp_factory,
-                                                               confirmation_range=(0.05, 0.99)))
+                        lambda observation: publish_observation(pm, observation), model_path=model_path)
   try:
     while not stop.is_set():
       started = time.monotonic()
@@ -437,8 +411,6 @@ def main() -> None:
       stop.wait(max(0.0, TICK_SECONDS - (time.monotonic() - started)))
   finally:
     runtime.close()
-    if shadow is not None:
-      shadow.close()
     for number, handler in previous.items():
       signal.signal(number, handler)
 
