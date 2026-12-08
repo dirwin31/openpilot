@@ -610,6 +610,8 @@ class Compositor:
     self._written: IonBuffer | None = None
     self._videos = VideoBuffers(engine)
     self._shades: dict[tuple, tuple[int, np.ndarray]] = {}
+    self._scratch: dict = {}
+    self._retired: list = []
     self.layers: list[Layer] = []
     self._blobs: dict[int, C.Array] = {}  # each video plane's conversion, alive until its next commit
     self._conversions: dict[tuple, tuple[float, C.Array]] = {}
@@ -665,8 +667,21 @@ class Compositor:
       self._shades[key] = cached
     return cached
 
+  def scratch(self, key, width: int, height: int) -> tuple[int, np.ndarray]:
+    """A premultiplied (height, width, 4) picture the CPU fills every frame, and its framebuffer, kept per key."""
+    cached = self._scratch.get(key)
+    if cached is None or cached[1].shape[:2] != (height, width):
+      if cached is not None:
+        self._retired.append(cached)  # it may still be on a plane until the next commit
+      buffer = self.engine.buffer(width * height * 4, cached=False)
+      cached = (self.engine.framebuffer(self.engine.handle(buffer.fd), width, height, AB24, [width * 4], [0]),
+                buffer.array((height, width, 4)))
+      self._scratch[key] = cached
+    return cached
+
   def shade(self, framebuffer: int, source: Rect, pixels: Rect) -> bool:
-    """Part of a shade picture as a plane over the video and under the UI, False when no plane is left for it."""
+    """A premultiplied picture (part of a shade, a layer of the UI) as a plane over the video and under the UI,
+    False when no plane is left for it."""
     used = sum(1 for layer in self.layers if not layer.csc)
     if used >= len(self.engine.rgb_planes) - 1:  # one stays for the UI
       return False
@@ -765,7 +780,6 @@ class ComposedReadback:
     self._composing = False
     self._last: memoryview | None = None
     self._fallback: np.ndarray | None = None
-    self._darken: dict[tuple, np.ndarray] = {}
     self.size = compositor.frame_bytes
 
   @property
@@ -828,7 +842,8 @@ class ComposedReadback:
 
   def shade(self, x: int, y: int, width: int, bands) -> bool:
     """The top shade (bands of (top, height, upper color, lower color) below y): a plane of its own over the video it
-    darkens, blended into the UI by the CPU only where no video lies under it (the borders around the camera)."""
+    darkens and what was drawn over the video before it, blended into the UI by the CPU only where no video lies under
+    it (the borders around the camera)."""
     from openpilot.starpilot.ui.render_target import modelview_transform
     if not bands or not self._on_screen():
       return False
@@ -867,24 +882,24 @@ class ComposedReadback:
         rl.cpu.target_raylib()
 
     key = (left, top, right, bottom, id(bands), x0, y0, scale_y)
+    self.rl.rl_draw_render_batch_active()
+    import cv2
+    over = Rect(ix0, iy0, ix1 - ix0, iy1 - iy0)
     try:
       framebuffer, picture = self.compositor.shade_picture(key, right - left, bottom - top, draw)
-      if not self.compositor.shade(framebuffer, Rect(ix0 - left, iy0 - top, ix1 - ix0, iy1 - iy0), Rect(ix0, iy0, ix1 - ix0, iy1 - iy0)):
+      # Over the video, the UI holds only what was drawn after it (the model's path and lanes): moved to a plane of
+      # its own between the video and the shade, the display engine darkens it as the CPU would have.
+      drawn, pixels = self.compositor.scratch("under shade", ix1 - ix0, iy1 - iy0)
+      if not self.compositor.shade(drawn, Rect(0, 0, over.width, over.height), over) or \
+          not self.compositor.shade(framebuffer, Rect(ix0 - left, iy0 - top, over.width, over.height), over):
+        if self.compositor.layers and not self.compositor.layers[-1].csc and self.compositor.layers[-1].framebuffer == drawn:
+          self.compositor.layers.pop()
         return False
     except (OSError, RuntimeError, ValueError):
       return False
-    self.rl.rl_draw_render_batch_active()
-    # Over the video, the UI drawn before the shade (the model's path and lanes) is darkened as the shade would have:
-    # (1 - s)(u + (1 - a)v) is u' + (1 - a)(1 - s)v with u' = (1 - s)u, so its color scales and its alpha stays.
-    factor = self._darken.get((key, ix0, iy0, ix1, iy1))
-    if factor is None:
-      factor = np.full((iy1 - iy0, ix1 - ix0, 4), 255, np.uint8)
-      factor[..., :3] = 255 - picture[iy0 - top:iy1 - top, ix0 - left:ix1 - left, 3:4]
-      factor = np.ascontiguousarray(factor[::-1])
-      self._darken[(key, ix0, iy0, ix1, iy1)] = factor
-    import cv2
     under = self._screen[screen_height - iy1:screen_height - iy0, ix0:ix1]
-    cv2.multiply(under, factor, dst=under, scale=1 / 255)
+    cv2.flip(under, 0, dst=pixels)
+    under[:] = 0
     # The rest, around the video, over what the UI drew there before the shade.
     for sx0, sy0, sx1, sy1 in ((left, top, right, iy0), (left, iy1, right, bottom), (left, iy0, ix0, iy1), (ix1, iy0, right, iy1)):
       if sx1 > sx0 and sy1 > sy0:
