@@ -248,6 +248,8 @@ class HeadlessContext:
     rl.rl_load_extensions(C.cast(self.egl.eglGetProcAddress, C.c_void_p).value)
     rl.rlgl_init(width, height)
     self._rlgl_ready = True
+    from openpilot.starpilot.ui import render_target
+    render_target.HEADLESS_STARTED = True  # no window, but the matrices can be read
     rl.rl_set_framebuffer_width(width)
     rl.rl_set_framebuffer_height(height)
     texture = rl.Texture(rl.rl_get_texture_id_default(), 1, 1, 1, 7)
@@ -263,6 +265,8 @@ class HeadlessContext:
     self.rl = rl
     rl.rlgl_init(width, height)
     self._rlgl_ready = True
+    from openpilot.starpilot.ui import render_target
+    render_target.HEADLESS_STARTED = True  # no window, but the matrices can be read
     rl.rl_set_framebuffer_width(width)
     rl.rl_set_framebuffer_height(height)
     # The software renderer has no default texture. Shapes need a white texel (InitWindow uses the default font's).
@@ -315,6 +319,8 @@ class HeadlessContext:
         pass
       finally:
         self._rlgl_ready = False
+        from openpilot.starpilot.ui import render_target
+        render_target.HEADLESS_STARTED = False
     if self.display:
       self.egl.eglMakeCurrent(self.display, None, None, None)
       if self.context:

@@ -98,3 +98,11 @@ class TestReadbackFallback(unittest.TestCase):
     with self.assertRaises(RuntimeError):
       create_readback(factory, 12, False)
     factory.assert_called_once_with(12, asynchronous=False)
+
+
+def test_software_renderer_draws_into_a_screen_buffer_the_size_of_the_visible_area():
+  from openpilot.starpilot.system.starport.current_car_ui import headless_size
+  from openpilot.starpilot.system.starport.projection_geometry import projection_geometry
+  geometry = projection_geometry(1280, 720, 0, 240)  # a head unit with display margins
+  assert headless_size(1280, 720, geometry, True) == (geometry.width, geometry.height) == (1280, 480)
+  assert headless_size(1280, 720, geometry, False) == (1280, 720)  # the GPU path composes the margins itself
