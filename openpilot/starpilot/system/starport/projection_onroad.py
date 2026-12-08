@@ -390,6 +390,7 @@ class ProjectionOnroad:
     self._resources.callback(self.birds_eye.close)
     self.birds_eye.long_control = bool(getattr(model_renderer, '_longitudinal_control', True))
     self.onroad.birds_eye_layer = self._birds_eye_layer
+    self.onroad.road_covered = lambda: self.birds_eye_display() == 'full'
 
   def _draw_birds_eye(self, rect, state, *, panel, opacity=1.0, parent_clip=None):
     view = self.birds_eye
