@@ -190,6 +190,8 @@ class OnroadView:
     self.projection_exit_layer: ProjectionControlLayer | None = None
     # The native comma 3 / 3X screen sets this (an onroad_drive_render.DriveRenderLayer) for the road camera's birds-eye display.
     self.drive_render = None
+    # Set by the car view: True when its camera layer paints the whole road this frame, so the placeholder fill is skipped.
+    self.road_covered: Callable[[], bool] | None = None
     # The comma's own screen sets this (a projection_stream_lease.StreamLeaseReader): True while StarPort's drive
     # view is reaching the car screen. With "Black screen while StarPort streams" on, this screen then draws black.
     self.streaming_blackout: Callable[[], bool] | None = None
@@ -292,6 +294,10 @@ class OnroadView:
       self.alert.render(rl.Rectangle(0, 0, 476, 240), state.alert, signal_direction=direction)
     finally:
       clip.end_scissor_mode()
+
+  def _road_hidden(self, camera_enabled: bool) -> bool:
+    covered = getattr(self, "road_covered", None)
+    return bool(camera_enabled and covered is not None and covered())
 
   def drive_render_active(self, state: OnroadState) -> bool:
     """The comma's own large screen draws the birds-eye view in the camera's place for this frame.
@@ -522,10 +528,12 @@ class OnroadView:
     # Current CameraView's no-frame placeholder stays at the disengaged blue.
     color = rl.Color(18, 40, 57, 255)
     edge = displayed_edge_color(state)
-    rl.draw_rectangle_rec(road, color)
+    camera_enabled = state.customization.get('layouts', {}).get('large', {}).get('road_camera', {}).get('enabled', True)
+    if not self._road_hidden(camera_enabled):
+      rl.draw_rectangle_rec(road, color)
     clip.begin_scissor_mode(inner.x, inner.y, int(inner.width), int(inner.height))
     def draw_camera():
-      if not state.customization.get('layouts', {}).get('large', {}).get('road_camera', {}).get('enabled', True):
+      if not camera_enabled:
         return
       if split is not None:
         clip.begin_scissor_mode(road.x, road.y, road.width, road.height)
