@@ -72,6 +72,7 @@ NAME_HOLD_S = 1.5            # a new road name must hold this long to replace th
 ROAD_NAME_MAX_AGE_S = 3.0
 GUIDANCE_SLACK_PX = 4.0      # screen pixels of driven route left under the puck before guidance is trimmed again
 RASTER_REDRAW_S = 0.25       # newly arrived Google tiles redraw the canvas at most this often
+CANVAS_BUDGET_S = 0.008      # the software map draws a new canvas (or pastes new tiles) this long per frame
 SNAP_M = 22.0                # the car is drawn on the route line when it is this close to it
 SNAP_HEADING_DEG = 45.0      # ...and, while moving, heading along it
 SNAP_AHEAD = 400             # route points searched past the last snapped one
@@ -557,6 +558,8 @@ class MapOverlay:
     self._raster_drawn = 0
     self._raster_generation = 0
     self._raster_redrawn = -math.inf
+    self._building: CanvasGeometry | None = None    # drawn a little each frame on the software map
+    self.canvas_budget_s = CANVAS_BUDGET_S
     self._route_key: tuple | None = None
     self._route_world: np.ndarray | None = None
     self._route_lengths: np.ndarray | None = None
@@ -794,9 +797,15 @@ class MapOverlay:
       self._guidance_pixels_key = None
     side = geometry.request.side
     if self._cpu is not None:
-      self._cpu.build(side, geometry.layers)
-      self._raster_drawn = self._paste_raster(geometry.request)
-      self._canvas_drawn(geometry)
+      # Google's opaque tiles cover the road lines; drawn only while some tile is missing, where they show through.
+      request = geometry.request
+      tiles = None
+      if self.raster is not None and request.raster:
+        textures = self.raster.textures(request.raster)
+        tiles = (request, textures, meters_per_tile(lat_lon(*request.center)[0]) * request.supersample / request.m_per_px, DATA_ZOOM)
+      self._cpu.start(side, () if self._raster_covers(request) else geometry.layers, tiles)
+      self._building = geometry
+      self._advance_canvas()
       return
     if self._canvas is None or self._canvas.texture.width != side:
       if self._canvas is not None:
@@ -817,6 +826,16 @@ class MapOverlay:
       self._raster_drawn = self._draw_raster(geometry.request)
     finally:
       rl.end_texture_mode()
+    self._canvas_drawn(geometry)
+
+  def _advance_canvas(self) -> None:
+    """The software map's new canvas, a little more each frame; shown once whole, with the tiles that came meanwhile."""
+    if self._building is None or self._cpu is None or not self._cpu.advance(self.canvas_budget_s):
+      return
+    geometry, self._building = self._building, None
+    self._raster_drawn = len(self._cpu.pasted)
+    self._raster_generation = -1
+    self._raster_redrawn = -math.inf
     self._canvas_drawn(geometry)
 
   def _canvas_drawn(self, geometry: CanvasGeometry) -> None:
@@ -852,6 +871,14 @@ class MapOverlay:
   @property
   def _anchor(self) -> float:
     return 0.5 if self.north_up else CAR_ANCHOR
+
+  def _raster_covers(self, request: CanvasRequest) -> bool:
+    """Every Google tile the canvas plans is here, so no road line under them would show."""
+    if self.raster is None or not request.raster:
+      return False
+    tiles = self.raster.textures(request.raster)
+    return len(tiles) == len(set(request.raster)) and all(tile[..., 3].min() == 255 for tile in tiles.values())
+
   def _paste_raster(self, request: CanvasRequest) -> int:
     """The software canvas's Google tiles: only the ones not yet pasted, since they cover each other only at seams."""
     if self.raster is None or not request.raster or self._cpu is None:
@@ -859,7 +886,10 @@ class MapOverlay:
     self._raster_generation = self.raster.generation
     textures = self.raster.textures(request.raster)
     px_per_unit = meters_per_tile(lat_lon(*request.center)[0]) * request.supersample / request.m_per_px
-    return self._cpu.paste(request, textures, px_per_unit, DATA_ZOOM)
+    shown, done = self._cpu.paste(request, textures, px_per_unit, DATA_ZOOM, self.canvas_budget_s)
+    if not done:
+      self._raster_generation, self._raster_redrawn = -1, -math.inf   # the rest next frame
+    return shown
 
   def _software_route(self) -> tuple[np.ndarray, np.ndarray, float] | None:
     """The route ahead of the car as canvas polylines, trimmed at the car only once it has moved a few pixels."""
@@ -987,9 +1017,11 @@ class MapOverlay:
         ready, self._ready = self._ready, None
       if ready is not None:
         self._draw_canvas(ready)
+      else:
+        self._advance_canvas()
       if self.raster is not None:
         self.raster.upload()
-        if (self._geometry is not None and self.raster.generation != self._raster_generation and
+        if (self._geometry is not None and self._building is None and self.raster.generation != self._raster_generation and
             now - self._raster_redrawn >= RASTER_REDRAW_S):
           self._raster_redrawn = now
           if self._cpu is not None:
@@ -998,7 +1030,8 @@ class MapOverlay:
             self.has_roads = geometry.tiles_missing < len(geometry.request.tiles) or self._raster_drawn > 0
           else:
             self._draw_canvas(self._geometry)
-      in_flight = self._pending is not None and self._canvas_request is not self._pending and now - self._pending_at < 2.0
+      in_flight = self._building is not None or \
+        (self._pending is not None and self._canvas_request is not self._pending and now - self._pending_at < 2.0)
       if not in_flight and self._needs_canvas(side):
         self._schedule(self._request(side))
     if self._cpu is None:
