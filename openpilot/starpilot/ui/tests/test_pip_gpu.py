@@ -232,3 +232,13 @@ def test_a_worker_slow_to_start_is_not_taken_for_a_stuck_gpu():
       assert renderer._gpu_pip("left", 99, frame, 4, 4, crop, False, (1, 1, 1), 1.0)[0, 0, 0] == 7
     finally:
       renderer.close()
+
+
+def test_the_headless_car_view_builds_bubbles_at_the_size_they_are_shown():
+  renderer = pip_render.PiPRenderer("bubble")
+  rect, crop = SimpleNamespace(width=600., height=600.), SimpleNamespace(x=0., y=0., size=10.)
+  frame = SimpleNamespace(frame_id=1)
+  with patch("openpilot.starpilot.ui.render_target.matrix_ready", return_value=True), \
+       patch("openpilot.starpilot.ui.render_target.modelview_scale", return_value=(4 / 9, 4 / 9)):
+    sized = renderer._bubble_key(frame, rect, crop, False, (1, 1, 1), 1.0)
+  assert sized is not None and sized[:2] == (267, 267)
