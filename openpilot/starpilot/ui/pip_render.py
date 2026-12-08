@@ -153,32 +153,39 @@ def _pip_grid(width, height, shape):
   return np.clip(u, .001, .999), np.clip(v, .001, .999), shade, np.float32(0), rim, 1-_smoothstep(-1,1,distance)
 
 
-def _sampling_taps(x, y, width, height):
-  x = np.clip(x - .5, 0, width - 1)
-  y = np.clip(y - .5, 0, height - 1)
-  left, top = x.astype(np.int32), y.astype(np.int32)
-  right, bottom = np.minimum(left + 1, width - 1), np.minimum(top + 1, height - 1)
-  xf, yf = (x - left).astype(np.float32), (y - top).astype(np.float32)
-  return left, top, right, bottom, xf, yf
+RIM_COLOR = (.48, .70, 1.)
+_GAMMA = ((np.arange(256, dtype=np.float32) / 255) ** (1 / 1.28)).astype(np.float32)
+_PRESERVE = _smoothstep(.95, 1, _GAMMA).astype(np.float32)        # by the brightest channel, before the gain
+_PRESERVE_FROM = int(np.flatnonzero(_PRESERVE > 0)[0])
 
 
-@lru_cache(maxsize=4)
-def _pip_sampling(width, height, shape, crop_x, crop_y, crop_size, invert, stride, frame_height):
-  u, v, _, _, _, _ = _pip_grid(width, height, shape)
-  x = crop_x + crop_size * (1-u if invert else u)
-  y = crop_y + crop_size * v
-  return (_sampling_taps(x, y, stride, frame_height),
-          _sampling_taps(x/2, y/2, stride//2, frame_height//2))
+@lru_cache(maxsize=12)
+def _pip_look(width, height, shape):
+  """Per pixel, for the software bubble: rgb * scale + offset (shade, highlight and rim at once), then 255 * opacity."""
+  _, _, shade, highlight, rim, opacity = _pip_grid(width, height, shape)
+  shade = np.broadcast_to(np.asarray(shade, np.float32) * (1 - rim), (height, width))
+  offset = np.asarray(highlight, np.float32)[..., None] * (1 - rim[..., None]) + np.array(RIM_COLOR, np.float32) * rim[..., None]
+  scale3 = np.ascontiguousarray(np.repeat(shade[..., None], 3, 2), np.float32)
+  offset = np.ascontiguousarray(np.broadcast_to(offset, (height, width, 3)), np.float32)
+  opacity3 = np.ascontiguousarray(np.repeat((255 * opacity)[..., None], 3, 2), np.float32)
+  return scale3, offset, opacity3, np.rint(255 * opacity).astype(np.uint8)
 
 
-def _sample_plane(plane, taps):
-  if sample_plane is not None:
-    return sample_plane(plane, *taps)
-  left, top, right, bottom, xf, yf = taps
-  return (plane[top, left]*(1-xf) + plane[top, right]*xf)*(1-yf) + (plane[bottom, left]*(1-xf) + plane[bottom, right]*xf)*yf
+@lru_cache(maxsize=8)
+def _pip_maps(width, height, shape, crop_x, crop_y, crop_size, invert):
+  """OpenCV remap tables (luma, then chroma) for this crop: bilinear taps at pixel centers, as the shader samples."""
+  import cv2
+  u, v, *_ = _pip_grid(width, height, shape)
+  x = np.broadcast_to(crop_x + crop_size * (1 - u if invert else u), (height, width)).astype(np.float32)
+  y = np.broadcast_to(crop_y + crop_size * v, (height, width)).astype(np.float32)
+  luma = cv2.convertMaps(x - .5, y - .5, cv2.CV_16SC2)
+  chroma = cv2.convertMaps(x / 2 - .5, y / 2 - .5, cv2.CV_16SC2)
+  return luma, chroma
 
 
 def _software_pip(frame, width, height, shape, crop_x, crop_y, crop_size, invert, gain, saturation):
+  """The bubble's premultiplied RGBA from an NV12 camera frame: the PiP shader's look, with OpenCV doing the per-pixel work."""
+  import cv2
   stride, frame_height, uv_offset = frame.stride, frame.height, frame.uv_offset
   data = np.frombuffer(frame.data, dtype=np.uint8)
   if not 0 < frame.width <= stride or frame_height <= 0 or stride % 2 or frame_height % 2:
@@ -187,23 +194,32 @@ def _software_pip(frame, width, height, shape, crop_x, crop_y, crop_size, invert
     return None
   y_plane = data[:stride*frame_height].reshape(frame_height, stride)
   uv = data[uv_offset:uv_offset+stride*(frame_height//2)].reshape(frame_height//2, stride//2, 2)
-  _, _, shade, highlight, rim, opacity = _pip_grid(width, height, shape)
-  luma_taps, chroma_taps = _pip_sampling(width, height, shape, crop_x, crop_y, crop_size, invert, stride, frame_height)
-  y_channel = _sample_plane(y_plane, luma_taps) / 255
-  cb = _sample_plane(uv[:, :, 0], chroma_taps) / 255 - .5
-  cr = _sample_plane(uv[:, :, 1], chroma_taps) / 255 - .5
-  rgb = np.stack((y_channel + 1.402*cr, y_channel - .344*cb - .714*cr, y_channel + 1.772*cb), axis=-1)
-  rgb = np.clip(rgb, 0, 1) ** (1 / 1.28)
-  preserve = _smoothstep(.95, 1, rgb.max(axis=-1))[:, :, None]
-  rgb *= (1 - preserve) * (np.asarray(gain, dtype=np.float32) ** (1/1.28)) + preserve
-  gray = .299*rgb[:, :, 0] + .587*rgb[:, :, 1] + .114*rgb[:, :, 2]
-  rgb = rgb*saturation + gray[:, :, None]*(1-saturation)
-  rgb = rgb*shade[:, :, None] + np.asarray(highlight)[..., None]
-  rgb = rgb*(1-rim[:, :, None]) + np.array([.48,.70,1.], np.float32)*rim[:, :, None]
-  out = np.empty((height, width, 4), dtype=np.uint8)
-  out[:, :, :3] = np.rint(255*np.clip(rgb, 0, 1)*opacity[:, :, None])
-  out[:, :, 3] = np.rint(255*opacity)
-  return out
+  (luma_map, luma_fraction), (chroma_map, chroma_fraction) = _pip_maps(width, height, shape, float(crop_x), float(crop_y),
+                                                                       float(crop_size), bool(invert))
+  luma = cv2.remap(y_plane, luma_map, luma_fraction, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+  chroma = cv2.remap(uv, chroma_map, chroma_fraction, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+  # Full-range BT.601 (OpenCV's YCrCb is the same matrix), then the shader's 1/1.28 gamma as a table to floats in 0..1.
+  cb, cr = cv2.split(chroma)
+  rgb8 = cv2.cvtColor(cv2.merge((luma, cr, cb)), cv2.COLOR_YCrCb2RGB)
+  rgb = cv2.LUT(rgb8, _GAMMA)
+  gains = np.asarray(gain, dtype=np.float32) ** (1/1.28)
+  if not np.allclose(gains, 1):
+    # Near-white pixels keep their color: per channel, rgb * (gain + preserve * (1 - gain)).
+    r, g, b = cv2.split(rgb8)
+    brightest = cv2.max(cv2.max(r, g), b)
+    if int(brightest.max()) >= _PRESERVE_FROM:
+      preserve = cv2.LUT(brightest, _PRESERVE)
+      rgb = cv2.multiply(rgb, cv2.merge([preserve * (1 - gain) + gain for gain in gains.tolist()]))
+    else:
+      rgb = cv2.multiply(rgb, (*gains.tolist(), 0.))
+  if saturation != 1.0:
+    weights = np.array((.299, .587, .114), np.float32)
+    rgb = cv2.transform(rgb, saturation * np.eye(3, dtype=np.float32) + (1 - saturation) * np.tile(weights, (3, 1)))
+  scale3, offset, opacity3, alpha = _pip_look(width, height, shape)
+  rgb = cv2.add(cv2.multiply(rgb, scale3), offset)
+  np.clip(rgb, 0, 1, out=rgb)
+  colors = cv2.multiply(rgb, opacity3, dtype=cv2.CV_8U)
+  return cv2.merge((colors, alpha))
 
 
 
@@ -391,7 +407,10 @@ class PiPRenderer:
     return "rendered"
 
   def _draw_software(self, frame, rect, crop, invert, warning, gain, saturation, side):
-    width, height = round(rect.width), round(rect.height)
+    # Built at output size (the car screen draws the layout scaled), so no pixel is computed only to be scaled away.
+    from openpilot.starpilot.ui.render_target import modelview_scale
+    scale_x, scale_y = modelview_scale() if rl.is_window_ready() else (1., 1.)
+    width, height = round(rect.width * (scale_x or 1)), round(rect.height * (scale_y or 1))
     if width <= 0 or height <= 0:
       return
     key = (self._stream_generation, frame.frame_id, width, height, crop.x, crop.y, crop.size, invert, gain, saturation)
