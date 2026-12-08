@@ -68,6 +68,11 @@ def modelview_scale() -> tuple[float, float]:
   return abs(scale_x), abs(scale_y)
 
 
+def active_software_framebuffer() -> int:
+  """The framebuffer Raylib's software renderer draws into: 0 is its screen buffer."""
+  return _software_readback()[0]()
+
+
 def bind_software_framebuffer(framebuffer: int) -> None:
   _software_readback()[1](framebuffer)
 
