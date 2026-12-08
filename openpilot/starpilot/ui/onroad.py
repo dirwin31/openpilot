@@ -190,8 +190,8 @@ class OnroadView:
     self.projection_exit_layer: ProjectionControlLayer | None = None
     # The native comma 3 / 3X screen sets this (an onroad_drive_render.DriveRenderLayer) for the road camera's birds-eye display.
     self.drive_render = None
-    # Set by the car view: True when its camera layer paints the whole road this frame, so the placeholder fill is skipped.
-    self.road_covered: Callable[[], bool] | None = None
+    # Set by the car view: True while its full birds-eye view replaces the camera, which needs no placeholder fill or sky shade.
+    self.camera_replaced: Callable[[], bool] | None = None
     # The comma's own screen sets this (a projection_stream_lease.StreamLeaseReader): True while StarPort's drive
     # view is reaching the car screen. With "Black screen while StarPort streams" on, this screen then draws black.
     self.streaming_blackout: Callable[[], bool] | None = None
@@ -295,9 +295,9 @@ class OnroadView:
     finally:
       clip.end_scissor_mode()
 
-  def _road_hidden(self, camera_enabled: bool) -> bool:
-    covered = getattr(self, "road_covered", None)
-    return bool(camera_enabled and covered is not None and covered())
+  def _camera_replaced(self, camera_enabled: bool) -> bool:
+    replaced = getattr(self, "camera_replaced", None)
+    return bool(camera_enabled and replaced is not None and replaced())
 
   def drive_render_active(self, state: OnroadState) -> bool:
     """The comma's own large screen draws the birds-eye view in the camera's place for this frame.
@@ -529,7 +529,8 @@ class OnroadView:
     color = rl.Color(18, 40, 57, 255)
     edge = displayed_edge_color(state)
     camera_enabled = state.customization.get('layouts', {}).get('large', {}).get('road_camera', {}).get('enabled', True)
-    if not self._road_hidden(camera_enabled):
+    replaced = self._camera_replaced(camera_enabled)
+    if not replaced:
       rl.draw_rectangle_rec(road, color)
     clip.begin_scissor_mode(inner.x, inner.y, int(inner.width), int(inner.height))
     def draw_camera():
@@ -544,7 +545,8 @@ class OnroadView:
           self.camera_layer(road, state)
         elif self.background_layer is not None:
           self.background_layer(road, state)
-        draw_top_scrim(content)
+        if not replaced:
+          draw_top_scrim(content)
         if state.horizon_layout:
           feather = content.height * .46
           horizon.draw_art('bottom-feather.png', rl.Rectangle(content.x, content.y + content.height - feather, content.width, feather))
