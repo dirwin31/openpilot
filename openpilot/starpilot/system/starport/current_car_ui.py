@@ -270,7 +270,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       resources.callback(phone.close)
     converter = None
     if request.flags & FLAG_NV12 and software:
-      print("NV12 conversion runs in the encoder: Raylib renders in software", flush=True)
+      print("NV12 conversion runs in the encoder or the display engine: Raylib renders in software", flush=True)
     elif request.flags & FLAG_NV12:
       try:
         converter = gpu_nv12.Nv12Converter(request.width, request.height,
@@ -288,12 +288,27 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         raise RuntimeError('Projection output target unavailable')
       resources.callback(rl.unload_render_texture, output)
     pixel_format = FORMAT_NV12 if converter is not None else FORMAT_RGBA
+    composed = None
     if software:
       from openpilot.starpilot.system.starport.software_readback import SoftwareReadback, content_origin
-      readback = SoftwareReadback(request.width, request.height, geometry.width, geometry.height,
-                                  *content_origin(request.margin_w, request.margin_h, request.content_left, request.content_top))
+      origin = content_origin(request.margin_w, request.margin_h, request.content_left, request.content_top)
+      readback = SoftwareReadback(request.width, request.height, geometry.width, geometry.height, *origin)
       # Widget caches are drawn in the screen buffer, so only while the frame is drawn there too.
       retained.ENABLED = readback.direct
+      if request.flags & FLAG_NV12:
+        # The display engine's free pipeline lays the video and the top shade under the UI and writes the encoder's NV12:
+        # the CPU draws only the UI, and nothing converts the video or the frame.
+        from openpilot.starpilot.system.starport import display_engine
+        from openpilot.starpilot.ui import onroad_widget_style
+        composed, engine = display_engine.compose_readback(readback, *origin, rl, log=lambda message: print(message, flush=True))
+        if composed is not None and engine is not None:
+          resources.callback(engine.close)
+          resources.callback(composed.compositor.close)
+          display_engine.install_scissor_tracking(rl)
+          cameraview.VIDEO_SINK = composed.video
+          onroad_widget_style.SHADE_SINK = composed.shade
+          readback = composed
+          pixel_format = FORMAT_NV12
     else:
       readback = create_readback(FrameReadback, frame_bytes(request.width, request.height, pixel_format),
                                  asynchronous=bool(request.flags & FLAG_ASYNC_READBACK))
@@ -303,7 +318,9 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       rgba_regions = [(content.id, geometry.width, geometry.height, 0)]
     pixel_format_name = 'nv12' if converter is not None else 'rgba'
     pipeline = f"{pixel_format_name}, {'async' if readback.asynchronous else 'sync'} readback"
-    if software:
+    if composed is not None:
+      pipeline = "nv12 from the display engine over the software renderer's UI, sync readback"
+    elif software:
       pipeline = f"rgba from the software renderer ({readback.converter} color order), sync readback"
     from openpilot.starpilot.system.starport.gpu_kit import extension_for
     raylib = "StarPort's GPU Raylib" if extension_for(rl.__file__) else "installed Raylib"
@@ -451,7 +468,9 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       if software:
         readback.target()
       try:
-        if software:
+        if composed is not None:
+          composed.clear()  # transparent, for the planes under the UI
+        elif software:
           rl.cpu.target_raylib()  # an opaque CPU fill: Raylib's software clear costs ~5x as much
           rl.cpu.rect(0, 0, geometry.width, geometry.height, rl.BLACK, rl.BLACK, rl.BLACK, rl.BLACK)
         else:

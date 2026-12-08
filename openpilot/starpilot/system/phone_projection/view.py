@@ -120,6 +120,11 @@ class PhoneCamera(CameraView):
     data = frame.data
     if len(data) < frame.uv_offset + stride * (height // 2):
       return
+    sink = cameraview.VIDEO_SINK
+    src = rl.Rectangle(start % stride, start // stride, crop_width, crop_height)
+    if sink is not None and sink(frame, src, dst, PHONE_CURVE, PHONE_SATURATION, False):
+      self._texture_needs_update = False
+      return
     rl.cpu.target_raylib()
     cameraview.draw_nv12_software(data[start:], uv_offset, stride, crop_width, crop_height, dst, False, PHONE_CURVE,
                                   PHONE_SATURATION, self._texture_needs_update)
