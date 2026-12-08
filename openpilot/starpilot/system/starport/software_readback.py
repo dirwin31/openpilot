@@ -4,10 +4,13 @@ The software renderer has no GPU, so there is nothing to read back asynchronousl
 no shader to convert to NV12: the encoder converts the RGBA frame itself
 (``hw/rgba_to_nv12.h``). This copies the visible content target into the car's
 frame, places it inside the margins exactly as the GPU passes do, and turns the
-renderer's BGRA into the RGBA the encoder reads.
+renderer's BGRA into the RGBA the encoder reads. When the content fills the renderer's own
+screen buffer, the frame is drawn there instead and read straight from its memory.
 """
 
 from __future__ import annotations
+
+import ctypes
 
 import numpy as np
 
@@ -23,6 +26,22 @@ def content_origin(margin_w: int, margin_h: int, content_left: int | None, conte
   """Where the visible area starts in the frame; an odd extra margin row goes above it, as in Nv12Converter."""
   return (margin_w // 2 if content_left is None else content_left,
           margin_h - margin_h // 2 if content_top is None else content_top)
+
+
+def _screen_buffer(width: int, height: int) -> np.ndarray | None:
+  """Raylib's software screen buffer as an array, if it is exactly the content's size."""
+  try:
+    from raylib_nb._backend import native
+    color_buffer = ctypes.CDLL(native.__file__).swGetColorBuffer
+  except (AttributeError, ImportError, OSError):
+    return None
+  color_buffer.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+  color_buffer.restype = ctypes.c_void_p
+  w, h = ctypes.c_int(), ctypes.c_int()
+  address = color_buffer(ctypes.byref(w), ctypes.byref(h))
+  if not address or (w.value, h.value) != (width, height):
+    return None
+  return np.ctypeslib.as_array((ctypes.c_uint8 * (width * height * 4)).from_address(address)).reshape(height, width, 4)
 
 
 class SoftwareReadback:
@@ -41,6 +60,13 @@ class SoftwareReadback:
     self.pixels = memoryview(self._frame.reshape(-1))
     self.pending = False
     self.converter = "opencv" if cv2 is not None else "numpy"
+    self._screen = _screen_buffer(content_width, content_height) if cv2 is not None else None
+
+  def target(self) -> None:
+    """Called inside the content target's texture mode: draw to the screen buffer instead, when it can be read directly."""
+    if self._screen is not None:
+      from openpilot.starpilot.ui.render_target import bind_software_framebuffer
+      bind_software_framebuffer(0)
 
   def start(self, regions: list[tuple[int, int, int, int]]) -> None:
     """``regions`` holds the one content target, as (framebuffer, width, height, unused offset)."""
@@ -51,6 +77,10 @@ class SoftwareReadback:
     [(framebuffer, region_width, region_height, _)] = regions
     if (region_width, region_height) != (width, height):
       raise ValueError("Content target does not match the visible area")
+    if self._screen is not None:
+      cv2.flip(self._screen, 0, dst=self._visible)  # the screen buffer is RGBA, bottom row first
+      self.pending = True
+      return
     copy_software_framebuffer(framebuffer, width, height, self._content.ctypes.data)
     # Alpha passes through: the encoder reads only RGB.
     if cv2 is not None:

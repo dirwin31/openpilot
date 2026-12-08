@@ -39,15 +39,18 @@ SCRIPT = textwrap.dedent("""
   from openpilot.starpilot.ui.raylib import rl
   if sys.argv[1] == "numpy":
     software_readback.cv2 = None
-  context = HeadlessContext(48, 32)
+  direct = sys.argv[1] == "direct"
+  context = HeadlessContext(40, 24) if direct else HeadlessContext(48, 32)
   assert not rl.is_window_ready(), "never a window: on the comma it would take the screen"
   content = rl.load_render_texture(40, 24)
+  readback = software_readback.SoftwareReadback(48, 32, 40, 24, *software_readback.content_origin(8, 8, None, None))
+  assert (readback._screen is not None) == direct
   rl.begin_texture_mode(content)
+  readback.target()
   rl.clear_background(rl.Color(10, 20, 30, 255))
   rl.draw_rectangle(0, 0, 8, 4, rl.Color(255, 0, 0, 255))
   rl.draw_line(0, 23, 39, 23, rl.Color(0, 255, 0, 255))
   rl.end_texture_mode()
-  readback = software_readback.SoftwareReadback(48, 32, 40, 24, *software_readback.content_origin(8, 8, None, None))
   readback.start([(content.id, 40, 24, 0)])
   open(sys.argv[2], "wb").write(bytes(readback.finish()))
   readback.close()
@@ -56,9 +59,9 @@ SCRIPT = textwrap.dedent("""
 """)
 
 
-@pytest.mark.parametrize("converter", ["opencv", "numpy"])
+@pytest.mark.parametrize("converter", ["opencv", "numpy", "direct"])
 def test_frame_is_rgba_top_down_inside_its_margins_without_egl(converter, tmp_path):
-  if converter == "opencv" and software_readback.cv2 is None:
+  if converter != "numpy" and software_readback.cv2 is None:
     pytest.skip("OpenCV unavailable")
   # Its own process: the window-less renderer must not share Raylib's state with other tests.
   # Raylib logs to stdout, so the frame goes to a file.
@@ -81,3 +84,12 @@ def test_readback_is_synchronous_and_checks_the_target_size():
     readback.start([(1, 4, 4, 0)])
   with pytest.raises(ValueError, match="outside the frame"):
     SoftwareReadback(8, 4, 8, 4, 1, 0)
+
+
+def test_target_leaves_the_content_target_bound_without_a_readable_screen(monkeypatch):
+  readback = SoftwareReadback(8, 4, 8, 4, 0, 0)
+  readback._screen = None
+  bound = []
+  monkeypatch.setattr("openpilot.starpilot.ui.render_target.bind_software_framebuffer", bound.append)
+  readback.target()
+  assert bound == []
