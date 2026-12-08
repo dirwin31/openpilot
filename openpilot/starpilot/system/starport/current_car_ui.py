@@ -270,7 +270,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       resources.callback(phone.close)
     converter = None
     if request.flags & FLAG_NV12 and software:
-      print("NV12 conversion runs in the encoder: Raylib renders in software", flush=True)
+      print("NV12 conversion runs in the encoder or the display engine: Raylib renders in software", flush=True)
     elif request.flags & FLAG_NV12:
       try:
         converter = gpu_nv12.Nv12Converter(request.width, request.height,
