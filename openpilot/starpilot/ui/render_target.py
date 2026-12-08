@@ -33,6 +33,10 @@ def software_readback() -> bool:
 software_renderer = software_readback
 
 
+def bind_software_framebuffer(framebuffer: int) -> None:
+  _software_readback()[1](framebuffer)
+
+
 def copy_software_framebuffer(framebuffer: int, width: int, height: int, address: int) -> None:
   """Copy a software framebuffer to memory: rows top-down, pixels BGRA. The bound framebuffer is kept."""
   active, bind, read = _software_readback()
