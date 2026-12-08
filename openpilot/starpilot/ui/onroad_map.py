@@ -23,6 +23,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 from pathlib import Path
 
 import numpy as np
@@ -530,7 +531,7 @@ class MapOverlay:
     self._widget_size: tuple[int, int] | None = None
     self._software = bool(getattr(getattr(rl, 'cpu', None), 'software', False))
     self._software_mask = None
-    self._software_pixels = None
+    self._software_pixels: Any = None
     self._shader: rl.Shader | None = None
     self._uniforms: dict[str, int] = {}
     self._uniform_values = (rl.Vector2(), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32))
@@ -991,10 +992,11 @@ class MapOverlay:
     scale_x, scale_y = modelview_scale()
     size = max(1, round(rect.width * scale_x)), max(1, round(rect.height * scale_y))
     if self._software_pixels[2] is None or self._software_pixels[2][0] != size:
-      composite = self._software_pixels[1]
+      pixels_key, composite = self._software_pixels[0], self._software_pixels[1]
       shown = composite if size == (width, height) else cv2.resize(composite, size, interpolation=cv2.INTER_LINEAR)
-      self._software_pixels = (*self._software_pixels[:2], (size, shown))
-    (shown_width, shown_height), pixels = self._software_pixels[2]
+      self._software_pixels = pixels_key, composite, (size, shown)
+    shown_size, pixels = self._software_pixels[2]
+    shown_width, shown_height = shown_size
     rl.cpu.target_raylib()
     rl.cpu.blit(pixels, shown_width, shown_height, 4 * shown_width, False, rl.Rectangle(0, 0, shown_width, shown_height), rect,
                 rl.Vector2(0, 0), 0., rl.WHITE, True)

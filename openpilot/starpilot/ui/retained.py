@@ -18,7 +18,7 @@ import numpy as np
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.render_target import bind_software_framebuffer, load_identity, modelview_transform
 
-ENABLED = False
+ENABLED: bool = False
 STABLE_FRAMES = 2
 MAX_PIXELS = 250_000  # a cache's blit costs about as much per pixel as drawing big shapes; keep to small widgets
 # Straight-alpha color over the region, while alpha accumulates as coverage (render_target.load_transparent_render).

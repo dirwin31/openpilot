@@ -111,6 +111,8 @@ class PhoneCamera(CameraView):
 
   def _render_software(self, crop, dst: rl.Rectangle) -> None:
     frame = self.frame
+    if frame is None:
+      return
     stride, width, height = frame.stride, frame.width, frame.height
     if not 0 < width <= stride or height <= 0 or stride % 2 or height % 2 or frame.uv_offset < stride * height:
       return
