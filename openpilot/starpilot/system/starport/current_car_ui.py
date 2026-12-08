@@ -248,6 +248,12 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     resources.callback(rl.unload_render_texture, content)
     left = (geometry.width - geometry.logical_width * geometry.scale) / 2
     top = (geometry.height - geometry.logical_height * geometry.scale) / 2
+    from openpilot.starpilot.ui.render_target import software_renderer
+    # Raylib's software renderer has no shaders or GPU readback: it hands the encoder RGBA, which the encoder converts.
+    software = software_renderer()
+    if software:
+      from openpilot.starpilot.ui import software_fills
+      software_fills.install(rl)
     scale_scissors(rl, geometry.scale, left + (phone_split.comma.x * geometry.scale if phone_split else 0), top)
     if phone_split:
       from openpilot.starpilot.ui.onroad import PhoneSplit
@@ -258,9 +264,6 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       from openpilot.starpilot.system.phone_projection.view import PhoneView
       phone = PhoneView(font=gui_app.font())
       resources.callback(phone.close)
-    from openpilot.starpilot.ui.render_target import software_renderer
-    # Raylib's software renderer has no shaders or GPU readback: it hands the encoder RGBA, which the encoder converts.
-    software = software_renderer()
     converter = None
     if request.flags & FLAG_NV12 and software:
       print("NV12 conversion runs in the encoder: Raylib renders in software", flush=True)
@@ -437,6 +440,8 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         publish_readback()
       phase = time.monotonic()
       rl.begin_texture_mode(content)
+      if software:
+        readback.target()
       try:
         rl.clear_background(rl.BLACK)
         if phone_split:
