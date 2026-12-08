@@ -1,5 +1,6 @@
 import platform
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from openpilot.starpilot.ui.raylib import rl
@@ -88,6 +89,9 @@ FAST_NV12: bool = False
 # Drawing units per road camera pixel that the road view zooms to at least. The software car view sets one output
 # pixel per camera pixel: rl.cpu.nv12 costs ~40% more per pixel when it shrinks a frame than when it enlarges it.
 MIN_ZOOM: float = 0.0
+# Set by the StarPort car view when the display engine composes its frames: sink(frame, src, dst, curve, saturation,
+# adapt) shows the frame on a video plane and returns True, or returns False to leave it to rl.cpu.nv12.
+VIDEO_SINK: Callable[..., bool] | None = None
 _nv12_worker: ThreadPoolExecutor | None = None
 
 
@@ -309,6 +313,10 @@ class CameraView(Widget):
       if frame.uv_offset < stride * height or len(data) < frame.uv_offset + stride * (height // 2):
         return
       curve, saturation = self._frame_color()
+      if VIDEO_SINK is not None and self._stream_type in ROAD_STREAMS and \
+          VIDEO_SINK(frame, src_rect, dst_rect, curve, round(saturation * 256), True):
+        self._texture_needs_update = False
+        return
       rl.cpu.target_raylib()
       draw_nv12_software(data, frame.uv_offset, stride, frame.width, height, dst_rect,
                          src_rect.width < 0, curve, round(saturation * 256), self._texture_needs_update)
