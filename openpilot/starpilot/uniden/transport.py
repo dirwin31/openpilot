@@ -1,12 +1,13 @@
 """GATT operations admitted by the existing Bluetooth owner, including its AA lease."""
 import time
 
-from openpilot.starpilot.bluetooth.owner import DEVICE, BluetoothOwner, BluetoothRejected
+from openpilot.starpilot.bluetooth.owner import ADAPTER, DEVICE, BluetoothOwner, BluetoothRejected, BluetoothUnavailable
 from openpilot.starpilot.uniden.locks import normalize_lock
 from openpilot.starpilot.uniden.policy import apply
 from openpilot.starpilot.uniden.protocol import ALERT_UUID, WRITE_UUID, GATT, alert_key, model_for_name, parse_alerts, normalize_rules
 
 STALE_S = 5
+SNAPSHOT_S = 5.  # s: the detector's characteristic paths are re-found in a full BlueZ snapshot at least this often
 
 
 class DetectorState:
@@ -19,6 +20,7 @@ class DetectorState:
     self.auto_mute = (None, 0.)
     self.timed_mute = False
     self.unmute = (None, 0, 0.)
+    self.gatt = None  # (BlueZ bus name, adapter path, device path, {uuid: characteristic path}, found at)
 
 
 def detector_state(owner, address):
@@ -56,23 +58,45 @@ def exchange(owner, address, model, session, *, mute=None, auto_mute=False, freq
       owner._admission_enter()
       admitted = True
     client = owner._client()
-    objects = client._objects()  # one snapshot of BlueZ for the adapter and the device: the detector polls at 10 Hz
-    adapter, props, sender = client.adapter_identity(objects)
+    state = detector_state(owner, address)
+    # The detector polls at 10 Hz from each display. A full BlueZ snapshot (every paired device's services) is taken
+    # only to find the detector's characteristics; between snapshots the adapter and the detector are checked with
+    # their own properties, answered by the same BlueZ (bus name), at the same paths.
+    cached, objects, gatt = state.gatt, None, None
+    if cached is not None and time.monotonic() - cached[4] < SNAPSHOT_S:
+      try:
+        sender, adapter, path, paths, _ = cached
+        props, adapter_sender = client.properties(adapter, ADAPTER)
+        device_props, device_sender = client.properties(path, DEVICE)
+        if adapter_sender == device_sender == sender:
+          gatt = cached
+      except (BluetoothRejected, BluetoothUnavailable, OSError):
+        pass
+    if gatt is None:
+      state.gatt = None
+      objects = client._objects()
+      adapter, props, sender = client.adapter_identity(objects)
     if props.get('Powered') is not True:
       raise BluetoothRejected('Turn on Bluetooth to connect the detector', code='radio_off')
     if props.get('Discovering') is True:
       raise BluetoothRejected('Finish Bluetooth discovery before connecting the detector', code='busy')
     if lease is not None and (adapter, sender) != (lease.adapter_path, lease.bluez_sender):
       raise BluetoothRejected('Android Auto adapter changed', code='changed')
-    device = next(((p, i[DEVICE]) for p, i in objects.items() if DEVICE in i and
-                   i[DEVICE].get('Address', '').upper() == address and p.startswith(adapter + '/')), None)
-    if device is None:
-      raise BluetoothRejected('Pair the selected detector first', code='detector_pairing_required')
-    path, props = device
+    if objects is not None:
+      device = next(((p, i[DEVICE]) for p, i in objects.items() if DEVICE in i and
+                     i[DEVICE].get('Address', '').upper() == address and p.startswith(adapter + '/')), None)
+      if device is None:
+        raise BluetoothRejected('Pair the selected detector first', code='detector_pairing_required')
+      path, props = device
+    else:
+      props = device_props
+    if props.get('Address', '').upper() != address:
+      state.gatt = None
+      raise BluetoothRejected('Detector connection changed', code='changed')
     if props.get('Paired') is not True or props.get('Blocked') is True or model_for_name(props.get('Name')) != model:
       raise BluetoothRejected('Choose a paired detector with the matching model', code='detector_pairing_required')
-    state = detector_state(owner, address)
     if props.get('Connected') is not True:
+      state.gatt = None
       if mute is not None:
         raise BluetoothRejected('Detector disconnected; mute was not sent', code='changed')
       if time.monotonic() < state.retry_at:
@@ -87,21 +111,37 @@ def exchange(owner, address, model, session, *, mute=None, auto_mute=False, freq
         raise BluetoothRejected('Reconnecting to detector', code='reconnecting') from error
       raise BluetoothRejected('Reconnecting to detector', code='reconnecting')
     if props.get('ServicesResolved') is not True:
+      state.gatt = None
       raise BluetoothRejected('Reconnecting to detector', code='reconnecting')
-    paths = {p[GATT].get('UUID', '').lower(): name for name, p in objects.items() if name.startswith(path + '/') and GATT in p}
-    if ALERT_UUID not in paths:
-      raise BluetoothRejected('Detector alert characteristic is unavailable', code='changed')
-    def read():
-      return parse_alerts(client._call(paths[ALERT_UUID], GATT, 'ReadValue', 'a{sv}', ({},), timeout=2.0)[0], model)
-    alerts = read()
+    if objects is not None:
+      paths = {p[GATT].get('UUID', '').lower(): name for name, p in objects.items() if name.startswith(path + '/') and GATT in p}
+      if ALERT_UUID not in paths:
+        raise BluetoothRejected('Detector alert characteristic is unavailable', code='changed')
+      state.gatt = (sender, adapter, path, paths, time.monotonic())
+    try:
+      alerts = parse_alerts(client._call(paths[ALERT_UUID], GATT, 'ReadValue', 'a{sv}', ({},), timeout=2.0)[0], model)
+    except Exception:
+      state.gatt = None  # a characteristic that moved: the next read takes a full snapshot
+      raise
     observed_at = time.monotonic()
+    def write(command):
+      try:
+        client._call(paths[WRITE_UUID], GATT, 'WriteValue', 'aya{sv}', (command, {'type': ('s', 'command')}), timeout=2.0)
+      except Exception:
+        state.gatt = None
+        raise
     validate()
-    current_objects = client._objects()
-    current_adapter, current_props, current_sender = client.adapter_identity(current_objects)
-    if (current_adapter, current_sender) != (adapter, sender) or current_props.get('Powered') is not True:
+    try:
+      current_props, current_sender = client.properties(adapter, ADAPTER)
+      current, device_sender = client.properties(path, DEVICE)
+    except (BluetoothRejected, BluetoothUnavailable, OSError):
+      state.gatt = None
+      raise BluetoothRejected('Bluetooth adapter changed', code='changed') from None
+    if current_sender != sender or device_sender != sender or current_props.get('Powered') is not True:
+      state.gatt = None
       raise BluetoothRejected('Bluetooth adapter changed', code='changed')
-    current = current_objects.get(path, {}).get(DEVICE, {})
     if current.get('Paired') is not True or current.get('Connected') is not True:
+      state.gatt = None
       raise BluetoothRejected('Detector connection changed', code='changed')
     state.seen = apply(alerts, rules, situation, state.seen, observed_at)
     automatic = bool(alerts) and all((auto_mute and a['filtered']) or a['quiet'] or a['timed'] for a in alerts)
@@ -123,8 +163,7 @@ def exchange(owner, address, model, session, *, mute=None, auto_mute=False, freq
     if mute is not None or (automatic and WRITE_UUID in paths):
       if not all(a['muted'] for a in alerts):
         validate()
-        client._call(paths[WRITE_UUID], GATT, 'WriteValue', 'aya{sv}',
-                     (b'BTreqMUTE:1', {'type': ('s', 'command')}), timeout=2.0)
+        write(b'BTreqMUTE:1')
         if mute is None:
           state.auto_mute = (key, observed_at)
           if any(a['timed'] for a in alerts):
@@ -139,8 +178,7 @@ def exchange(owner, address, model, session, *, mute=None, auto_mute=False, freq
       attempts = attempts if last_key == key else 0
       if attempts < 3 and (last_key != key or observed_at - last_at >= 1):
         validate()
-        client._call(paths[WRITE_UUID], GATT, 'WriteValue', 'aya{sv}',
-                     (b'BTreqMUTE:0', {'type': ('s', 'command')}), timeout=2.0)
+        write(b'BTreqMUTE:0')
         state.unmute = (key, attempts + 1, observed_at)
         command = 'unmute_sent_unconfirmed'
     return {'connected': True, 'address': address, 'model': model, 'alerts': alerts,
