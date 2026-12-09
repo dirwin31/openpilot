@@ -450,6 +450,39 @@ def test_notifications_replace_the_ten_hertz_read_and_a_read_still_runs_each_sec
   assert client.subscribe.call_count == 1
 
 
+def test_reads_continue_every_exchange_until_the_detector_sends_a_value(setup, monkeypatch):
+  owner, client, _ = setup
+  client.subscribe.return_value = 'subscription'
+  client.pushed.return_value = []
+  clock = [100.0]
+  monkeypatch.setattr(transport.time, 'monotonic', lambda: clock[0])
+  for _ in range(4):
+    exchange(owner, ADDRESS, 'R8', ('live',), notify=True)
+    clock[0] += 0.1
+  assert sum(c.args[2] == 'ReadValue' for c in client._call.call_args_list) == 4
+
+
+def test_a_mute_write_makes_the_next_exchange_read_and_a_changed_read_counts_as_missed(setup, monkeypatch):
+  owner, client, _ = setup
+  pushed = [[PACKET], [], []]
+  client.subscribe.return_value = 'subscription'
+  client.pushed.side_effect = lambda subscription: pushed.pop(0) if pushed else []
+  clock = [100.0]
+  monkeypatch.setattr(transport.time, 'monotonic', lambda: clock[0])
+  exchange(owner, ADDRESS, 'R8', ('live',), notify=True)
+  clock[0] += 0.1
+  exchange(owner, ADDRESS, 'R8', ('live',), notify=True, mute={'observed_at': clock[0], 'alerts': alert_key(parse_alerts(PACKET))})
+  writes = [c.args[2] for c in client._call.call_args_list]
+  assert 'WriteValue' in writes and owner.uniden.latest is None
+  clock[0] += 0.1
+  exchange(owner, ADDRESS, 'R8', ('live',), notify=True)
+  assert [c.args[2] for c in client._call.call_args_list].count('ReadValue') == writes.count('ReadValue') + 1
+  owner.uniden.latest = b'0'
+  clock[0] += transport.RESYNC_S
+  exchange(owner, ADDRESS, 'R8', ('live',), notify=True)
+  assert owner.uniden.counts['missed'] == 1
+
+
 def test_a_notification_that_does_not_parse_or_a_failed_subscription_falls_back_to_reading(setup):
   owner, client, _ = setup
   client.subscribe.return_value = 'subscription'
