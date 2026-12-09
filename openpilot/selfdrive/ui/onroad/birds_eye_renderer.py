@@ -2640,7 +2640,7 @@ class BirdsEyeRenderer(Widget):
       centre = rl.Vector2(cx, cy)
       if cls == STOP_SIGN:
         rl.draw_poly(centre, 8, px / 2, 22.5, _color((255, 255, 255), 255 * a))
-        rl.draw_poly(centre, 8, px / 2 * 0.88, 22.5, _color(STOP_SIGN_RED, 255 * a))
+        rl.draw_poly(centre, 8, px / 2 - max(2.0, px * 0.06), 22.5, _color(STOP_SIGN_RED, 255 * a))  # a rim at least 2 px wide
         size = px * 0.3
         w, h = self.text.measure("STOP", size)
         self.text.draw("STOP", size, round(cx - w / 2), round(cy - h / 2), _color((255, 255, 255), 255 * a))
