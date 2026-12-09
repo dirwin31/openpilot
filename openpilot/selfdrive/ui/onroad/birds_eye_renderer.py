@@ -1609,6 +1609,9 @@ class BirdsEyeRenderer(Widget):
         self._draw_gpu(gp, scene, rect, view, reference, leads)
         self._route_status(rect)
         return
+      # The ground stops at the far edge (bem.far_edge_y): map tiles reaching past x_max stay out of the band above.
+      field = bem.far_edge_y(rect, self.config)
+      clip.begin_scissor_mode(rect.x, field, rect.width, rect.y + rect.height - field)
       saved = _begin_ground(view)
       run = _run if saved is not None else (lambda ops: _run_ground(ops, view))
       try:
@@ -1633,6 +1636,7 @@ class BirdsEyeRenderer(Widget):
         self._ego_ground(run)
       finally:
         _end_ground(saved)
+        clip.begin_scissor_mode(rect.x, rect.y, rect.width, rect.height)
       if scene.valid:
         self._traffic_controls(scene, rect, view)
         self._curve_label(scene, rect, view)
