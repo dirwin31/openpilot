@@ -248,6 +248,7 @@ def test_service_builds_situation_from_config_and_converts_margin(tmp_path):
   service.request({'operation': 'status', 'context': context(at=100.)}, transport)
   assert seen['quiet']['bands'] == ['X', 'K'] and seen['quiet']['margin'] == pytest.approx(5 * .44704)
   params.get_bool.return_value = True
+  clock[0] += 1  # past the shared read (STATUS_SHARE_S)
   service.request({'operation': 'status'}, transport)
   assert seen['quiet']['margin'] == pytest.approx(5 / 3.6)
 

@@ -13,6 +13,7 @@ from openpilot.starpilot.uniden.tracker import PassTracker
 
 CONTEXT_KEYS = {'lat', 'lon', 'heading', 'speed', 'limit', 'at'}
 PASS_AGE_S = 120
+STATUS_SHARE_S = .08  # the comma screen and the car display each read status every 0.1 s; one detector read serves both
 NEAR_M = 2000
 REQUIRED = {'configure': {'config'}, 'mute': {'address', 'observed_at', 'alerts'}, 'lock': {'address', 'observed_at', 'alerts'},
             'unlock': {'id'}}
@@ -37,6 +38,7 @@ class DetectorService:
     self.params, self.parked = params, parked
     self.store, self.clock, self.wall = store or LockStore(), clock, wall
     self.tracker, self.last, self.passes, self.recent = PassTracker(), None, [], None
+    self.shared = None  # (config, read at, result): the last detector read, handed to a status request just after it
     self.lock = threading.Lock()
 
   def config(self):
@@ -128,6 +130,8 @@ class DetectorService:
       if not valid():
         raise BluetoothRejected('Session expired', code='session_expired')
       config = self.config()
+      if operation != 'status':
+        self.shared = None
       if operation == 'locks':
         return self.listing()
       if operation == 'unlock':
@@ -150,9 +154,14 @@ class DetectorService:
         return {'config': config, 'connected': False, 'alerts': []}
       if operation == 'mute' and payload['address'] != config['address']:
         raise BluetoothRejected('Selected detector changed', code='changed')
+      shared = self.shared
+      if operation == 'status' and shared is not None and shared[0] == config and 0 <= self.clock() - shared[1] < STATUS_SHARE_S:
+        return {**shared[2], 'config': config}
       try:
         result = exchange(config, payload if operation == 'mute' else None, self.situation(config, context))
         self.observe(result, config, context)
+        if operation == 'status':
+          self.shared = (config, self.clock(), result)
       except (BluetoothRejected, BluetoothUnavailable, OSError, RuntimeError, ValueError) as error:
         if operation == 'mute':
           raise
