@@ -339,6 +339,7 @@ STOP_RED = (240, 64, 56)
 HARD_BRAKE_HZ = 2.0
 GHOST_OUTLINE = 0.12                  # m, the lane-change ghost's outline width
 SHADOW_ALPHA = 70
+SHADOW_LAYERS = ((0.6, 0.18), (0.38, 0.22), (0.18, 0.3), (0.0, 0.35))  # (m beyond the body, share of SHADOW_ALPHA)
 EGO_BODY, EGO_GLASS = (205, 212, 233), (39, 48, 72)
 EGO_LIGHT, EGO_BRAKE = (174, 43, 60), (255, 57, 39)    # the ego's tail lights: idle (dim), braking (bright)
 LEAD_GLASS, LEAD_LIGHT = (64, 70, 87), (113, 37, 43)
@@ -951,16 +952,38 @@ def _ground_screen(matrix: np.ndarray, world: np.ndarray) -> np.ndarray:
 def _run_ground(ops, view: bem.ViewParams) -> None:
   """Software renderer: replay ground ops (meters) with their strips and fans projected on the CPU, as the cars are,
   and filled by Raylib's CPU triangles (_CpuFill). Its rasterizer, with the camera on its matrix stack, takes three
-  times as long for the same pixels. Each shared point buffer (the trailing _keep entry of a _strips list) is
-  projected once; any other op is replayed through the ground camera on the matrix stack."""
+  times as long for the same pixels. Every strip and fan's points are joined and projected in one product (each
+  shared buffer, the trailing _keep entry of a _strips list, once); any other op is replayed through the ground
+  camera on the matrix stack."""
   if not ops:
     return
   strip, fan = _raw.DrawTriangleStrip, _raw.DrawTriangleFan
-  shared = [(op[1].ctypes.data, op[1].nbytes, op[1]) for op in ops if op[0] is _keep]
-  projected: dict = {}
+  shared = {op[1].ctypes.data: op[1] for op in ops if op[0] is _keep}
+  sources: list = []
+  joined: dict = {}  # shared buffer address -> its first row in the joined points
+  rows = 0
+  starts: list = []  # each op's first row in the joined points, or None
+  for op in ops:
+    function = op[0]
+    if (function is not strip and function is not fan) or op[2] < 3:
+      starts.append(None)
+      continue
+    pointer = op[1]
+    if isinstance(pointer, int):  # an offset into a shared buffer
+      base = next(address for address, array in shared.items() if address <= pointer < address + array.nbytes)
+      if base not in joined:
+        joined[base] = rows
+        sources.append(shared[base].reshape(-1, 2))
+        rows += len(sources[-1])
+      starts.append(joined[base] + (pointer - base) // 8)
+    else:  # its own ctypes view of the points
+      starts.append(rows)
+      sources.append(np.frombuffer(pointer, dtype=np.float32, count=2 * op[2]).reshape(-1, 2))
+      rows += op[2]
+  pixels = _ground_screen(view.matrix, np.concatenate(sources)) if sources else None
   other: list = []
   fill = _CpuFill()
-  for op in ops:
+  for op, start in zip(ops, starts, strict=True):
     function = op[0]
     if function is not strip and function is not fan:
       if function is not _keep:
@@ -971,18 +994,8 @@ def _run_ground(ops, view: bem.ViewParams) -> None:
       with _software_ground(view):
         _run(other)
       other = []
-    pointer, count, color = op[1], op[2], op[3]
-    if count < 3:
-      continue
-    if isinstance(pointer, int):  # an offset into a shared buffer
-      base, _, array = next(entry for entry in shared if entry[0] <= pointer < entry[0] + entry[1])
-      if base not in projected:
-        projected[base] = _ground_screen(view.matrix, array.reshape(-1, 2))
-      start = (pointer - base) // 8
-      pixels = projected[base][start:start + count]
-    else:  # its own ctypes view of the points
-      pixels = _ground_screen(view.matrix, np.frombuffer(pointer, dtype=np.float32, count=2 * count).reshape(count, 2))
-    fill.add(pixels, function is strip, color)
+    if start is not None:
+      fill.add(pixels[start:start + op[2]], function is strip, op[3])
   fill.flush()
   if other:
     with _software_ground(view):
@@ -1090,6 +1103,12 @@ def _car_plan(length: float, width: float) -> np.ndarray:
   u = np.sin(np.linspace(1.0, -1.0, 12) * math.pi / 2)
   w = _car_width(u, width / 2)
   return np.concatenate((np.column_stack((u * length / 2, -w)), np.column_stack((u[::-1] * length / 2, w[::-1]))))
+
+
+@lru_cache(maxsize=4)
+def _shadow_plans(length: float, width: float) -> np.ndarray:
+  """The footprints of a car's soft shadow layers (SHADOW_LAYERS), outermost first: (layers, N, 2), centred."""
+  return np.stack([_car_plan(length + grow, width + grow) for grow, _ in SHADOW_LAYERS])
 
 
 def car_plan(x: float, y: float, heading: float, length: float, width: float) -> np.ndarray:
@@ -2702,10 +2721,27 @@ class BirdsEyeRenderer(Widget):
     return cars, screen
 
   def _shadows(self, poses) -> list:
-    """Ground ops: a soft dark footprint under each car at poses (x, y, heading), a little larger than its body."""
-    alpha = SHADOW_ALPHA * self.opacity
-    return [_fan(car_plan(x, y, heading, LEAD_LENGTH + grow, LEAD_WIDTH + grow), (0, 0, 0, alpha * share))
-            for x, y, heading in poses for grow, share in ((0.6, 0.18), (0.38, 0.22), (0.18, 0.3), (0.0, 0.35))]
+    """Ground ops: a soft dark footprint under each car at poses (x, y, heading), a little larger than its body.
+
+    Four stacked footprints (SHADOW_LAYERS) make it soft. They are drawn as the rings between them, each once with
+    the layers over it combined (1 - product of 1 - alpha), so the shadow looks the same while each pixel is blended
+    once instead of up to four times."""
+    alpha = SHADOW_ALPHA * self.opacity / 255
+    ops = []
+    plans = _shadow_plans(LEAD_LENGTH, LEAD_WIDTH)
+    for x, y, heading in poses:
+      outlines = bem.rotate_offsets(plans.reshape(-1, 2), x, y, heading).reshape(plans.shape)
+      clear = 1.0
+      for i, (outline, (_, share)) in enumerate(zip(outlines, SHADOW_LAYERS, strict=True)):
+        clear *= 1.0 - alpha * share
+        cover = (0, 0, 0, 255 * (1.0 - clear))
+        if i + 1 < len(outlines):
+          ring = np.empty((len(outline) + 1, 2, 2))
+          ring[:-1, 0], ring[:-1, 1], ring[-1] = outline, outlines[i + 1], (outline[0], outlines[i + 1][0])
+          ops.append(_strip(ring.reshape(-1, 2), cover))
+        else:
+          ops.append(_fan(outline, cover))
+    return ops
 
   def _map(self, scene, x_max: float, tiles: bool = False, ground: bem.ViewParams | None = None) -> list:
     """Match the map to the model's road and return the route's ground ops. With tiles (inside the raylib ground
