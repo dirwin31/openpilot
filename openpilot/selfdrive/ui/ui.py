@@ -18,7 +18,11 @@ from openpilot.starpilot.ui.wheel_input import poll_screen_off_wheel
 BIG_UI = gui_app.big_ui()
 
 
-def update_frame(preview=None, controllers=None, star=None, game_mode=None, arabesque=None):
+def update_frame(preview=None, controllers=None, star=None, game_mode=None, arabesque=None, pacing=None):
+  if pacing is not None and device.awake:
+    # A second display while StarPort streams the drive to the car screen: build frames at a lower rate.
+    pacing.wait(onroad=ui_state.started, alert=str(ui_state.sm["selfdriveState"].alertSize) != "none",
+                touched=bool(gui_app.mouse_events))
   gui_app.measure_frame_phase("ui_state", ui_state.update)
   refresh_local_timezone()
   if arabesque is not None:
@@ -88,12 +92,16 @@ def main():
   # Desktop replay profiles can share a single message namespace.
   pm = messaging.PubMaster(['uiDebug']) if ui_state.replay_clock is None else None
   star = layout.star if star_ui else None
+  pacing = None
+  if star_ui and ui_state.replay_clock is None:
+    from openpilot.starpilot.ui.stream_pacing import StreamPacing
+    pacing = StreamPacing(phone=lambda: getattr(layout, "_phone_showing", False), rate=gui_app.set_paced_fps)
   device.defer_ignition_wake = star_ui and not BIG_UI
   close_layout = getattr(layout, "close", None)
   try:
     poll_arabesque = getattr(layout, "poll_arabesque", None) if BIG_UI else None
     for should_render, frame_time, cpu_time in gui_app.render(
-      before_frame=lambda: update_frame(preview, controllers, star, poll_game_mode, poll_arabesque),
+      before_frame=lambda: update_frame(preview, controllers, star, poll_game_mode, poll_arabesque, pacing),
       after_present=device.finish_display_wake if device.defer_ignition_wake else None,
     ):
       if should_render:

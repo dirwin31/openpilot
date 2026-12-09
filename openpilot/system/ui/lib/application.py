@@ -280,6 +280,7 @@ class GuiApplication:
     self._ffmpeg_stop_event: threading.Event | None = None
     self._textures: dict[str, rl.Texture] = {}
     self._target_fps: int = _DEFAULT_FPS
+    self._paced_fps: int | None = None
     self._last_fps_log_time: float = time.monotonic()
     self._frame = 0
     self._window_close_requested = False
@@ -959,10 +960,15 @@ class GuiApplication:
     self._trace_log_callback = trace_log_callback
     rl.set_trace_log_callback(self._trace_log_callback)
 
+  def set_paced_fps(self, fps: int | None) -> None:
+    """The lower rate a caller holds frames to for now (starpilot stream_pacing), or None; FPS monitoring expects it."""
+    self._paced_fps = fps
+
   def _monitor_fps(self):
     fps = rl.get_fps()
     current_time = time.monotonic()
-    slow = fps < self._target_fps * FPS_DROP_THRESHOLD
+    expected = self._paced_fps or self._target_fps
+    slow = fps < expected * FPS_DROP_THRESHOLD
     if self._auto_timing_end:
       if slow and self.frame_timing is not None:
         timing = self.frame_timing
@@ -989,7 +995,7 @@ class GuiApplication:
         self._auto_timing_samples.clear()
 
     # Log FPS drop below threshold at regular intervals
-    if fps < self._target_fps * FPS_DROP_THRESHOLD:
+    if slow:
       current_time = time.monotonic()
       if current_time - self._last_fps_log_time >= FPS_LOG_INTERVAL:
         detail = ""
@@ -1001,7 +1007,7 @@ class GuiApplication:
           for name in FRAME_PHASES:
             if phase := self._frame_phases.get(name):
               detail += f", {name} wall/cpu {phase[0]:.1f}/{phase[1]:.1f}ms"
-        cloudlog.warning(f"FPS dropped below {self._target_fps}: {fps}{detail}")
+        cloudlog.warning(f"FPS dropped below {expected}: {fps}{detail}")
         self._last_fps_log_time = current_time
         if not self._auto_timing_end and current_time >= self._auto_timing_next:
           self._auto_timing_end = current_time + AUTO_TIMING_DURATION
@@ -1009,7 +1015,7 @@ class GuiApplication:
           self._auto_timing_samples.clear()
 
     # Strict mode: terminate UI if FPS drops too much
-    if STRICT_MODE and fps < self._target_fps * FPS_CRITICAL_THRESHOLD:
+    if STRICT_MODE and fps < expected * FPS_CRITICAL_THRESHOLD:
       cloudlog.error(f"FPS dropped critically below {fps}. Shutting down UI.")
       self.close_ffmpeg()
       os._exit(1)
