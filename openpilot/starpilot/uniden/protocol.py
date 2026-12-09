@@ -26,7 +26,8 @@ DEFAULT_CONFIG: dict[str, Any] = {'enabled': False, 'address': '', 'model': 'R8'
                   'border_edge': {'line': True, 'dashes': True, 'glow': False, 'veil': False, 'chevrons': True},
                   'border_muted_percent': 50,
                   'timed_mute': False, 'timed_mute_seconds': 5, 'timed_mute_strength': 6, 'timed_mute_bands': ['X', 'K', 'KA'],
-                  'timed_mute_settings': {}}
+                  'timed_mute_settings': {},
+                  'notify': False}
 OPTIONAL_KEYS = set(DEFAULT_CONFIG) - {'enabled', 'address', 'model'}
 # Mute mode, field 7 per PROTOCOL.md.
 MUTE_MODES = {'1': '', '2': 'manual', '3': 'memory', '4': 'auto_memory', '5': 'blocked', '6': 'quiet_ride'}
@@ -78,7 +79,7 @@ def normalize_config(value):
     if type(config[key]) is not bool:
       raise ValueError('Filter toggles must be boolean')
   config['frequency_rules'] = normalize_rules(config['frequency_rules'])
-  for key in ('quiet_ride', 'auto_learn'):
+  for key in ('quiet_ride', 'auto_learn', 'notify'):
     if type(config[key]) is not bool:
       raise ValueError('Quiet Ride and learning toggles must be boolean')
   if type(config['quiet_margin']) is not int or not 0 <= config['quiet_margin'] <= 15:

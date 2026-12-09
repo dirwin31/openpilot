@@ -30,7 +30,7 @@ const defaults = () => ({ enabled: false, address: '', model: 'R8',
   auto_mute: false, hide_filtered: false, hide_below_limit: false, hide_q_ride: false, hide_mute_memory: false, frequency_rules: [], quiet_ride: false, quiet_margin: 0, quiet_bands: ['X', 'K'],
   auto_learn: false, learn_bands: ['X', 'K'], border_bands: ['KA', 'LASER'], border_colors: { KA: 'coral', K: 'amber', LASER: 'coral' },
   border_edge: { line: true, dashes: true, glow: false, veil: false, chevrons: true }, border_muted_percent: 50,
-  timed_mute: false, timed_mute_seconds: 5, timed_mute_strength: 6, timed_mute_bands: ['X', 'K', 'KA'] })
+  timed_mute: false, timed_mute_seconds: 5, timed_mute_strength: 6, timed_mute_bands: ['X', 'K', 'KA'], notify: false })
 export const SWATCHES = { amber: '#FFBA4E', coral: '#FF5B65', magenta: '#FF1FCE', ice: '#9FE8FF', lime: '#A6FF00', white: '#FFFFFF', ultraviolet: '#7A1FFF' }
 export const EDGE_PARTS = {
   line: ['Line along the border', 'A line just inside the openpilot border.'],
@@ -318,6 +318,8 @@ export const UnidenPanel = {
               <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Enable Uniden integration" v-model="config.enabled" /><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
             <div class="gx-row gx-uniden__preference"><div class="gx-row__info"><span class="gx-row__label">Auto-mute saved frequencies</span><span class="gx-row__desc">Mute when every active signal matches an enabled rule. A brief initial beep may occur.</span></div>
               <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Automatically mute matching frequencies" v-model="config.auto_mute" /><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
+            <div class="gx-row gx-uniden__preference"><div class="gx-row__info"><span class="gx-row__label">Detector notifications (experimental)</span><span class="gx-row__desc">The detector sends each alert change instead of being read 10 times a second, so it uses less Bluetooth airtime. Alerts are still read once a second as a check.</span></div>
+              <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Detector notifications" v-model="config.notify" /><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
             <div class="gx-row gx-uniden__preference"><div class="gx-row__info"><span class="gx-row__label">Quiet Ride at the posted limit</span><span class="gx-row__desc">Mute the beep, keep the alert on screen, while you are at or under the posted limit plus the margin. Sudden strong signals are never quieted. Needs a known limit and a GPS fix.</span></div>
               <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Quiet Ride at the posted limit" v-model="config.quiet_ride" /><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
             <div v-if="config.quiet_ride" class="gx-uniden__sub">

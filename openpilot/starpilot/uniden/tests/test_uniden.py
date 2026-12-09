@@ -422,3 +422,68 @@ def test_connection_errors_are_friendly_and_keep_alerts_unavailable(error, expec
   assert result['connection_state'] == expected
   assert 'org.bluez' not in result['error']
   assert not result['connected'] and result['alerts'] == []
+
+
+def bands(result):
+  return [(a['band'], a['frequency']) for a in result['alerts']]
+
+
+def test_notifications_replace_the_ten_hertz_read_and_a_read_still_runs_each_second(setup, monkeypatch):
+  owner, client, _ = setup
+  pushed = []
+  client.subscribe.return_value = 'subscription'
+  client.pushed.side_effect = lambda subscription: [pushed.pop(0)] if pushed else []
+  clock = [100.0]
+  monkeypatch.setattr(transport.time, 'monotonic', lambda: clock[0])
+  first = exchange(owner, ADDRESS, 'R8', ('live',), notify=True)  # subscribes, and reads: nothing sent yet
+  assert first['connected'] and client.subscribe.call_args.args == (PATH + '/service/alert',)
+  pushed.append(b'1,00,LASER,8,0,5,F,1')
+  clock[0] += 0.1
+  second = exchange(owner, ADDRESS, 'R8', ('live',), notify=True)
+  assert second['alerts'][0]['band'] == 'LASER'  # the detector's own update, no read
+  clock[0] += 0.1
+  assert exchange(owner, ADDRESS, 'R8', ('live',), notify=True)['alerts'][0]['band'] == 'LASER'  # kept until the next one
+  assert [c.args[2] for c in client._call.call_args_list] == ['ReadValue']
+  clock[0] += transport.RESYNC_S
+  assert bands(exchange(owner, ADDRESS, 'R8', ('live',), notify=True)) == bands({'alerts': parse_alerts(PACKET)})  # the check read
+  assert [c.args[2] for c in client._call.call_args_list] == ['ReadValue'] * 2
+  assert client.subscribe.call_count == 1
+
+
+def test_a_notification_that_does_not_parse_or_a_failed_subscription_falls_back_to_reading(setup):
+  owner, client, _ = setup
+  client.subscribe.return_value = 'subscription'
+  client.pushed.side_effect = [[], [b'1,00,K']]  # a value split across packets
+  exchange(owner, ADDRESS, 'R8', ('live',), notify=True)
+  assert bands(exchange(owner, ADDRESS, 'R8', ('live',), notify=True)) == bands({'alerts': parse_alerts(PACKET)})
+  assert owner.uniden.counts['unparsed'] == 1
+  client.subscribe.side_effect = BluetoothRejected('org.bluez.Error.NotSupported')
+  owner.uniden.subscription = None
+  for _ in range(3):
+    assert exchange(owner, ADDRESS, 'R8', ('live',), notify=True)['connected']
+  assert sum(c.args[2] == 'ReadValue' for c in client._call.call_args_list) == 5
+  assert client.subscribe.call_count == 2  # a refusal is retried after SUBSCRIBE_RETRY_S, not on every read
+
+
+def test_turning_notifications_off_or_a_disconnect_ends_the_subscription(setup):
+  owner, client, objects = setup
+  client.subscribe.return_value = 'subscription'
+  client.pushed.return_value = []
+  exchange(owner, ADDRESS, 'R8', ('live',), notify=True)
+  exchange(owner, ADDRESS, 'R8', ('live',))
+  client.unsubscribe.assert_called_once_with('subscription')
+  exchange(owner, ADDRESS, 'R8', ('live',), notify=True)
+  objects[PATH][DEVICE]['Connected'] = False
+  with pytest.raises(BluetoothRejected):
+    exchange(owner, ADDRESS, 'R8', ('live',), notify=True)
+  assert client.unsubscribe.call_count == 2 and owner.uniden.subscription is None
+  objects[PATH][DEVICE]['Connected'] = True
+  exchange(owner, ADDRESS, 'R8', ('live',), notify=True)
+  assert client.subscribe.call_count == 3  # BlueZ ends notifications on a disconnect: subscribe again
+
+
+def test_notify_setting_is_a_boolean_off_by_default():
+  from openpilot.starpilot.uniden.protocol import DEFAULT_CONFIG, normalize_config
+  assert DEFAULT_CONFIG['notify'] is False and normalize_config({**CONFIG, 'notify': True})['notify'] is True
+  with pytest.raises(ValueError):
+    normalize_config({**CONFIG, 'notify': 1})
