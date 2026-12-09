@@ -918,35 +918,48 @@ def _software_ground(view: bem.ViewParams):
     _raw.rlPopMatrix()
 
 
+class _CpuFill:
+  """Strips and fans in screen pixels, gathered in draw order and filled as one triangle list by Raylib's CPU
+  triangles: far faster than its rasterizer, and one call instead of one per op."""
+
+  def __init__(self):
+    self.points: list = []
+    self.colors: list = []
+
+  def add(self, pixels: np.ndarray, strip: bool, color) -> None:
+    order = _strip_order(len(pixels)) if strip else _fan_order(len(pixels))
+    self.points.append(pixels[order])
+    self.colors.append(_fill(color.r, color.g, color.b, color.a, len(order)))
+
+  def flush(self) -> None:
+    if self.points:
+      rl.cpu.target_raylib()
+      rl.cpu.triangles(np.ascontiguousarray(np.concatenate(self.points), dtype=np.float32), np.concatenate(self.colors),
+                       rl.cpu.TRIANGLE_LIST)
+      self.points.clear()
+      self.colors.clear()
+
+
+def _ground_screen(matrix: np.ndarray, world: np.ndarray) -> np.ndarray:
+  """Ground points (N, 2) in meters to pixels through a camera matrix (4x4, as view.matrix), clamped at the near plane."""
+  m = matrix[[0, 1, 3]][:, [0, 1, 3]]  # ground points: z = 0
+  pixels = world @ m[:, :2].T + m[:, 2]
+  np.maximum(pixels[:, 2], bem.NEAR_DEPTH, out=pixels[:, 2])
+  return pixels[:, :2] / pixels[:, 2:]
+
+
 def _run_ground(ops, view: bem.ViewParams) -> None:
   """Software renderer: replay ground ops (meters) with their strips and fans projected on the CPU, as the cars are,
-  and filled by Raylib's CPU triangles. Its rasterizer, with the camera on its matrix stack, takes three times as
-  long for the same pixels. Each shared point buffer (the trailing _keep entry of a _strips list) is projected once,
-  and consecutive strips and fans go out as one triangle list in their order; any other op is replayed through the
-  ground camera on the matrix stack."""
+  and filled by Raylib's CPU triangles (_CpuFill). Its rasterizer, with the camera on its matrix stack, takes three
+  times as long for the same pixels. Each shared point buffer (the trailing _keep entry of a _strips list) is
+  projected once; any other op is replayed through the ground camera on the matrix stack."""
   if not ops:
     return
   strip, fan = _raw.DrawTriangleStrip, _raw.DrawTriangleFan
-  matrix = view.matrix[[0, 1, 3]][:, [0, 1, 3]]  # ground points: z = 0
   shared = [(op[1].ctypes.data, op[1].nbytes, op[1]) for op in ops if op[0] is _keep]
   projected: dict = {}
   other: list = []
-  points: list = []
-  colors: list = []
-
-  def screen(world: np.ndarray) -> np.ndarray:
-    pixels = world @ matrix[:, :2].T + matrix[:, 2]
-    np.maximum(pixels[:, 2], bem.NEAR_DEPTH, out=pixels[:, 2])
-    return pixels[:, :2] / pixels[:, 2:]
-
-  def flush() -> None:
-    if points:
-      rl.cpu.target_raylib()
-      rl.cpu.triangles(np.ascontiguousarray(np.concatenate(points), dtype=np.float32), np.concatenate(colors),
-                       rl.cpu.TRIANGLE_LIST)
-      points.clear()
-      colors.clear()
-
+  fill = _CpuFill()
   for op in ops:
     function = op[0]
     if function is not strip and function is not fan:
@@ -954,7 +967,7 @@ def _run_ground(ops, view: bem.ViewParams) -> None:
         other.append(op)
       continue
     if other:
-      flush()
+      fill.flush()
       with _software_ground(view):
         _run(other)
       other = []
@@ -964,18 +977,32 @@ def _run_ground(ops, view: bem.ViewParams) -> None:
     if isinstance(pointer, int):  # an offset into a shared buffer
       base, _, array = next(entry for entry in shared if entry[0] <= pointer < entry[0] + entry[1])
       if base not in projected:
-        projected[base] = screen(array.reshape(-1, 2))
+        projected[base] = _ground_screen(view.matrix, array.reshape(-1, 2))
       start = (pointer - base) // 8
       pixels = projected[base][start:start + count]
     else:  # its own ctypes view of the points
-      pixels = screen(np.frombuffer(pointer, dtype=np.float32, count=2 * count).reshape(count, 2))
-    order = _strip_order(count) if function is strip else _fan_order(count)
-    points.append(pixels[order])
-    colors.append(_fill(color.r, color.g, color.b, color.a, len(order)))
-  flush()
+      pixels = _ground_screen(view.matrix, np.frombuffer(pointer, dtype=np.float32, count=2 * count).reshape(count, 2))
+    fill.add(pixels, function is strip, color)
+  fill.flush()
   if other:
     with _software_ground(view):
       _run(other)
+
+
+_flat_cells: dict = {}  # id(MapCells) -> (cells, all its vertices (N, 2), each buffer's first row by address)
+
+
+def _cells_flat(cells) -> tuple[np.ndarray, dict]:
+  """A tile's vertex buffers joined once, so the software pass projects the tile in one product per frame."""
+  entry = _flat_cells.get(id(cells))
+  if entry is None or entry[0] is not cells:
+    if len(_flat_cells) >= 64:
+      _flat_cells.clear()
+    rows = np.cumsum([0] + [len(arr) for arr in cells.keep])
+    flat = np.concatenate(cells.keep).reshape(-1, 2) if cells.keep else np.empty((0, 2), np.float32)
+    entry = (cells, flat, {arr.ctypes.data: int(row) for arr, row in zip(cells.keep, rows[:-1], strict=True)})
+    _flat_cells[id(cells)] = entry
+  return entry[1], entry[2]
 
 
 @lru_cache(maxsize=256)
@@ -1566,7 +1593,7 @@ class BirdsEyeRenderer(Widget):
       saved = _begin_ground(view)
       run = _run if saved is not None else (lambda ops: _run_ground(ops, view))
       try:
-        route = self._map(scene, view.x_max, tiles=True)
+        route = self._map(scene, view.x_max, tiles=True, ground=view if saved is None else None)
         if scene.valid:
           self._update_throttle(scene)
           road = self._road_draw(scene, reference)
@@ -2680,14 +2707,15 @@ class BirdsEyeRenderer(Widget):
     return [_fan(car_plan(x, y, heading, LEAD_LENGTH + grow, LEAD_WIDTH + grow), (0, 0, 0, alpha * share))
             for x, y, heading in poses for grow, share in ((0.6, 0.18), (0.38, 0.22), (0.18, 0.3), (0.0, 0.35))]
 
-  def _map(self, scene, x_max: float, tiles: bool = False) -> list:
+  def _map(self, scene, x_max: float, tiles: bool = False, ground: bem.ViewParams | None = None) -> list:
     """Match the map to the model's road and return the route's ground ops. With tiles (inside the raylib ground
-    pass), the road network from the map tiles is drawn first, under everything else."""
+    pass), the road network from the map tiles is drawn first, under everything else; ground is the camera when the
+    software renderer's pass projects on the CPU (_run_ground)."""
     self._route_approximate = False
     if self.clock() < self._map_retry_at:
       return []
     try:
-      return self._navigation_route(scene, x_max, tiles)
+      return self._navigation_route(scene, x_max, tiles, ground)
     except Exception:
       from openpilot.common.swaglog import cloudlog
       cloudlog.exception("3D navigation data unavailable")
@@ -2701,7 +2729,7 @@ class BirdsEyeRenderer(Widget):
       size = self._font_size(rect) * SUBLABEL_SCALE
       self._outlined("Approximate GPS route", size, rect.x + 12, rect.y + rect.height - size - 12, (245, 185, 91))
 
-  def _navigation_route(self, scene, x_max: float, tiles: bool = False) -> list:
+  def _navigation_route(self, scene, x_max: float, tiles: bool = False, ground: bem.ViewParams | None = None) -> list:
     underlay = self.map_underlay
     if underlay is None:
       return []
@@ -2720,7 +2748,7 @@ class BirdsEyeRenderer(Widget):
     step = dt / MAP_FADE_S
     self._map_vis = min(1.0, self._map_vis + step) if self._map_locked else max(0.0, self._map_vis - step)
     if tiles and self._map_vis > 0.0:
-      self._map_tiles(placed, lateral, turn, x_max)
+      self._map_tiles(placed, lateral, turn, x_max, ground)
     nav = self.navigation
     if nav is None or getattr(nav, 'arrived', False) or not getattr(nav, 'route', ()):
       return []
@@ -2792,7 +2820,7 @@ class BirdsEyeRenderer(Widget):
     drawn = [(self._building_gpu[id(mesh)], pose) for mesh, pose in tiles if id(mesh) in self._building_gpu and pose is not None]
     return (gpu, drawn) if drawn else None
 
-  def _map_tiles(self, placed, lateral: float, turn: float, x_max: float) -> None:
+  def _map_tiles(self, placed, lateral: float, turn: float, x_max: float, ground: bem.ViewParams | None = None) -> None:
     """The road network (every street, so the cross streets show) as asphalt ribbons with curbs. Each tile's strips
     were built once off the render thread; a frame only picks the cells in view and sets one matrix per tile."""
     from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
@@ -2803,6 +2831,9 @@ class BirdsEyeRenderer(Widget):
       self._map_colours = a, colours
     colours = self._map_colours[1]
     fallback = colours[4]
+    if ground is not None:
+      self._map_tiles_cpu(placed, lateral, turn, x_max, ground, colours, fallback)
+      return
     _raw.rlDrawRenderBatchActive()
     camera = _raw.rlGetMatrixModelview()
     outer = _matrix_array(camera)
@@ -2825,6 +2856,31 @@ class BirdsEyeRenderer(Widget):
         _raw.rlDrawRenderBatchActive()
     finally:
       _raw.rlSetMatrixModelview(camera)
+
+  @staticmethod
+  def _map_tiles_cpu(placed, lateral: float, turn: float, x_max: float, ground: bem.ViewParams, colours, fallback) -> None:
+    """_map_tiles for the software renderer, whose matrix stack rlSetMatrixModelview never reaches: each tile's
+    vertices go through the camera and its pose on the CPU once a frame, and the cells in view are filled as one
+    triangle list (_CpuFill), in the same order."""
+    from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
+    fill = _CpuFill()
+    strip = _raw.DrawTriangleStrip
+    for anchor, pose in placed:
+      cells = anchor.drawn
+      if not isinstance(cells, MapCells) or not len(cells.centres):
+        continue
+      x, y = to_car(cells.centres, *pose, lateral, turn).T
+      r = cells.radii
+      shown = (x > -MAP_BEHIND - r) & (x < x_max + r) & (np.abs(y) < MAP_BEHIND + x_max * 0.9 + r)
+      if not shown.any():
+        continue
+      flat, rows = _cells_flat(cells)
+      pixels = _ground_screen(ground.matrix @ pose_matrix(*pose, lateral=lateral, turn=turn), flat)
+      for func, ptr, n, key in map(cells.calls.__getitem__, np.flatnonzero(shown[cells.cell_of]).tolist()):
+        if n >= 3:
+          start = rows[ptr]
+          fill.add(pixels[start:start + n], func is strip, colours.get(key, fallback))
+    fill.flush()
 
   @staticmethod
   def _match_route(lines, parts):
