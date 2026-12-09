@@ -168,3 +168,27 @@ def test_turn_pin_follows_route_length_around_a_corner():
   np.testing.assert_allclose(bew.maneuver_point([line], 30.), [20., -10.])
   np.testing.assert_allclose(bew.maneuver_point([line - [5., 0.]], 25.), [15., -10.])
   assert bew.maneuver_point([line], 100.) is None
+
+
+def test_software_map_tiles_pick_the_same_triangles_as_drawing_each_strip():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  rng = np.random.default_rng(3)
+  lines = tuple((int(rng.integers(0, 3)), rng.uniform(-400, 400, 2) + np.cumsum(rng.normal(0, 25, (int(rng.integers(2, 9)), 2)), axis=0))
+                for _ in range(40))
+  cells = ber._cells_from_data(bew.map_cells_data(lines, WIDTHS))
+  matrix = np.array([[0.1, 2.0, 0.0, 640], [1.5, -0.2, 0.0, 300], [0, 0, 1, 0], [0.01, 0.002, 0, 1.0]])
+  colors = {key: ber._ccolor((7 * key % 255, 50, 90, 255)) for key in {call[3] for call in cells.calls}}
+  tile = ber._cells_triangles(cells)
+  for shown in (rng.random(len(cells.centres)) < 0.5, np.ones(len(cells.centres), bool)):
+    rows = np.cumsum([0] + [len(array) for array in cells.keep])
+    start = {array.ctypes.data: int(row) for array, row in zip(cells.keep, rows[:-1], strict=True)}
+    pixels = ber._ground_screen(matrix, np.concatenate(cells.keep))
+    expected = ber._CpuFill()
+    for _, pointer, count, key in map(cells.calls.__getitem__, np.flatnonzero(shown[cells.cell_of]).tolist()):
+      if count >= 3:
+        expected.add(pixels[start[pointer]:start[pointer] + count], True, colors[key])
+    vertices, index, keys = ber._tile_pick(tile, shown)
+    palette = np.array([ber._packed_color(colors[key]) for key in tile.keys], np.uint32)
+    np.testing.assert_array_equal(ber._ground_screen(matrix, vertices)[index], np.concatenate(expected.points))
+    np.testing.assert_array_equal(palette[keys], np.concatenate(expected.colors))
+    assert ber._tile_pick(tile, shown)[1] is index  # kept while the same cells are in view

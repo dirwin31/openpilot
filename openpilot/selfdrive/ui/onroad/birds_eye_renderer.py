@@ -1002,20 +1002,69 @@ def _run_ground(ops, view: bem.ViewParams) -> None:
       _run(other)
 
 
-_flat_cells: dict = {}  # id(MapCells) -> (cells, all its vertices (N, 2), each buffer's first row by address)
+class _TileTriangles(NamedTuple):
+  """A map tile's draw calls as one triangle list, built once per tile for the software pass."""
+  cells: object
+  flat: np.ndarray      # (N, 2) every vertex of the tile
+  row_cell: np.ndarray  # (N,) the cell of each vertex
+  index: np.ndarray     # (T,) the triangle list: every strip of 3+ vertices in draw order, as rows of flat
+  cell: np.ndarray      # (T,) the cell of each entry of index
+  key: np.ndarray       # (T,) the color of each entry of index, as a position in keys
+  keys: tuple           # the layer keys the colors are looked up by
+  picks: dict           # shown cells (bytes) -> (vertices of those cells, the triangle list as rows of them, color keys)
 
 
-def _cells_flat(cells) -> tuple[np.ndarray, dict]:
-  """A tile's vertex buffers joined once, so the software pass projects the tile in one product per frame."""
-  entry = _flat_cells.get(id(cells))
-  if entry is None or entry[0] is not cells:
-    if len(_flat_cells) >= 64:
-      _flat_cells.clear()
-    rows = np.cumsum([0] + [len(arr) for arr in cells.keep])
+_tile_triangles: dict = {}  # id(MapCells) -> _TileTriangles
+
+
+def _cells_triangles(cells) -> _TileTriangles:
+  """A tile's vertex buffers joined and its strips laid out as one triangle list, once, so a frame only projects the
+  vertices of the cells in view and picks their triangles by mask instead of one strip at a time."""
+  entry = _tile_triangles.get(id(cells))
+  if entry is None or entry.cells is not cells:
+    if len(_tile_triangles) >= 64:
+      _tile_triangles.clear()
+    sizes = [len(arr) for arr in cells.keep]
+    starts = np.cumsum([0] + sizes)
+    row_of = {arr.ctypes.data: int(row) for arr, row in zip(cells.keep, starts[:-1], strict=True)}
     flat = np.concatenate(cells.keep).reshape(-1, 2) if cells.keep else np.empty((0, 2), np.float32)
-    entry = (cells, flat, {arr.ctypes.data: int(row) for arr, row in zip(cells.keep, rows[:-1], strict=True)})
-    _flat_cells[id(cells)] = entry
-  return entry[1], entry[2]
+    keys: dict = {}
+    index, cell, key = [], [], []
+    for (_, ptr, n, layer), cell_index in zip(cells.calls, cells.cell_of.tolist(), strict=True):
+      if n < 3:
+        continue
+      order = _strip_order(n) + row_of[ptr]
+      index.append(order)
+      cell.append(np.full(len(order), cell_index, np.int32))
+      key.append(np.full(len(order), keys.setdefault(layer, len(keys)), np.int16))
+    row_cell = np.repeat(np.asarray(cells.cell_of, np.int32), sizes) if sizes else np.empty(0, np.int32)
+    joined = (np.concatenate(index).astype(np.intp), np.concatenate(cell), np.concatenate(key)) if index else \
+      (np.empty(0, np.intp), np.empty(0, np.int32), np.empty(0, np.int16))
+    entry = _TileTriangles(cells, flat, row_cell, *joined, tuple(keys), {})
+    _tile_triangles[id(cells)] = entry
+  return entry
+
+
+def _tile_pick(tile: _TileTriangles, shown: np.ndarray) -> tuple:
+  """(vertices, triangle list as rows of them, color keys) of a tile's cells in view. The cells in view change only
+  as the car moves on, so the pick is kept per set of cells (a few, the newest last) and a frame only projects."""
+  mask = shown.tobytes()
+  pick = tile.picks.get(mask)
+  if pick is None:
+    picked = shown[tile.cell]
+    rows = np.flatnonzero(shown[tile.row_cell])
+    compact = np.full(len(tile.flat), -1, np.intp)
+    compact[rows] = np.arange(len(rows))
+    pick = (np.ascontiguousarray(tile.flat[rows]), compact[tile.index[picked]], tile.key[picked])
+    if len(tile.picks) >= 4:
+      tile.picks.pop(next(iter(tile.picks)))
+    tile.picks[mask] = pick
+  return pick
+
+
+def _packed_color(color) -> int:
+  """A Color struct as rl.cpu.triangles' packed ABGR."""
+  return (color.a << 24) | (color.b << 16) | (color.g << 8) | color.r
 
 
 @lru_cache(maxsize=256)
@@ -2904,7 +2953,6 @@ class BirdsEyeRenderer(Widget):
     triangle list (_CpuFill), in the same order."""
     from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
     fill = _CpuFill()
-    strip = _raw.DrawTriangleStrip
     for anchor, pose in placed:
       cells = anchor.drawn
       if not isinstance(cells, MapCells) or not len(cells.centres):
@@ -2914,12 +2962,14 @@ class BirdsEyeRenderer(Widget):
       shown = (x > -MAP_BEHIND - r) & (x < x_max + r) & (np.abs(y) < MAP_BEHIND + x_max * 0.9 + r)
       if not shown.any():
         continue
-      flat, rows = _cells_flat(cells)
-      pixels = _ground_screen(ground.matrix @ pose_matrix(*pose, lateral=lateral, turn=turn), flat)
-      for func, ptr, n, key in map(cells.calls.__getitem__, np.flatnonzero(shown[cells.cell_of]).tolist()):
-        if n >= 3:
-          start = rows[ptr]
-          fill.add(pixels[start:start + n], func is strip, colours.get(key, fallback))
+      tile = _cells_triangles(cells)
+      vertices, index, keys = _tile_pick(tile, shown)
+      if not len(index):
+        continue
+      pixels = _ground_screen(ground.matrix @ pose_matrix(*pose, lateral=lateral, turn=turn), vertices)
+      palette = np.array([_packed_color(colours.get(key, fallback)) for key in tile.keys], np.uint32)
+      fill.points.append(pixels[index])
+      fill.colors.append(palette[keys])
     fill.flush()
 
   @staticmethod
