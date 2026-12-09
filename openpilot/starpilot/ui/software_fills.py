@@ -7,7 +7,8 @@ import numpy as np
 
 SMALL_AREA = 1024  # px^2 in drawing units; smaller fills stay in Raylib's batch
 PATCHED = ("draw_rectangle", "draw_rectangle_rec", "draw_rectangle_gradient_v", "draw_rectangle_gradient_h",
-           "draw_rectangle_rounded", "draw_rectangle_lines_ex", "draw_circle", "draw_circle_v", "begin_blend_mode", "end_blend_mode")
+           "draw_rectangle_rounded", "draw_rectangle_lines_ex", "draw_circle", "draw_circle_v", "draw_poly", "begin_blend_mode",
+           "end_blend_mode")
 
 
 def packed(color) -> int:
@@ -41,6 +42,15 @@ def _circle(radius: float) -> np.ndarray:
   """A circle around the origin as polygon points, with Raylib's own segment count for that radius or more."""
   segments = max(36, math.ceil(2 * math.pi * radius / 4))
   angles = np.linspace(0, 2 * math.pi, segments, endpoint=False)
+  points = np.stack([radius * np.cos(angles), radius * np.sin(angles)], 1).astype(np.float32)
+  points.flags.writeable = False
+  return points
+
+
+@lru_cache(maxsize=64)
+def _regular(sides: int, radius: float, rotation: float) -> np.ndarray:
+  """A regular polygon around the origin, clockwise on screen, its first corner at rotation degrees, as Raylib's DrawPoly."""
+  angles = math.radians(rotation) + np.arange(sides) * (2 * math.pi / sides)
   points = np.stack([radius * np.cos(angles), radius * np.sin(angles)], 1).astype(np.float32)
   points.flags.writeable = False
   return points
@@ -107,6 +117,15 @@ def install(rl) -> None:
       return original["draw_circle_v"](center, radius, color)
     circle(center.x, center.y, radius, color)
 
+  def draw_poly(center, sides, radius, rotation, color):
+    # Always the CPU filler, whatever the size: the software rasterizer culls DrawPoly's triangles, so Raylib's own
+    # path draws nothing (a stop sign's octagon went missing in the car view).
+    if sides < 3 or radius <= 0:
+      return
+    points = _regular(int(sides), float(radius), float(rotation)) + np.array((center.x, center.y), np.float32)
+    rl.cpu.target_raylib()
+    rl.cpu.polygon(points, _colors(len(points), packed(color)))
+
   def draw_rectangle_lines_ex(rec, thickness, color):
     x, y, width, height = rec.x, rec.y, rec.width, rec.height
     thickness = min(thickness, width / 2, height / 2)
@@ -127,5 +146,6 @@ def install(rl) -> None:
     original["end_blend_mode"]()
 
   for function in (draw_rectangle, draw_rectangle_rec, draw_rectangle_gradient_v, draw_rectangle_gradient_h,
-                   draw_rectangle_rounded, draw_rectangle_lines_ex, draw_circle, draw_circle_v, begin_blend_mode, end_blend_mode):
+                   draw_rectangle_rounded, draw_rectangle_lines_ex, draw_circle, draw_circle_v, draw_poly, begin_blend_mode,
+                   end_blend_mode):
     setattr(rl, function.__name__, function)
