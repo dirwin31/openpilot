@@ -17,6 +17,12 @@ off), even with the widget hidden or covered by an openpilot alert. Leaving the
 driving UI stops it. Both local Bluetooth and the StarPort owner run the same
 exchange.
 
+**Detector notifications (experimental)** subscribes to the alert
+characteristic instead: each exchange uses the newest value the detector sent,
+and reads it only once a second as a check, or when a sent value does not parse.
+A refused subscription falls back to reading and is retried after 10 s. The
+owning process logs `uniden_notify` counts (sent, read, unparsed) each minute.
+
 ## Rules
 
 - **Frequency rules.** Up to 32 rules with a label, X/K/KA band, frequency in GHz
