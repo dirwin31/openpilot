@@ -980,7 +980,7 @@ def _run_ground(ops, view: bem.ViewParams) -> None:
       starts.append(rows)
       sources.append(np.frombuffer(pointer, dtype=np.float32, count=2 * op[2]).reshape(-1, 2))
       rows += op[2]
-  pixels = _ground_screen(view.matrix, np.concatenate(sources)) if sources else None
+  pixels = _ground_screen(view.matrix, np.concatenate(sources)) if sources else np.empty((0, 2))
   other: list = []
   fill = _CpuFill()
   for op, start in zip(ops, starts, strict=True):
@@ -1107,7 +1107,7 @@ def _car_plan(length: float, width: float) -> np.ndarray:
 
 @lru_cache(maxsize=4)
 def _shadow_plans(length: float, width: float) -> np.ndarray:
-  """The footprints of a car's soft shadow layers (SHADOW_LAYERS), outermost first: (layers, N, 2), centred."""
+  """The footprints of a car's soft shadow layers (SHADOW_LAYERS), outermost first: (layers, N, 2), centered."""
   return np.stack([_car_plan(length + grow, width + grow) for grow, _ in SHADOW_LAYERS])
 
 
