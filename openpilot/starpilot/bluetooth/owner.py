@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from queue import Full
+from queue import Empty, Full
 import fcntl
 import json
 import os
@@ -45,6 +45,7 @@ def set_device_class(major: int, minor: int) -> bool:
 BLUEZ = 'org.bluez'
 ADAPTER = 'org.bluez.Adapter1'
 DEVICE = 'org.bluez.Device1'
+GATT_CHARACTERISTIC = 'org.bluez.GattCharacteristic1'
 # BlueZ Connect failures that mean the device never answered.
 UNREACHABLE_ERRORS = ('org.bluez.Error.Failed', 'org.bluez.Error.NotAvailable', 'org.bluez.Error.NotReady',
                       'org.bluez.Error.ConnectionAttemptFailed', 'org.bluez.Error.BREDR.ProfileUnavailable')
@@ -222,6 +223,53 @@ class BlueZ:
         raise BluetoothUnavailable('Bluetooth service could not be reached')
       raise BluetoothRejected(error_name)
     return reply
+
+  def subscribe(self, path: str):
+    """Start GATT notifications on a characteristic. The returned handle's queue receives each PropertiesChanged the
+    characteristic sends; read them with pushed(). BlueZ ends the notifications itself when the device disconnects."""
+    from jeepney.bus_messages import message_bus
+    rule = MatchRule(type='signal', interface='org.freedesktop.DBus.Properties', member='PropertiesChanged', path=path)
+    handle = self.router.filter(rule, bufsize=64)
+    try:
+      self._checked(self.router.send_and_get_reply(message_bus.AddMatch(rule), timeout=2.0))
+    except BaseException:
+      handle.close()
+      raise
+    try:
+      self._call(path, GATT_CHARACTERISTIC, 'StartNotify', timeout=3.0)
+    except BluetoothRejected as error:
+      if str(error) != 'org.bluez.Error.InProgress':  # this connection already has them on
+        self.unsubscribe((handle, rule, path))
+        raise
+    except BaseException:
+      self.unsubscribe((handle, rule, path))
+      raise
+    return handle, rule, path
+
+  @staticmethod
+  def pushed(subscription) -> list[bytes]:
+    """The values the characteristic sent since the last call, oldest first."""
+    handle = subscription[0]
+    values = []
+    while True:
+      try:
+        message = handle.queue.get_nowait()
+      except Empty:
+        return values
+      interface, changed = message.body[0], message.body[1]
+      if interface == GATT_CHARACTERISTIC and 'Value' in changed:
+        values.append(bytes(_unwrap(changed['Value'])))
+
+  def unsubscribe(self, subscription) -> None:
+    from jeepney.bus_messages import message_bus
+    handle, rule, path = subscription
+    handle.close()
+    for message in (new_method_call(DBusAddress(path, bus_name=BLUEZ, interface=GATT_CHARACTERISTIC), 'StopNotify'),
+                    message_bus.RemoveMatch(rule)):
+      try:
+        self.router.send_and_get_reply(message, timeout=2.0)
+      except (OSError, TimeoutError):
+        pass
 
   def properties(self, path: str, interface: str, timeout: float = 2.0) -> tuple[dict[str, Any], str]:
     """One object's properties and the bus name of the BlueZ that answered: a few hundred bytes, where
