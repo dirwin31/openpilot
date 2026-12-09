@@ -1,0 +1,54 @@
+from openpilot.starpilot.ui.stream_pacing import STREAMING_FPS, TOUCH_HOLD_S, VBLANK_S, StreamPacing
+
+
+def make(active=True, phone=False):
+  now = [100.0]
+  slept = []
+  def sleep(seconds):
+    slept.append(seconds)
+    now[0] += seconds
+  pacing = StreamPacing(active=lambda: active, phone=lambda: phone, clock=lambda: now[0], sleep=sleep)
+  return pacing, now, slept
+
+
+def frame(pacing, now, build=0.005, **kw):
+  pacing.wait(**{'onroad': True, 'alert': False, 'touched': False, **kw})
+  now[0] += build
+
+
+def test_streaming_frames_start_a_slow_frame_apart():
+  pacing, now, slept = make()
+  starts = []
+  for _ in range(5):
+    frame(pacing, now)
+    starts.append(pacing.started_at)
+  gaps = [b - a for a, b in zip(starts, starts[1:], strict=False)]
+  assert all(abs(gap - (1 / STREAMING_FPS - VBLANK_S)) < 1e-9 for gap in gaps)
+
+
+def test_full_rate_without_the_stream_offroad_with_an_alert_or_a_phone():
+  for active, phone, kw in ((False, False, {}), (True, False, {'onroad': False}), (True, False, {'alert': True}), (True, True, {})):
+    pacing, now, slept = make(active, phone)
+    for _ in range(4):
+      frame(pacing, now, **kw)
+    assert slept == [], (active, phone, kw)
+
+
+def test_the_frame_rate_monitor_expects_the_slow_rate_only_while_slow():
+  rates = []
+  pacing = StreamPacing(active=lambda: True, rate=rates.append, clock=lambda: 100.0, sleep=lambda s: None)
+  pacing.wait(onroad=True, alert=False, touched=False)
+  pacing.wait(onroad=True, alert=False, touched=False)
+  pacing.wait(onroad=True, alert=True, touched=False)
+  assert rates == [STREAMING_FPS, None]
+
+
+def test_a_touch_keeps_full_rate_for_a_while():
+  pacing, now, slept = make()
+  frame(pacing, now, touched=True)
+  while now[0] < 100.0 + TOUCH_HOLD_S - 0.1:
+    frame(pacing, now, build=0.016)
+  assert slept == []
+  for _ in range(10):
+    frame(pacing, now, build=0.016)
+  assert slept, 'slow again once the screen has been left alone'

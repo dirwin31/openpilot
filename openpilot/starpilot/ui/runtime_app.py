@@ -2299,6 +2299,7 @@ class StarMainLayout(MainLayout):
   def _phone_frame_rate(self, showing: bool) -> None:
     """A phone picture needs at least 30 fps; screens that normally run slower speed up only while it shows."""
     from openpilot.starpilot.system.phone_projection.layout import PHONE_UI_FPS
+    self._phone_showing = showing  # stream_pacing keeps this screen at full rate while it shows
     if showing == getattr(self, "_phone_fast", False) or gui_app.target_fps >= PHONE_UI_FPS:
       return
     self._phone_fast = showing
