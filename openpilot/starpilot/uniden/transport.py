@@ -56,14 +56,14 @@ def exchange(owner, address, model, session, *, mute=None, auto_mute=False, freq
       owner._admission_enter()
       admitted = True
     client = owner._client()
-    adapter, props, sender = client.adapter_identity()
+    objects = client._objects()  # one snapshot of BlueZ for the adapter and the device: the detector polls at 10 Hz
+    adapter, props, sender = client.adapter_identity(objects)
     if props.get('Powered') is not True:
       raise BluetoothRejected('Turn on Bluetooth to connect the detector', code='radio_off')
     if props.get('Discovering') is True:
       raise BluetoothRejected('Finish Bluetooth discovery before connecting the detector', code='busy')
     if lease is not None and (adapter, sender) != (lease.adapter_path, lease.bluez_sender):
       raise BluetoothRejected('Android Auto adapter changed', code='changed')
-    objects = client._objects()
     device = next(((p, i[DEVICE]) for p, i in objects.items() if DEVICE in i and
                    i[DEVICE].get('Address', '').upper() == address and p.startswith(adapter + '/')), None)
     if device is None:
@@ -96,10 +96,11 @@ def exchange(owner, address, model, session, *, mute=None, auto_mute=False, freq
     alerts = read()
     observed_at = time.monotonic()
     validate()
-    current_adapter, current_props, current_sender = client.adapter_identity()
+    current_objects = client._objects()
+    current_adapter, current_props, current_sender = client.adapter_identity(current_objects)
     if (current_adapter, current_sender) != (adapter, sender) or current_props.get('Powered') is not True:
       raise BluetoothRejected('Bluetooth adapter changed', code='changed')
-    current = client._objects().get(path, {}).get(DEVICE, {})
+    current = current_objects.get(path, {}).get(DEVICE, {})
     if current.get('Paired') is not True or current.get('Connected') is not True:
       raise BluetoothRejected('Detector connection changed', code='changed')
     state.seen = apply(alerts, rules, situation, state.seen, observed_at)
