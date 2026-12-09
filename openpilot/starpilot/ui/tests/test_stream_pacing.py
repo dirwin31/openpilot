@@ -1,4 +1,4 @@
-from openpilot.starpilot.ui.stream_pacing import STREAMING_FPS, TOUCH_HOLD_S, VBLANK_S, StreamPacing
+from openpilot.starpilot.ui.stream_pacing import RATE_SETTLE_S, STREAMING_FPS, TOUCH_HOLD_S, VBLANK_S, StreamPacing
 
 
 def make(active=True, phone=False):
@@ -34,13 +34,26 @@ def test_full_rate_without_the_stream_offroad_with_an_alert_or_a_phone():
     assert slept == [], (active, phone, kw)
 
 
-def test_the_frame_rate_monitor_expects_the_slow_rate_only_while_slow():
-  rates = []
-  pacing = StreamPacing(active=lambda: True, rate=rates.append, clock=lambda: 100.0, sleep=lambda s: None)
+def test_the_frame_rate_monitor_expects_the_slow_rate_until_the_measured_rate_catches_up():
+  rates, now = [], [100.0]
+  pacing = StreamPacing(active=lambda: True, rate=rates.append, clock=lambda: now[0], sleep=lambda s: None)
   pacing.wait(onroad=True, alert=False, touched=False)
   pacing.wait(onroad=True, alert=False, touched=False)
+  assert rates == [STREAMING_FPS]
+  pacing.wait(onroad=True, alert=True, touched=False)
+  now[0] += RATE_SETTLE_S / 2
+  pacing.wait(onroad=True, alert=True, touched=False)
+  assert rates == [STREAMING_FPS], 'raylib still averages the slow frames'
+  now[0] += RATE_SETTLE_S / 2
   pacing.wait(onroad=True, alert=True, touched=False)
   assert rates == [STREAMING_FPS, None]
+  pacing.wait(onroad=True, alert=False, touched=False)
+  now[0] += 0.1
+  pacing.wait(onroad=True, alert=True, touched=False)
+  now[0] += 0.5
+  pacing.wait(onroad=False, alert=False, touched=False)
+  pacing.wait(onroad=True, alert=False, touched=False)
+  assert rates == [STREAMING_FPS, None, STREAMING_FPS], 'slow again before it settled: never told full rate'
 
 
 def test_a_touch_keeps_full_rate_for_a_while():
