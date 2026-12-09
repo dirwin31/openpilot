@@ -184,6 +184,34 @@ def test_service_defaults_configure_authority_and_selected_device():
   assert result['config'] == normalize_config({**DEFAULT_CONFIG, **CONFIG}) and not result['connected'] and result['alerts'] == []
 
 
+def test_status_reads_close_together_share_one_detector_read():
+  now = [100.]
+  params = Mock()
+  params.get.return_value = CONFIG
+  service = DetectorService(params, lambda: False, store=Mock(active=list, candidates=[], locks=[]), clock=lambda: now[0])
+  transport = Mock(return_value={'connected': False, 'alerts': []})
+  first = service.request({'operation': 'status'}, transport)
+  now[0] += .05
+  assert service.request({'operation': 'status'}, transport) == first and transport.call_count == 1
+  with pytest.raises(BluetoothRejected):
+    service.request({'operation': 'status'}, transport, valid=lambda: False)
+  now[0] += .05
+  service.request({'operation': 'status'}, transport)
+  assert transport.call_count == 2, 'an older read is not reused'
+  service.request({'operation': 'mute', 'address': ADDRESS, 'alerts': [], 'observed_at': now[0]}, transport)
+  service.request({'operation': 'status'}, transport)
+  assert transport.call_count == 4, 'a mute always reaches the detector and the next status reads again'
+  params.get.return_value = {**CONFIG, 'auto_mute': True}
+  service.request({'operation': 'status'}, transport)
+  assert transport.call_count == 5, 'a changed setting reads again'
+  transport.side_effect = OSError('gone')
+  now[0] += 1
+  service.request({'operation': 'status'}, transport)
+  transport.side_effect = None
+  service.request({'operation': 'status'}, transport)
+  assert transport.call_count == 7, 'a failed read is not shared'
+
+
 def test_feed_stale_and_hidden_and_failed_mute_not_replayed():
   now = [10.]
   state = {'config': CONFIG, 'connected': True, 'address': ADDRESS, 'observed_at': 10., 'alerts': parse_alerts(PACKET), 'can_mute': True}
