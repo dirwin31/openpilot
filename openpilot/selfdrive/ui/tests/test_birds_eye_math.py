@@ -897,25 +897,52 @@ def test_stream_upload_reuses_storage_and_preserves_strip_bridges():
   assert gp.stream.count == 0 and len(uploads) == 2
 
 
-def test_the_software_renderer_gets_the_ground_camera_on_its_own_matrix_stack(monkeypatch):
+def test_the_software_renderer_projects_the_ground_itself(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
-  calls = []
+  calls, drawn = [], []
 
   class Raw:
+    DrawTriangleStrip, DrawTriangleFan = object(), object()
+
     def __getattr__(self, name):
-      if name == 'rlGetMatrixModelview':
-        return lambda: ber._CMatrix(*np.eye(4, dtype=np.float32).ravel().tolist())
       if name == 'rlMultMatrixf':
         return lambda pointer: calls.append((name, np.ctypeslib.as_array(pointer, (16,)).copy()))
-      return lambda *args: calls.append((name, None))
+      return lambda *args: calls.append((name, args))
+
+  class Cpu:
+    software, TRIANGLE_LIST = True, 0
+
+    @staticmethod
+    def target_raylib():
+      pass
+
+    @staticmethod
+    def triangles(points, colors, mode):
+      drawn.append((np.array(points), np.array(colors), mode))
 
   monkeypatch.setattr(ber, '_raw', Raw())
-  monkeypatch.setattr(ber, '_software', lambda: True)
+  monkeypatch.setattr(ber, 'rl', SimpleNamespace(cpu=Cpu()))
   view = bem.view_params(RECT, bem.BirdsEyeConfig())
-  saved = ber._begin_ground(view)
-  names = [name for name, _ in calls]
   # rlSetMatrixModelview only feeds the GPU batch: the software renderer would draw the ground in meters at the origin.
-  assert 'rlSetMatrixModelview' not in names and names[-2:] == ['rlPushMatrix', 'rlMultMatrixf']
-  assert np.allclose(calls[-1][1].reshape(4, 4).T, bem.ground_matrix(view), atol=1e-4)
-  ber._end_ground(saved)
-  assert [name for name, _ in calls][-1] == 'rlPopMatrix' and 'rlSetMatrixModelview' not in [name for name, _ in calls]
+  assert ber._begin_ground(view) is None and [name for name, _ in calls] == ['rlDrawRenderBatchActive']
+  calls.clear()
+  strip = np.array([[5, -2], [5, 2], [9, -2], [9, 2], [14, -2], [14, 2]], np.float32)
+  fan = np.array([[20, -1], [20, 1], [22, 1], [22, -1]], np.float32)
+  ops = ber._strips(strip, [(0, 2), (1, 3)], [(1, 2, 3, 255), (4, 5, 6, 128)]) + [ber._fan(fan, (7, 8, 9, 64))]
+  ber._run_ground(ops, view)
+  assert len(drawn) == 1 and drawn[0][2] == Cpu.TRIANGLE_LIST  # one call, in op order
+  def screen(points):
+    m = view.matrix[[0, 1, 3]][:, [0, 1, 3]]
+    p = points @ m[:, :2].T + m[:, 2]
+    return p[:, :2] / p[:, 2:]
+  world = np.concatenate([strip[[0, 1, 2, 1, 2, 3]], strip[[2, 3, 4, 3, 4, 5]], fan[[0, 1, 2, 0, 2, 3]]])
+  np.testing.assert_allclose(drawn[0][0], screen(world), rtol=1e-5, atol=1e-3)
+  packed = [(255 << 24) | (3 << 16) | (2 << 8) | 1, (128 << 24) | (6 << 16) | (5 << 8) | 4, (64 << 24) | (9 << 16) | (8 << 8) | 7]
+  assert drawn[0][1].tolist() == [packed[0]] * 6 + [packed[1]] * 6 + [packed[2]] * 6
+  # Anything else goes through the ground camera on the software renderer's own matrix stack.
+  ber._run_ground([(lambda: calls.append(('other', ())),)], view)
+  names = [name for name, _ in calls]
+  assert names == ['rlPushMatrix', 'rlMultMatrixf', 'other', 'rlDrawRenderBatchActive', 'rlPopMatrix']
+  assert np.allclose(calls[1][1].reshape(4, 4).T, bem.ground_matrix(view), atol=1e-4)
+  ber._end_ground(None)
+  assert 'rlSetMatrixModelview' not in [name for name, _ in calls]
