@@ -1,6 +1,7 @@
 """Birds-eye projection math and scene building, without a GL context."""
 import ctypes
 import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -15,12 +16,14 @@ RECT = SimpleNamespace(x=100.0, y=50.0, width=520.0, height=650.0)
 SPEED_ZOOM_CONFIG = bem.BirdsEyeConfig(x_min=-6.9, x_max=102.0, pitch=32.0)
 
 
-def test_the_ground_at_x_min_is_the_bottom_edge_and_at_x_max_the_top_edge():
+def test_the_ground_at_x_min_is_the_bottom_edge_and_at_x_max_the_far_edge_below_the_top():
   cfg = bem.BirdsEyeConfig()
   pts = bem.car_to_widget(np.array([[cfg.x_min, 0.0], [cfg.x_max, 0.0]]), RECT, cfg)
   assert pts[0, 0] == pytest.approx(RECT.x + RECT.width / 2) == pytest.approx(pts[1, 0])
   assert pts[0, 1] == pytest.approx(RECT.y + RECT.height, abs=1e-3)
-  assert pts[1, 1] == pytest.approx(RECT.y, abs=1e-3)
+  assert pts[1, 1] == pytest.approx(bem.far_edge_y(RECT, cfg), abs=1e-3) == pytest.approx(RECT.y + cfg.top_inset * RECT.height)
+  flush = bem.car_to_widget(np.array([[cfg.x_max, 0.0]]), RECT, replace(cfg, top_inset=0.0))
+  assert flush[0, 1] == pytest.approx(RECT.y, abs=1e-3), 'with no inset the far edge is the top edge'
 
 
 def test_the_camera_is_above_and_behind_the_car_looking_down_the_road():
@@ -33,7 +36,7 @@ def test_the_camera_is_above_and_behind_the_car_looking_down_the_road():
   assert height == pytest.approx((cfg.x_max - cfg.x_min) / (1 / math.tan(far) - 1 / math.tan(near)))
   assert x == pytest.approx(cfg.x_min - height / math.tan(near))
   assert far > 0, 'the horizon is never in view'
-  assert view.focal == pytest.approx(360 / math.tan(math.radians(cfg.fov / 2)))
+  assert view.focal == pytest.approx(360 * (1 - cfg.top_inset) / math.tan(math.radians(cfg.fov / 2)))
   # Sideways scale falls with the distance from the camera: the far end is drawn about a quarter as wide.
   near_ppm, far_ppm = bem.scale_at(np.array([cfg.x_min, cfg.x_max]), view)
   assert far_ppm / near_ppm == pytest.approx(math.sin(far) / math.sin(near), rel=1e-6)
@@ -561,7 +564,7 @@ def test_zoom_follows_speed_and_keeps_the_view_anchored():
   ego = np.array([[cfg.x_min, 0.0]])
   assert bem.car_to_widget(ego, stream, near)[0] == pytest.approx(bem.car_to_widget(ego, stream, cfg)[0], abs=1e-3), 'the view is anchored at x_min'
   top = bem.car_to_widget(np.array([[bem.ZOOM_NEAR_X_MAX, 0.0]]), stream, near)[0]
-  assert top[1] == pytest.approx(0.0, abs=1e-3), 'x_max is the top edge at every zoom'
+  assert top[1] == pytest.approx(bem.far_edge_y(stream, near), abs=1e-3), 'x_max is the far edge at every zoom'
 
 
 def test_zoom_filter_is_smooth_and_quantized():
