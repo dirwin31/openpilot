@@ -27,7 +27,7 @@ def setup(tmp_path):
     PATH + '/service/alert': {GATT: {'UUID': ALERT_UUID}}, PATH + '/service/write': {GATT: {'UUID': WRITE_UUID}}}
   client = Mock()
   client._objects.side_effect = lambda: objects
-  client.adapter_identity.side_effect = lambda: (ADAPTER_PATH, objects[ADAPTER_PATH][ADAPTER], ':1.5')
+  client.adapter_identity.side_effect = lambda given=None: (ADAPTER_PATH, (objects if given is None else given)[ADAPTER_PATH][ADAPTER], ':1.5')
   client._call.return_value = (PACKET,)
   owner = SharedBluetoothOwner(lambda: False, session_valid=lambda s: s == ('live',),
                                bluez_factory=lambda: client, lock_path=tmp_path / 'owner.lock')
@@ -65,6 +65,13 @@ def test_read_and_mute_onroad(setup):
   assert result['command'] == 'sent_unconfirmed'
   assert not result['alerts'][1]['muted']  # Never fabricate acknowledgment.
   assert client._call.call_args.args[2:] == ('WriteValue', 'aya{sv}', (b'BTreqMUTE:1', {'type': ('s', 'command')}))
+
+
+def test_one_bluez_snapshot_before_and_one_after_the_read(setup):
+  owner, client, _ = setup
+  assert exchange(owner, ADDRESS, 'R8', ('live',))['connected']
+  # The detector polls at 10 Hz from each display: the adapter and device checks share each GetManagedObjects.
+  assert client._objects.call_count == 2 and client.adapter_identity.call_count == 2
 
 
 @pytest.mark.parametrize('change', ['unpaired', 'wrong_model', 'unresolved', 'missing_characteristic', 'discovering', 'pairing', 'expired'])

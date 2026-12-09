@@ -340,8 +340,10 @@ class BlueZ:
       raise BluetoothUnavailable('BlueZ identity is unavailable')
     return reply.body[0]
 
-  def adapter_identity(self) -> tuple[str, dict[str, Any], str]:
-    path, props = self._adapter(self._objects())
+  def adapter_identity(self, objects: dict | None = None) -> tuple[str, dict[str, Any], str]:
+    """The adapter's path, properties and BlueZ's bus name; from objects (a GetManagedObjects result the caller also
+    reads) when given, so one exchange with BlueZ serves both."""
+    path, props = self._adapter(self._objects() if objects is None else objects)
     if not path:
       raise BluetoothUnavailable('Bluetooth adapter is unavailable')
     return path, props, self._bluez_sender()
