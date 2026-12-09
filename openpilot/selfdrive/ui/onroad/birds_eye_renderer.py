@@ -18,6 +18,7 @@ through a soft end instead. Only the per-row colour modes (experimental accel ti
 quads, for the path alone. A car is one DrawTriangleFan per face that looks toward the camera (about ten).
 """
 from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 import ctypes
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -872,7 +873,7 @@ def _matrix_array(matrix: _CMatrix) -> np.ndarray:
   return np.frombuffer(matrix, dtype=np.float32).reshape(4, 4).astype(np.float64)
 
 
-def _begin_ground(view: bem.ViewParams) -> _CMatrix:
+def _begin_ground(view: bem.ViewParams) -> _CMatrix | None:
   """Make raylib project the ground plane: until _end_ground, every 2D shape drawn (in meters, x forward, y right)
   lands on the road as the camera sees it. Returns the modelview to restore.
 
@@ -881,14 +882,9 @@ def _begin_ground(view: bem.ViewParams) -> _CMatrix:
   the caller's pushed transform folded in ahead of it, and the CPU transform is identity for the pass. With no
   matrix pushed, rlgl's transform slot holds a copy of the modelview and is not applied, so it is left out."""
   _raw.rlDrawRenderBatchActive()
-  saved = _raw.rlGetMatrixModelview()
   if _software():
-    # Raylib's software renderer keeps OpenGL 1.1's matrix stack: pushes and scales already went into its modelview,
-    # and rlSetMatrixModelview (the GPU batch's matrix) never reaches it. The ground matrix is multiplied on instead.
-    _raw.rlPushMatrix()
-    ground = bem.ground_matrix(view).T.astype(np.float32).ravel()  # column-major, as rlMultMatrixf reads it
-    _raw.rlMultMatrixf(ground.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
-    return saved
+    return None  # the software renderer's pass goes through _run_ground and _software_ground instead
+  saved = _raw.rlGetMatrixModelview()
   modelview, outer = _matrix_array(saved), _matrix_array(_raw.rlGetMatrixTransform())
   if np.allclose(outer, modelview):
     outer = np.eye(4)
@@ -899,11 +895,123 @@ def _begin_ground(view: bem.ViewParams) -> _CMatrix:
   return saved
 
 
-def _end_ground(saved: _CMatrix) -> None:
+def _end_ground(saved: _CMatrix | None) -> None:
   _raw.rlDrawRenderBatchActive()
-  if not _software():
+  if saved is not None:
     _raw.rlSetMatrixModelview(saved)
-  _raw.rlPopMatrix()
+    _raw.rlPopMatrix()
+
+
+@contextmanager
+def _software_ground(view: bem.ViewParams):
+  """The ground camera on the software renderer's own matrix stack, for ground ops _run_ground does not fill itself.
+
+  Raylib's software renderer keeps OpenGL 1.1's matrix stack: pushes and scales already went into its modelview,
+  and rlSetMatrixModelview (the GPU batch's matrix) never reaches it, so the ground matrix is multiplied on."""
+  _raw.rlPushMatrix()
+  ground = bem.ground_matrix(view).T.astype(np.float32).ravel()  # column-major, as rlMultMatrixf reads it
+  _raw.rlMultMatrixf(ground.ctypes.data_as(ctypes.POINTER(ctypes.c_float)))
+  try:
+    yield
+  finally:
+    _raw.rlDrawRenderBatchActive()
+    _raw.rlPopMatrix()
+
+
+def _run_ground(ops, view: bem.ViewParams) -> None:
+  """Software renderer: replay ground ops (meters) with their strips and fans projected on the CPU, as the cars are,
+  and filled by Raylib's CPU triangles. Its rasterizer, with the camera on its matrix stack, takes three times as
+  long for the same pixels. Each shared point buffer (the trailing _keep entry of a _strips list) is projected once,
+  and consecutive strips and fans go out as one triangle list in their order; any other op is replayed through the
+  ground camera on the matrix stack."""
+  if not ops:
+    return
+  strip, fan = _raw.DrawTriangleStrip, _raw.DrawTriangleFan
+  matrix = view.matrix[[0, 1, 3]][:, [0, 1, 3]]  # ground points: z = 0
+  shared = [(op[1].ctypes.data, op[1].nbytes, op[1]) for op in ops if op[0] is _keep]
+  projected: dict = {}
+  other: list = []
+  points: list = []
+  colors: list = []
+
+  def screen(world: np.ndarray) -> np.ndarray:
+    pixels = world @ matrix[:, :2].T + matrix[:, 2]
+    np.maximum(pixels[:, 2], bem.NEAR_DEPTH, out=pixels[:, 2])
+    return pixels[:, :2] / pixels[:, 2:]
+
+  def flush() -> None:
+    if points:
+      rl.cpu.target_raylib()
+      rl.cpu.triangles(np.ascontiguousarray(np.concatenate(points), dtype=np.float32), np.concatenate(colors),
+                       rl.cpu.TRIANGLE_LIST)
+      points.clear()
+      colors.clear()
+
+  for op in ops:
+    function = op[0]
+    if function is not strip and function is not fan:
+      if function is not _keep:
+        other.append(op)
+      continue
+    if other:
+      flush()
+      with _software_ground(view):
+        _run(other)
+      other = []
+    pointer, count, color = op[1], op[2], op[3]
+    if count < 3:
+      continue
+    if isinstance(pointer, int):  # an offset into a shared buffer
+      base, _, array = next(entry for entry in shared if entry[0] <= pointer < entry[0] + entry[1])
+      if base not in projected:
+        projected[base] = screen(array.reshape(-1, 2))
+      start = (pointer - base) // 8
+      pixels = projected[base][start:start + count]
+    else:  # its own ctypes view of the points
+      pixels = screen(np.frombuffer(pointer, dtype=np.float32, count=2 * count).reshape(count, 2))
+    order = _strip_order(count) if function is strip else _fan_order(count)
+    points.append(pixels[order])
+    colors.append(_fill(color.r, color.g, color.b, color.a, len(order)))
+  flush()
+  if other:
+    with _software_ground(view):
+      _run(other)
+
+
+@lru_cache(maxsize=256)
+def _strip_order(count: int) -> np.ndarray:
+  """Triangle-list vertex order of a count-vertex strip: (0 1 2) (1 2 3) .."""
+  order = (np.arange(count - 2)[:, None] + np.arange(3)).ravel()
+  order.flags.writeable = False
+  return order
+
+
+@lru_cache(maxsize=256)
+def _fan_order(count: int) -> np.ndarray:
+  """Triangle-list vertex order of a count-vertex fan: (0 1 2) (0 2 3) .."""
+  i = np.arange(1, count - 1)
+  order = np.stack((np.zeros_like(i), i, i + 1), 1).ravel()
+  order.flags.writeable = False
+  return order
+
+
+def _fill(r: int, g: int, b: int, a: int, count: int) -> np.ndarray:
+  """Per-vertex packed ABGR for rl.cpu.triangles: one shared array per color, sliced to the vertex count."""
+  colors = _fill_cached(r, g, b, a)
+  if len(colors) < count:
+    colors = np.full(count, colors[0], np.uint32)
+  return colors[:count]
+
+
+@lru_cache(maxsize=256)
+def _fill_cached(r: int, g: int, b: int, a: int) -> np.ndarray:
+  colors = np.full(4096, (a << 24) | (b << 16) | (g << 8) | r, np.uint32)
+  colors.flags.writeable = False
+  return colors
+
+
+def _software() -> bool:
+  return bool(getattr(getattr(rl, "cpu", None), "software", False))
 
 
 def _software() -> bool:
@@ -1456,24 +1564,27 @@ class BirdsEyeRenderer(Widget):
         self._route_status(rect)
         return
       saved = _begin_ground(view)
+      run = _run if saved is not None else (lambda ops: _run_ground(ops, view))
       try:
         route = self._map(scene, view.x_max, tiles=True)
         if scene.valid:
           self._update_throttle(scene)
           road = self._road_draw(scene, reference)
-          _run(road.road)
-          _run(road.lines)
-        _run(route)
+          run(road.road)
+          run(road.lines)
+        run(route)
         if scene.valid:
           path = self._path_draw(scene, reference)
-          _run(path.strips)
-          _emit(path.quads)
-          _run(path.curve_edge)
-          _run(self._marks(scene, reference, path))
-        _run(self._lane_change_ghost(scene))
-        _run(self._lead_previews(scene, leads))
-        _run(self._shadows([pose for _, pose in leads]))
-        self._ego_ground()
+          run(path.strips)
+          if path.quads:
+            with _software_ground(view) if saved is None else nullcontext():
+              _emit(path.quads)
+          run(path.curve_edge)
+          run(self._marks(scene, reference, path))
+        run(self._lane_change_ghost(scene))
+        run(self._lead_previews(scene, leads))
+        run(self._shadows([pose for _, pose in leads]))
+        self._ego_ground(run)
       finally:
         _end_ground(saved)
       if scene.valid:
@@ -2870,10 +2981,10 @@ class BirdsEyeRenderer(Widget):
               _strip(bem.ring_strip(outline, GHOST_OUTLINE), _rgba(rgb, 150 * a))]
     return ops
 
-  def _ego_ground(self) -> None:
+  def _ego_ground(self, run=_run) -> None:
     """The ego's shadow and front tyres, drawn on the road during the ground pass (meters)."""
-    _run(self._shadows([(EGO_FRONT - EGO_LENGTH / 2, 0.0, 0.0)]))
-    _run(self._front_tyres(self.scene.steering_deg))
+    run(self._shadows([(EGO_FRONT - EGO_LENGTH / 2, 0.0, 0.0)]))
+    run(self._front_tyres(self.scene.steering_deg))
 
   def _front_tyres(self, steering_deg: float) -> list:
     """Ground ops: the front tyres just outboard of the body, turned with the steering wheel so they show in a turn."""
