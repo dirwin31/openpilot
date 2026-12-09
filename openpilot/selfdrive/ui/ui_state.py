@@ -54,6 +54,7 @@ class ProjectionParams:
   def __init__(self, source: Params):
     self._source = source
     self._values: dict = {}
+    self._saved: dict = {}
     self._lock = threading.Lock()
     try:
       from openpilot.starpilot.ui.param_changes import ParamChanges
@@ -65,17 +66,40 @@ class ProjectionParams:
     with self._lock:
       return self._read_locked(method, key, args, kwargs)
 
-  def _read_locked(self, method: str, key, args, kwargs):
-    if self._changes is None or kwargs.get("block") or (args and args[0]):
-      return getattr(self._source, method)(key, *args, **kwargs)
+  def _watching(self) -> bool:
+    """Drop the kept values of files changed since the last look; False once the watch is gone."""
+    if self._changes is None:
+      return False
     changed = self._changes.changed()
     if changed is None:  # events lost or the watch is gone: read directly from now on
       self._values.clear()
+      self._saved.clear()
       self._changes.close()
       self._changes = None
-      return getattr(self._source, method)(key, *args, **kwargs)
+      return False
     if changed:
       self._values = {k: v for k, v in self._values.items() if k[1] not in changed}
+      self._saved = {k: v for k, v in self._saved.items() if k[0] not in changed}
+    return True
+
+  def cached_saved(self, key: str, limit: int, read):
+    """saved_source.read_saved's result, kept until the file changes. Unreadable results are read again."""
+    with self._lock:
+      if not self._watching():
+        return read(self, key, limit)
+      cache_key = (key, limit)
+      value = self._saved.get(cache_key)
+      if value is None:
+        value = read(self, key, limit)
+        if value[1]:
+          self._saved[cache_key] = value
+      return value
+
+  def _read_locked(self, method: str, key, args, kwargs):
+    if self._changes is None or kwargs.get("block") or (args and args[0]):
+      return getattr(self._source, method)(key, *args, **kwargs)
+    if not self._watching():
+      return getattr(self._source, method)(key, *args, **kwargs)
     name = key.decode() if isinstance(key, bytes) else key
     cache_key = (method, name, args, tuple(sorted(kwargs.items())))
     if cache_key in self._values:
