@@ -212,13 +212,23 @@ class BlueZ:
   def _call(self, path: str, interface: str, member: str, signature: str | None = None, body: tuple = (), timeout: float = 10.0):
     address = DBusAddress(path, bus_name=BLUEZ, interface=interface)
     message = new_method_call(address, member, signature, body) if signature else new_method_call(address, member)
-    reply = self.router.send_and_get_reply(message, timeout=timeout)
+    return self._checked(self.router.send_and_get_reply(message, timeout=timeout)).body
+
+  @staticmethod
+  def _checked(reply):
     if reply.header.message_type == MessageType.error:
       error_name = str(reply.header.fields.get(HeaderFields.error_name, 'Bluetooth operation failed'))
       if error_name.startswith('org.freedesktop.DBus.Error.'):
         raise BluetoothUnavailable('Bluetooth service could not be reached')
       raise BluetoothRejected(error_name)
-    return reply.body
+    return reply
+
+  def properties(self, path: str, interface: str, timeout: float = 2.0) -> tuple[dict[str, Any], str]:
+    """One object's properties and the bus name of the BlueZ that answered: a few hundred bytes, where
+    GetManagedObjects returns BlueZ's whole tree, every paired device's services and characteristics included."""
+    address = DBusAddress(path, bus_name=BLUEZ, interface='org.freedesktop.DBus.Properties')
+    reply = self._checked(self.router.send_and_get_reply(new_method_call(address, 'GetAll', 's', (interface,)), timeout=timeout))
+    return _unwrap(reply.body[0]), str(reply.header.fields.get(HeaderFields.sender, ''))
 
   def _objects(self) -> dict:
     return _unwrap(self._call('/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects')[0])

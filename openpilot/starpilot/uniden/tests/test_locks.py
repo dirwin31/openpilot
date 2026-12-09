@@ -14,6 +14,7 @@ from openpilot.starpilot.uniden.protocol import ALERT_UUID, DEFAULT_CONFIG, GATT
 from openpilot.starpilot.uniden.service import DetectorService
 from openpilot.starpilot.uniden.tracker import PassTracker
 from openpilot.starpilot.uniden.transport import exchange
+from openpilot.starpilot.uniden.tests.test_uniden import bluez
 
 ADDRESS = 'AA:BB:CC:DD:EE:FF'
 ADAPTER_PATH = '/org/bluez/hci0'
@@ -39,8 +40,7 @@ def setup(tmp_path):
     'Name': 'R8W@12', 'Address': ADDRESS, 'Paired': True, 'Connected': True, 'ServicesResolved': True}},
     PATH + '/service/alert': {GATT: {'UUID': ALERT_UUID}}, PATH + '/service/write': {GATT: {'UUID': WRITE_UUID}}}
   client = Mock()
-  client._objects.side_effect = lambda: objects
-  client.adapter_identity.side_effect = lambda given=None: (ADAPTER_PATH, (objects if given is None else given)[ADAPTER_PATH][ADAPTER], ':1.5')
+  bluez(client, objects)
   owner = SharedBluetoothOwner(lambda: False, session_valid=lambda s: s == ('live',),
                                bluez_factory=lambda: client, lock_path=tmp_path / 'owner.lock')
   return owner, client
