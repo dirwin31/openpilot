@@ -19,9 +19,11 @@ exchange.
 
 **Detector notifications (experimental)** subscribes to the alert
 characteristic instead: each exchange uses the newest value the detector sent,
-and reads it only once a second as a check, or when a sent value does not parse.
-A refused subscription falls back to reading and is retried after 10 s. The
-owning process logs `uniden_notify` counts (sent, read, unparsed) each minute.
+and reads it only once a second as a check. Every exchange still reads until the
+detector has sent a value, after a mute is written, and when a sent value does
+not parse. A refused subscription falls back to reading and is retried after
+10 s. The owning process logs `uniden_notify` counts each minute: sent, read,
+unparsed, and missed (a check read that differed from the last sent value).
 
 ## Rules
 
