@@ -5,9 +5,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from openpilot.starpilot.bluetooth.owner import ADAPTER, DEVICE, BluetoothOwner, BluetoothRejected
+from openpilot.starpilot.bluetooth.owner import ADAPTER, DEVICE, BluetoothOwner, BluetoothRejected, BluetoothUnavailable
 from openpilot.starpilot.system.starport.bluetooth_bridge import SharedBluetoothOwner
 from openpilot.starpilot.uniden.protocol import ALERT_UUID, WRITE_UUID, GATT, DEFAULT_CONFIG, alert_key, normalize_config, parse_alerts
+from openpilot.starpilot.uniden import transport
 from openpilot.starpilot.uniden.transport import exchange
 from openpilot.starpilot.uniden.service import DetectorService
 from openpilot.starpilot.uniden.feed import DetectorFeed
@@ -20,14 +21,27 @@ CONFIG = {'enabled': True, 'address': ADDRESS, 'model': 'R8',
           'auto_mute': False, 'hide_filtered': False, 'frequency_rules': []}
 
 
+def bluez(client, objects, bus=None):
+  """BlueZ as the transport sees it: the whole tree, one object's properties, and the bus name that answered."""
+  bus = bus if bus is not None else [':1.5']
+  def properties(path, interface):
+    try:
+      return dict(objects[path][interface]), bus[0]
+    except KeyError:
+      raise BluetoothUnavailable('Bluetooth service could not be reached') from None
+  client._objects.side_effect = lambda: objects
+  client.adapter_identity.side_effect = lambda given=None: (ADAPTER_PATH, (objects if given is None else given)[ADAPTER_PATH][ADAPTER], bus[0])
+  client.properties.side_effect = properties
+  return bus
+
+
 @pytest.fixture
 def setup(tmp_path):
   objects = {ADAPTER_PATH: {ADAPTER: {'Powered': True}}, PATH: {DEVICE: {
     'Name': 'R8W@12', 'Address': ADDRESS, 'Paired': True, 'Connected': True, 'ServicesResolved': True}},
     PATH + '/service/alert': {GATT: {'UUID': ALERT_UUID}}, PATH + '/service/write': {GATT: {'UUID': WRITE_UUID}}}
   client = Mock()
-  client._objects.side_effect = lambda: objects
-  client.adapter_identity.side_effect = lambda given=None: (ADAPTER_PATH, (objects if given is None else given)[ADAPTER_PATH][ADAPTER], ':1.5')
+  bluez(client, objects)
   client._call.return_value = (PACKET,)
   owner = SharedBluetoothOwner(lambda: False, session_valid=lambda s: s == ('live',),
                                bluez_factory=lambda: client, lock_path=tmp_path / 'owner.lock')
@@ -67,11 +81,52 @@ def test_read_and_mute_onroad(setup):
   assert client._call.call_args.args[2:] == ('WriteValue', 'aya{sv}', (b'BTreqMUTE:1', {'type': ('s', 'command')}))
 
 
-def test_one_bluez_snapshot_before_and_one_after_the_read(setup):
+def test_every_read_checks_the_adapter_and_detector_before_and_after_but_one_snapshot_finds_the_paths(setup):
   owner, client, _ = setup
+  for _ in range(3):
+    assert exchange(owner, ADDRESS, 'R8', ('live',))['connected']
+  # The detector polls at 10 Hz from each display; BlueZ's whole tree is fetched only to find the characteristics.
+  assert client._objects.call_count == 1
+  checked = [c.args for c in client.properties.call_args_list]
+  assert checked == [(ADAPTER_PATH, ADAPTER), (PATH, DEVICE)] * 5  # after the first read, then before and after each
+  assert [c.args[2] for c in client._call.call_args_list] == ['ReadValue'] * 3
+
+
+def test_a_characteristic_that_moved_is_found_again_in_a_new_snapshot(setup):
+  owner, client, _ = setup
+  exchange(owner, ADDRESS, 'R8', ('live',))
+  client._call.side_effect = [BluetoothUnavailable('Bluetooth service could not be reached'), (PACKET,)]
+  with pytest.raises(BluetoothUnavailable):
+    exchange(owner, ADDRESS, 'R8', ('live',))
   assert exchange(owner, ADDRESS, 'R8', ('live',))['connected']
-  # The detector polls at 10 Hz from each display: the adapter and device checks share each GetManagedObjects.
-  assert client._objects.call_count == 2 and client.adapter_identity.call_count == 2
+  assert client._objects.call_count == 2
+
+
+def test_a_restarted_bluez_or_old_snapshot_takes_a_new_snapshot(setup, monkeypatch):
+  owner, client, objects = setup
+  bus = bluez(client, objects)
+  exchange(owner, ADDRESS, 'R8', ('live',))
+  bus[0] = ':1.9'  # bluetoothd restarted: its paths may be reused by other objects
+  assert exchange(owner, ADDRESS, 'R8', ('live',))['connected']
+  assert client._objects.call_count == 2
+  monkeypatch.setattr(transport, 'SNAPSHOT_S', 0.0)
+  exchange(owner, ADDRESS, 'R8', ('live',))
+  assert client._objects.call_count == 3
+
+
+def test_a_detector_that_disconnects_between_reads_or_during_one_is_never_written(setup):
+  owner, client, objects = setup
+  exchange(owner, ADDRESS, 'R8', ('live',))
+  def read(*args, **kwargs):
+    objects[PATH][DEVICE]['Connected'] = False
+    return (PACKET,)
+  client._call.side_effect = read
+  with pytest.raises(BluetoothRejected, match='connection changed'):
+    exchange(owner, ADDRESS, 'R8', ('live',), mute={'observed_at': time.monotonic(), 'alerts': alert_key(parse_alerts(PACKET))})
+  with pytest.raises(BluetoothRejected):
+    exchange(owner, ADDRESS, 'R8', ('live',))
+  assert not any(c.args[2] == 'WriteValue' for c in client._call.call_args_list)
+  assert owner.uniden.gatt is None
 
 
 @pytest.mark.parametrize('change', ['unpaired', 'wrong_model', 'unresolved', 'missing_characteristic', 'discovering', 'pairing', 'expired'])
@@ -302,7 +357,12 @@ def test_matching_does_not_require_auto_mute_and_absent_write_supported(setup):
   client._call.return_value = (b'1,00,KA,3,0,34.313,F,1',)
   result = exchange(owner, ADDRESS, 'R8', ('live',), frequency_rules=[RULE])
   assert result['alerts'][0]['filtered'] and not result['command']
+  # A detector whose services change has BlueZ resolve them again, which a read sees before it finds the new ones.
   del objects[PATH + '/service/write']
+  objects[PATH][DEVICE]['ServicesResolved'] = False
+  with pytest.raises(BluetoothRejected):
+    exchange(owner, ADDRESS, 'R8', ('live',), auto_mute=True, frequency_rules=[RULE])
+  objects[PATH][DEVICE]['ServicesResolved'] = True
   result = exchange(owner, ADDRESS, 'R8', ('live',), auto_mute=True, frequency_rules=[RULE])
   assert not result['can_mute'] and not result['command']
   assert not any(c.args[2] == 'WriteValue' for c in client._call.call_args_list)
