@@ -41,6 +41,7 @@ class BirdsEyeConfig:
   pitch: float = 27.0          # degrees the camera looks below the horizon
   fov: float = 42.0            # vertical field of view, degrees
   sample_step: float = 1.5     # meters between resampled line points near the car
+  top_inset: float = 0.1       # share of the widget height left above the far edge, so the road stops short of the top
 
 
 DEFAULT_CONFIG = BirdsEyeConfig()
@@ -59,6 +60,7 @@ ZOOM_STEP = 0.5   # m, x_max quantum of ZoomFilter.x_max (the camera itself foll
 ZOOM_LEAD_BUFFER = 6.0  # m shown beyond a lead's front bumper
 MIN_FAR_RAY = math.radians(4.0)  # the top edge ray stays at least this far below the horizon
 NEAR_DEPTH = 0.5  # m: points nearer the camera plane than this (or behind it) are projected as if at it
+FAR_ROWS_FROM = 60.0  # m: sample_grid's rows are twice as far apart beyond this
 
 
 def zoom_x_max(v_ego: float, cfg: BirdsEyeConfig = DEFAULT_CONFIG) -> float:
@@ -135,8 +137,11 @@ class ViewParams:
 
 
 def view_params(rect, cfg: BirdsEyeConfig = DEFAULT_CONFIG, *, yaw: float = 0.0) -> ViewParams:
-  """The camera that puts the ground at cfg.x_min on the rect's bottom edge and at cfg.x_max on its top edge."""
-  width, height = float(rect.width), float(rect.height)
+  """The camera that puts the ground at cfg.x_min on the rect's bottom edge and at cfg.x_max cfg.top_inset of its
+  height below its top edge (far_edge_y): the view is framed in the rect less that band, so the picture keeps its
+  proportions, a little smaller, and the top of the widget stays clear of the road."""
+  inset = min(max(cfg.top_inset, 0.0), 0.5) * float(rect.height)
+  width, height = float(rect.width), float(rect.height) - inset
   half = math.radians(min(max(cfg.fov, 5.0), 120.0)) / 2.0
   pitch = max(math.radians(cfg.pitch), half + MIN_FAR_RAY)
   near, far = pitch + half, pitch - half
@@ -147,7 +152,7 @@ def view_params(rect, cfg: BirdsEyeConfig = DEFAULT_CONFIG, *, yaw: float = 0.0)
   c, s = math.cos(pitch), math.sin(pitch)
   depth = np.array([c, 0.0, -s, -cam_x * c + cam_h * s])  # distance along the optical axis
   up = np.array([s, 0.0, c, -cam_x * s - cam_h * c])       # offset along the camera's up axis
-  px, py = float(rect.x) + width / 2.0, float(rect.y) + height / 2.0
+  px, py = float(rect.x) + width / 2.0, float(rect.y) + inset + height / 2.0
   matrix = np.stack((px * depth + focal * np.array([0.0, 1.0, 0.0, 0.0]), py * depth - focal * up, -0.5 * depth, depth))
   if yaw:
     # Orbit about the ego origin, keeping the ego anchored while looking into the bend.
@@ -157,6 +162,11 @@ def view_params(rect, cfg: BirdsEyeConfig = DEFAULT_CONFIG, *, yaw: float = 0.0)
   else:
     position = (cam_x, 0.0, cam_h)
   return ViewParams(matrix, position, focal, c, s, cfg.x_min, cfg.x_max)
+
+
+def far_edge_y(rect, cfg: BirdsEyeConfig = DEFAULT_CONFIG) -> float:
+  """The screen row where view_params puts the ground at cfg.x_max."""
+  return float(rect.y) + min(max(cfg.top_inset, 0.0), 0.5) * float(rect.height)
 
 
 def ground_matrix(view: ViewParams, ground_z: float = -1.0) -> np.ndarray:
@@ -255,8 +265,11 @@ def sample_grid(cfg: BirdsEyeConfig = DEFAULT_CONFIG) -> np.ndarray:
   near = np.arange(cfg.x_min - 4.0, min(15.0, cfg.x_max), cfg.sample_step)
   mid = np.arange(near[-1] + cfg.sample_step if near.size else cfg.x_min, min(40.0, cfg.x_max), cfg.sample_step * 2)
   start = mid[-1] + cfg.sample_step * 2 if mid.size else (near[-1] + cfg.sample_step if near.size else cfg.x_min)
-  far = np.arange(start, cfg.x_max, cfg.sample_step * 3)
-  return np.concatenate((near, mid, far, [cfg.x_max]))
+  far = np.arange(start, min(FAR_ROWS_FROM, cfg.x_max), cfg.sample_step * 3)
+  # Past FAR_ROWS_FROM a row is a few pixels deep: half as many keep the lines smooth for half the triangles.
+  start = far[-1] + cfg.sample_step * 3 if far.size else start
+  farthest = np.arange(start, cfg.x_max, cfg.sample_step * 6)
+  return np.concatenate((near, mid, far, farthest, [cfg.x_max]))
 
 
 def resample_line(xs, ys, grid: np.ndarray, *, extend_back: bool = True) -> np.ndarray:
