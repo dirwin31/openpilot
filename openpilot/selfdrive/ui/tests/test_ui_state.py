@@ -1,6 +1,7 @@
 """The car view's read-only settings keep values until their files change."""
 
 from openpilot.selfdrive.ui.ui_state import ProjectionParams
+from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.param_changes import EVERYTHING
 
 
@@ -17,7 +18,7 @@ class Source:
     return self.values[key]
 
   def get_param_path(self, key=""):
-    return "/nonexistent/" + key
+    return getattr(self, "directory", "/nonexistent") + "/" + key
 
 
 class Changes:
@@ -65,3 +66,40 @@ def test_blocking_reads_and_unwatched_directories_go_to_the_source():
   params.get("Speed", True)
   assert source.reads == 2
   assert ProjectionParams(Source())._changes is None
+
+
+def saved_params(tmp_path):
+  params, source, changes = params_with_changes()
+  source.directory = str(tmp_path)
+  return params, changes
+
+
+def test_saved_reads_are_kept_until_their_file_changes(tmp_path):
+  params, changes = saved_params(tmp_path)
+  (tmp_path / "Mask").write_bytes(b"1")
+  assert read_saved(params, "Mask", 8) == (b"1", True)
+  (tmp_path / "Mask").write_bytes(b"22")
+  assert read_saved(params, "Mask", 8) == (b"1", True)
+  changes.pending = {"Mask"}
+  assert read_saved(params, "Mask", 8) == (b"22", True)
+  (tmp_path / "Mask").unlink()
+  changes.pending = {"Mask"}
+  assert read_saved(params, "Mask", 8) == (None, True)
+
+
+def test_unreadable_saved_reads_are_not_kept(tmp_path):
+  params, _ = saved_params(tmp_path)
+  (tmp_path / "Mask").write_bytes(b"too long")
+  assert read_saved(params, "Mask", 2) == (b"", False)
+  (tmp_path / "Mask").write_bytes(b"ok")
+  assert read_saved(params, "Mask", 2) == (b"ok", True)
+
+
+def test_saved_reads_go_to_the_file_once_events_are_lost(tmp_path):
+  params, changes = saved_params(tmp_path)
+  (tmp_path / "Mask").write_bytes(b"1")
+  assert read_saved(params, "Mask", 8) == (b"1", True)
+  changes.pending = EVERYTHING
+  (tmp_path / "Mask").write_bytes(b"2")
+  assert read_saved(params, "Mask", 8) == (b"2", True)
+  assert params._changes is None and not params._saved
