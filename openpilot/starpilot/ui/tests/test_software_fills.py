@@ -93,3 +93,13 @@ def test_rounded_rectangles_reuse_their_outline():
   first, second = (call[2][0] for call in rl.calls)
   assert np.array_equal(first, second)
   assert software_fills._outline.cache_info().hits >= 1
+
+
+def test_regular_polygons_always_take_the_cpu_path():
+  rl = fake_rl()
+  rl.draw_poly(SimpleNamespace(x=20, y=30), 8, 5, 22.5, RED)  # small, still CPU: Raylib's own draws nothing in software
+  [(path, name, (points, colors))] = rl.calls
+  assert (path, name) == ("cpu", "polygon") and len(points) == 8 and set(colors.tolist()) == {software_fills.packed(RED)}
+  np.testing.assert_allclose(np.hypot(points[:, 0] - 20, points[:, 1] - 30), 5, rtol=1e-5)
+  angle = np.degrees(np.arctan2(points[:, 1] - 30, points[:, 0] - 20))
+  assert angle[0] == pytest.approx(22.5, abs=1e-3) and angle[1] == pytest.approx(67.5, abs=1e-3)  # clockwise on screen
