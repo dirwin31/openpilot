@@ -29,13 +29,14 @@ class DetectorState:
     self.latest = None        # the newest alert value, sent by the detector or read
     self.read_at = 0.
     self.subscribe_retry_at = 0.
-    self.counts = {'pushed': 0, 'read': 0, 'unparsed': 0, 'since': now}
+    self.pushes_seen = False  # until the detector has sent one, every exchange still reads
+    self.counts = {'pushed': 0, 'read': 0, 'unparsed': 0, 'missed': 0, 'since': now}
 
 
 def unsubscribe(state):
   if state.subscription is not None:
     client, _, subscription = state.subscription
-    state.subscription, state.latest = None, None
+    state.subscription, state.latest, state.pushes_seen = None, None, False
     try:
       client.unsubscribe(subscription)
     except (BluetoothRejected, BluetoothUnavailable, OSError):
@@ -66,9 +67,9 @@ def notified_alerts(client, state, path, model):
     unsubscribe(state)
     return None
   if values:
-    state.latest = values[-1]
+    state.latest, state.pushes_seen = values[-1], True
     state.counts['pushed'] += len(values)
-  if state.latest is None or time.monotonic() - state.read_at >= RESYNC_S:
+  if not state.pushes_seen or state.latest is None or time.monotonic() - state.read_at >= RESYNC_S:
     return None
   try:
     return parse_alerts(state.latest, model)
@@ -188,10 +189,12 @@ def exchange(owner, address, model, session, *, mute=None, auto_mute=False, freq
         raise
       state.read_at, state.counts['read'] = time.monotonic(), state.counts['read'] + 1
       if state.subscription is not None:
+        if state.pushes_seen and state.latest is not None and bytes(state.latest) != bytes(value):
+          state.counts['missed'] += 1  # the detector changed without sending it
         state.latest = value
     if notify and time.monotonic() - state.counts['since'] >= NOTIFY_LOG_S:
       cloudlog.event('uniden_notify', subscribed=state.subscription is not None, **{k: v for k, v in state.counts.items() if k != 'since'})
-      state.counts = {'pushed': 0, 'read': 0, 'unparsed': 0, 'since': time.monotonic()}
+      state.counts = {'pushed': 0, 'read': 0, 'unparsed': 0, 'missed': 0, 'since': time.monotonic()}
     observed_at = time.monotonic()
     def write(command):
       try:
@@ -199,6 +202,7 @@ def exchange(owner, address, model, session, *, mute=None, auto_mute=False, freq
       except Exception:
         forget(state)
         raise
+      state.latest = None  # the next exchange reads the mute's result instead of an older sent value
     validate()
     try:
       current_props, current_sender = client.properties(adapter, ADAPTER)
