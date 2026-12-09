@@ -32,6 +32,8 @@ class BirdsEyeConfig:
   - pitch 32, fov 42: the edge rays are 53 and 11 degrees below the horizon, so the horizon is never in view and
     the far end of the road is drawn about a quarter as wide as the road beside the car. At the highway preset the
     camera is 25 m up and 26 m behind; at the city preset 12 m up and 16 m behind.
+  - top_inset 0.1: x_max is drawn a tenth of the widget's height below its top edge (far_edge_y), not on it, so the
+    road stops short of the top; the picture is framed in the rest and keeps its proportions.
   - These replace pitch 36 with x_min -7 and presets of 36 / 80 m: the camera tilted up 4 degrees and lowered so
     that the ego car keeps its size and place on screen (within 0.1 % of the view height) at every speed while the
     top edge reaches 27 % further.
