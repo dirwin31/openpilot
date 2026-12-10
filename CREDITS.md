@@ -4,6 +4,10 @@
 
 [dirwin31](https://github.com/dirwin31/StarPilotAndroid) developed the Android companion and contributed StarPort setup, wireless adapter compatibility, connectivity fixes and diagnostics ([PR #273](https://github.com/StarPilotHQ/StarPilot/pull/273)). [natehuby76](https://github.com/natehuby76/StarPilotBT) developed the iOS companion and contributed Galaxy Bluetooth pairing, local Wi-Fi discovery and UI fixes, including the C4 menu reset ([PR #246](https://github.com/StarPilotHQ/StarPilot/pull/246)). Their work helped make phone integration and everyday use more reliable. The apps are maintained separately under their respective licenses.
 
+## Birds-eye map road detail
+
+The birds-eye map's per-line road data (bridges, tunnels, one-way and layer from Mapbox Streets, kept in road tile version 2), one-way-aware map matching, and drawing turn lanes as streets rather than ramps follow trung791997's [honda-hu-dash-map](https://github.com/trung791997/openpilot/tree/honda-hu-dash-map) work (`road_tiles.py` versions 2-5, `Lateral.java`, `CloseUp.ramps`, `Under.java`). StarPilot's implementation is written for its own tiles and software renderer.
+
 ## Toyota dashboard distance sync
 
 Thanks to **wasabikoi** for demonstrating and proposing Toyota dashboard distance sync on the RAV4 Prime. StarPilot's implementation adapts the mapping in [phanja's cobpilots commit](https://github.com/phanja/cobpilots/commit/ded0927fda23c73261bca4e85bead21bd5086a7d).

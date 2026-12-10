@@ -5,8 +5,9 @@ import numpy as np
 import pytest
 
 from openpilot.starpilot.navigation.road_tiles import (
-  DATA_ZOOM, EXTENT, LINK, MAJOR, MINOR, MOTORWAY, STREET, TileFormatError, TileKey, corridor_tiles, decode_mvt_roads,
-  decode_road_tile, encode_road_tile, lat_lon, meters_per_tile, tiles_in_radius, world_xy,
+  BRIDGE, DATA_ZOOM, EXTENT, LINK, MAJOR, MINOR, MOTORWAY, ONEWAY, STREET, STREET_LINK, TUNNEL, VERSION, TileFormatError, TileKey,
+  corridor_tiles, decode_mvt_road_lines, decode_mvt_roads, decode_road_tile, encode_road_tile, lat_lon, meters_per_tile,
+  tile_version, tiles_in_radius, world_xy,
 )
 
 
@@ -131,3 +132,61 @@ def test_radius_and_corridor_tiles():
   assert corridor[0] == TileKey(DATA_ZOOM, *map(int, world_xy(*route[0])))
   assert corridor[-1] == TileKey(DATA_ZOOM, *map(int, world_xy(*route[-1])))
   assert len(corridor) == len(set(corridor)) >= 5
+
+
+def _value(value):
+  if isinstance(value, bool):
+    return _field(7, 0, int(value))
+  if isinstance(value, int):
+    return _field(6, 0, _zigzag(value))
+  return _field(1, 2, value.encode())
+
+
+def tagged_mvt(features):
+  """features: (tags dict, lines) road lines with any tags."""
+  keys, values = [], []
+  body = _field(15, 0, 2) + _field(1, 2, b"road")
+  for tags, lines in features:
+    packed = b""
+    for key, value in tags.items():
+      if key not in keys:
+        keys.append(key)
+      values.append(value)
+      packed += _varint(keys.index(key)) + _varint(len(values) - 1)
+    body += _field(2, 2, _field(2, 2, packed) + _field(3, 0, 2) + _field(4, 2, _geometry(lines)))
+  for key in keys:
+    body += _field(3, 2, key.encode())
+  for value in values:
+    body += _field(4, 2, _value(value))
+  return _field(3, 2, body + _field(5, 0, EXTENT))
+
+
+def test_decoder_keeps_each_lines_structure_oneway_layer_and_name():
+  data = tagged_mvt([({"class": "motorway", "structure": "bridge", "oneway": "true", "layer": 2, "ref": "I 15"}, [[(0, 0), (100, 0)]]),
+                     ({"class": "street", "structure": "tunnel", "name": "Main St"}, [[(0, 10), (100, 10)]]),
+                     ({"class": "primary_link", "oneway": True}, [[(0, 20), (50, 20)]]),
+                     ({"class": "motorway_link", "oneway": "true"}, [[(0, 30), (50, 30)]])])
+  roads = decode_mvt_road_lines(data)
+  assert roads.flags[MOTORWAY] == [BRIDGE | ONEWAY] and roads.layers[MOTORWAY] == [2] and roads.names[MOTORWAY] == ["I 15"]
+  assert roads.flags[STREET] == [TUNNEL] and roads.names[STREET] == ["Main St"]
+  assert sorted(roads.flags[LINK]) == [ONEWAY, ONEWAY | STREET_LINK], "a turn lane is marked; a ramp is not"
+  assert decode_mvt_roads(data).keys() == roads.roads.keys()
+
+
+def test_version_2_tile_round_trips_line_data_and_version_1_still_decodes():
+  roads = {MOTORWAY: [np.array([[0, 0], [10, 0]]), np.array([[0, 5], [10, 5], [20, 5]])], STREET: [np.array([[1, 1], [2, 2]])]}
+  raw = encode_road_tile(roads, flags={MOTORWAY: [BRIDGE | ONEWAY, 0]}, layers={MOTORWAY: [1, -2]}, names={MOTORWAY: ["I 15", "I 15"]})
+  tile = decode_road_tile(TileKey(14, 1, 2), raw)
+  assert tile_version(raw) == VERSION == tile.version == 2
+  assert tile.flags[MOTORWAY].tolist() == [BRIDGE | ONEWAY, 0] and tile.layers[MOTORWAY].tolist() == [1, -2]
+  assert tile.names[MOTORWAY] == ("I 15", "I 15") and tile.names[STREET] == ("",) and tile.flags[STREET].tolist() == [0]
+  old = encode_road_tile(roads, version=1)
+  assert tile_version(old) == 1
+  legacy = decode_road_tile(TileKey(14, 1, 2), old)
+  assert legacy.version == 1 and legacy.flags == {} and legacy.names == {}
+  for cls in roads:
+    assert legacy.lines[cls][0].tolist() == tile.lines[cls][0].tolist()
+  assert tile_version(b"nope") is None
+  for bad in (raw[:-3], raw + b"\0"):
+    with pytest.raises(TileFormatError):
+      decode_road_tile(TileKey(14, 1, 2), bad)

@@ -12,8 +12,8 @@ import time
 
 import numpy as np
 
-from openpilot.starpilot.navigation.road_tiles import DATA_ZOOM, EXTENT, LINK, MAJOR, MINOR, MOTORWAY, STREET, lat_lon, \
-  meters_per_tile, tiles_in_radius, world_xy
+from openpilot.starpilot.navigation.road_tiles import DATA_ZOOM, EXTENT, LINK, MAJOR, MINOR, MOTORWAY, ONEWAY, STREET, \
+  STREET_LINK, lat_lon, meters_per_tile, tiles_in_radius, world_xy
 
 RADIUS_M = 400.0          # tiles touching this radius around the car are loaded
 NEAR_M = 300.0            # tiles this close to the car are drawn
@@ -44,10 +44,18 @@ class Anchor:
   lines: tuple            # (road class, (N, 2) metres north/east of the origin)
   segments: np.ndarray    # (M, 2, 2) every line's segments, for alignment
   drawn: object = None    # the renderer's draw data, built with the geometry off the render thread
+  info: tuple = ()        # per line (road_tiles flags, layer), parallel to lines; empty for old tiles and the route
+  oneway: np.ndarray | None = None  # (M,) bool: the segment is on a one-way road, digitised in its travel direction
+
+  def oneway_mask(self) -> np.ndarray:
+    return self.oneway if self.oneway is not None and len(self.oneway) == len(self.segments) else np.zeros(len(self.segments), bool)
 
 
-def local_lines(tiles, ax: float, ay: float, meters: float, radius: float = math.inf) -> list:
-  """(road class, (N, 2) north/east metres) for each tile line with a point within `radius` of the origin."""
+def local_lines(tiles, ax: float, ay: float, meters: float, radius: float = math.inf, info: list | None = None) -> list:
+  """(road class, (N, 2) north/east metres) for each tile line with a point within `radius` of the origin.
+
+  With `info`, each line's (flags, layer) from the tile is appended to it, parallel to the result (0, 0 for tiles
+  without them). A turn or slip lane (STREET_LINK) comes back as a STREET: only ramps keep the link style."""
   out = []
   for tile in tiles:
     for road_class, (points, offsets) in tile.lines.items():
@@ -55,18 +63,27 @@ def local_lines(tiles, ax: float, ay: float, meters: float, radius: float = math
       east = (tile.key.x + points[:, 0] / EXTENT - ax) * meters
       local = np.stack((north, east), axis=1)
       near = np.maximum(np.abs(north), np.abs(east)) < radius
-      for lo, hi in zip(offsets[:-1], offsets[1:], strict=True):
+      flags = getattr(tile, 'flags', {}).get(road_class)
+      layers = getattr(tile, 'layers', {}).get(road_class)
+      for i, (lo, hi) in enumerate(zip(offsets[:-1], offsets[1:], strict=True)):
         if hi - lo >= 2 and near[lo:hi].any():
-          out.append((int(road_class), local[lo:hi]))
+          line_flags = int(flags[i]) if flags is not None and i < len(flags) else 0
+          shown = STREET if road_class == LINK and line_flags & STREET_LINK else int(road_class)
+          out.append((shown, local[lo:hi]))
+          if info is not None:
+            info.append((line_flags, int(layers[i]) if layers is not None and i < len(layers) else 0))
   return out
 
 
 def tile_anchor(tile) -> Anchor:
-  """One tile's lines in metres from its top-left corner."""
+  """One tile's lines in metres from its top-left corner, with their flags and the one-way segments."""
   latitude, _ = lat_lon(tile.key.x + 0.5, tile.key.y + 0.5, tile.key.z)
   meters = meters_per_tile(latitude, tile.key.z)
-  lines = local_lines([tile], tile.key.x, tile.key.y, meters)
-  return Anchor(float(tile.key.x), float(tile.key.y), meters, tuple(lines), segments_of(lines))
+  info: list = []
+  lines = local_lines([tile], tile.key.x, tile.key.y, meters, info=info)
+  oneway = np.concatenate([np.full(len(line) - 1, bool(flags & ONEWAY)) for (_, line), (flags, _) in zip(lines, info, strict=True)]) \
+    if lines else np.zeros(0, bool)
+  return Anchor(float(tile.key.x), float(tile.key.y), meters, tuple(lines), segments_of(lines), info=tuple(info), oneway=oneway)
 
 
 def route_anchor(route, ax: float, ay: float, reach: float = ROUTE_REACH_M) -> Anchor:
@@ -124,8 +141,12 @@ def pose_matrix(north: float, east: float, bearing: float, lateral: float = 0.0,
   return m
 
 
-def road_at(segments: np.ndarray, x: float = ALIGN_X, max_y: float = ALIGN_MAX_Y, max_angle: float = ALIGN_MAX_ANGLE):
-  """(y, heading) where the nearest roughly forward map line crosses x ahead, from car-frame segments, or None."""
+def road_at(segments: np.ndarray, x: float = ALIGN_X, max_y: float = ALIGN_MAX_Y, max_angle: float = ALIGN_MAX_ANGLE,
+            oneway: np.ndarray | None = None):
+  """(y, heading) where the nearest roughly forward map line crosses x ahead, from car-frame segments, or None.
+
+  A one-way segment (`oneway`, parallel to segments) counts only when it runs the car's way, so the car is never
+  matched to the other carriageway of a divided road (as trung791997's honda-hu-dash-map Lateral does)."""
   if not len(segments):
     return None
   p0, p1 = segments[:, 0], segments[:, 1]
@@ -135,6 +156,8 @@ def road_at(segments: np.ndarray, x: float = ALIGN_X, max_y: float = ALIGN_MAX_Y
     y = p0[:, 1] + t * dy
     angle = np.arctan(dy / dx)
   ok = (np.abs(dx) > 1e-6) & (t >= 0) & (t <= 1) & (np.abs(y) < max_y) & (np.abs(angle) < max_angle)
+  if oneway is not None and len(oneway) == len(segments):
+    ok &= ~oneway | (dx > 0)
   if not ok.any():
     return None
   i = np.flatnonzero(ok)[np.argmin(np.abs(y[ok]))]
