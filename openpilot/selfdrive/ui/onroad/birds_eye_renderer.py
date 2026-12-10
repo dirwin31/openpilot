@@ -331,6 +331,7 @@ THROTTLE = ((159, 100, 245), (193, 153, 255))
 NO_THROTTLE = ((187, 166, 220), (212, 194, 237))
 
 BACKGROUND = (12, 16, 22)
+GROUND = (24, 29, 38)                 # the land under the map near the car (_ground_plane)
 ROAD = (54, 57, 66)                   # the road surface between the edges
 PANEL_FILL = (20, 21, 22, 235)
 PANEL_RADIUS = 28                     # px, the overlay panel's corner radius
@@ -1720,6 +1721,7 @@ class BirdsEyeRenderer(Widget):
       # The ground stops at the far edge (bem.far_edge_y): map tiles reaching past x_max stay out of the band above.
       field = bem.far_edge_y(rect, self.config)
       clip.begin_scissor_mode(rect.x, field, rect.width, rect.y + rect.height - field)
+      self._ground_plane(rect, field)
       saved = _begin_ground(view)
       run = _run if saved is not None else (lambda ops: _run_ground(ops, view))
       try:
@@ -2127,6 +2129,20 @@ class BirdsEyeRenderer(Widget):
     else:
       rl.draw_rectangle(int(rect.x), int(rect.y), int(rect.width), int(rect.height), rl.Color(*BACKGROUND, 255))
 
+  def _ground_plane(self, rect, field: float) -> None:
+    """The land below the horizon: GROUND at the bottom, easing into the background at the far edge, so the map's
+    roads, the car and its lanes stand on ground instead of floating over the empty background (Apollo Dreamview and
+    Waymo's rider screen keep an off-road ground color under everything). It covers the pixels the background did."""
+    sky = PANEL_FILL[:3] if self.panel else BACKGROUND
+    a = int(255 * self.opacity)
+    bottom = rect.y + rect.height
+    radius = self._roundness(rect) * min(rect.width, rect.height) / 2 if self.panel else 0.0
+    if radius > 0:  # the panel's rounded bottom corners: a rounded bar under the gradient's end
+      bar = rl.Rectangle(rect.x, bottom - 2 * radius, rect.width, 2 * radius)
+      rl.draw_rectangle_rounded(bar, 1.0, 12, rl.Color(*GROUND, a))
+    rl.draw_rectangle_gradient_v(int(rect.x), int(field), int(rect.width), int(bottom - radius - field) + 1, rl.Color(*sky, a),
+                                 rl.Color(*GROUND, a))
+
   def _outlined(self, text: str, size: float, x: float, y: float, rgb) -> None:
     """Text in a black outline that grows with it, as the camera's lead info is drawn, so it holds over the road."""
     a = 255 * self.opacity
@@ -2188,9 +2204,11 @@ class BirdsEyeRenderer(Widget):
     target = map_key_rgb(MAP_DECK_KEY * level + cls if level else cls)
     return tuple(int(round(a + (b - a) * vis)) for a, b in zip(ROAD, target, strict=True)), 215 + (255 - 215) * vis
 
-  def _road_pair(self, scene) -> list:
-    """Return the edges or outer lanes bounding the model road fill."""
-    if not self.road_fill:
+  def _road_pair(self, scene, fill=(ROAD, 215)) -> list:
+    """Return the edges or outer lanes bounding the model road fill. With the fill off (StarPort), still the edges
+    while the map shows (fill is then its road's color, _own_road_fill): the road the model sees is the car's map
+    road there, so the car and its lanes stand on road rather than on the map's fixed-width ribbon alone."""
+    if not self.road_fill and fill == (ROAD, 215):
       return []
     if len(scene.edges) == 2:
       return list(zip(scene.edges, self._ystds(scene.edge_ystds, 2), strict=True))
@@ -2300,7 +2318,7 @@ class BirdsEyeRenderer(Widget):
     grid = scene.grid
     start, top = self.config.x_min, reference.view.x_max if SOFT_ENDS or ROAD_SOFT_ENDS else -math.inf
     road_ops: list = []
-    pair = self._road_pair(scene)
+    pair = self._road_pair(scene, fill)
     if pair:
       (a, a_std), (b, b_std) = pair
       end = min(reach, bem.std_end(grid, a_std), bem.std_end(grid, b_std))
