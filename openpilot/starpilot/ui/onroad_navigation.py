@@ -20,6 +20,16 @@ LANES_SHOW_M = 800.
 CUES = {'assist': ('Turn assist', (96, 214, 146)), 'ready': ('Turn ready', (178, 150, 255)), 'blindspot': ('Blind spot', (255, 112, 112)),
         'signalLeft': ('Signal left', (255, 194, 84)), 'signalRight': ('Signal right', (255, 194, 84)),
         'signal': ('Signal to turn', (255, 194, 84)), 'slowing': ('Slowing for turn', (178, 150, 255))}
+NEEDED_SECONDS = 20.
+NEEDED_RANGE_M = (300., 1000.)
+PILL_SIZE = (236, 72)
+CHIP_SIZE = 72
+OPEN_S, CLOSE_S = .32, .45
+GLASS = rl.Color(12, 10, 22, 236)
+CHIP = rl.Color(12, 10, 22, 200)
+SHADOW = rl.Color(0, 0, 0, 80)
+GLASS_EDGE = rl.Color(196, 170, 255, 110)
+GLASS_SHINE = rl.Color(170, 140, 240, 46)
 
 
 def _overlaps_slc_actions(rect, profile, state) -> bool:
@@ -52,6 +62,15 @@ def _source_mark(phone, x, y, size):
     length = max(1e-6, ((bx - ax) ** 2 + (by - ay) ** 2) ** .5)
     dx, dy = (bx - ax) / length * thick / 2, (by - ay) / length * thick / 2
     rl.draw_line_ex(rl.Vector2(ax - dx, ay - dy), rl.Vector2(bx + dx, by + dy), thick, SOURCE_MARK)
+
+
+def maneuver_needed(nav, speed_mps) -> bool:
+  """The next maneuver is close enough for turn slowdown, turn intents or lane guidance to matter."""
+  if nav.arrived:
+    return True
+  speed = speed_mps if speed_mps is not None and math.isfinite(speed_mps) and speed_mps > 0 else 0.
+  window = min(NEEDED_RANGE_M[1], max(NEEDED_RANGE_M[0], speed * NEEDED_SECONDS))
+  return nav.distance_m <= window or (bool(nav.lanes) and nav.distance_m <= LANES_SHOW_M)
 
 
 class NavigationCard:
@@ -97,6 +116,11 @@ class NavigationCard:
       x, y = (placed["x"], placed["y"]) if placed is not None else (96, 16)
       if state.navigation.waiting:
         return rl.Rectangle(x, y, 290, 42)
+      if self._auto_hide(state):
+        card = rl.Rectangle(x, y, 368, 142)
+        if self.collapsed:
+          return self._chip_rect(state) or rl.Rectangle(-1000, -1000, 0, 0)
+        return self._pill_rect(state, card) if self._pill(state) else card
       return rl.Rectangle(x + 148, y + 2, 72, 72) if self.collapsed else rl.Rectangle(x, y, 368, 142)
     # The card follows the right edge; legacy callers without a placement keep its fixed spot.
     placed = state.customization["layouts"]["large"].get("nav_card")
@@ -321,6 +345,9 @@ class NavigationCard:
       _source_mark(True, rect.x + 10, rect.y + (rect.height - size) / 2, size)
       self.fonts.draw(state.navigation.text, FontRole.MEDIUM, size, rect.x + size + 16, rect.y + (rect.height - size) / 2, rl.WHITE)
       return
+    if self._auto_hide(state):
+      self._glass_layer(state, False)
+      return
     scale = rect.width / (112 if self.collapsed else NAV_CARD_SIZE[0]) if self.fonts.profile != Profile.COMPACT else 1
     if scale != 1:
       rl.rl_push_matrix()
@@ -336,9 +363,18 @@ class NavigationCard:
   def _render_card(self, state, rect):
     nav = state.navigation
     compact = self.fonts.profile == Profile.COMPACT
-    rl.draw_rectangle_rounded(rect, .2, 8, rl.Color(15, 13, 23, 255 if compact else 245))
     cue = CUES.get(nav.cue)
-    rl.draw_rectangle_rounded_lines_ex(rect, .2, 8, 4 if cue else 2, rl.Color(*cue[1], 255) if cue else rl.Color(160, 126, 220, 190))
+    if self._glass:
+      rl.draw_rectangle_rounded(rl.Rectangle(rect.x - 1, rect.y + 3, rect.width + 2, rect.height + 2), .2, 8, self._fade(SHADOW))
+      rl.draw_rectangle_rounded(rect, .2, 8, self._fade(GLASS))
+      shine = rl.Rectangle(rect.x + 2, rect.y + 2, rect.width - 4, rect.height * .45)
+      rl.draw_rectangle_gradient_v(int(shine.x + 14), int(shine.y), int(shine.width - 28), int(shine.height),
+                                   self._fade(GLASS_SHINE), self._fade(rl.Color(0, 0, 0, 0)))
+      rl.draw_rectangle_rounded_lines_ex(rect, .2, 8, 4 if cue else 1.5, self._fade(rl.Color(*cue[1], 255) if cue else GLASS_EDGE))
+    else:
+      rl.draw_rectangle_rounded(rect, .2, 8, self._fade(rl.Color(15, 13, 23, 255 if compact else 245)))
+      rl.draw_rectangle_rounded_lines_ex(rect, .2, 8, 4 if cue else 2,
+                                         self._fade(rl.Color(*cue[1], 255) if cue else rl.Color(160, 126, 220, 190)))
     kind = 'arrive' if nav.arrived else nav.maneuver_type
     if nav.key[0].startswith(PHONE_SOURCE_PREFIX) and (not kind or not nav.modifier and kind in ('turn', 'fork', 'off ramp')):
       kind = 'invalid'
@@ -359,7 +395,7 @@ class NavigationCard:
     size = min(84 if compact else 122, header - 6)
     if not lanes and icon is not None:
       rl.draw_texture_pro(icon, rl.Rectangle(0, 0, icon.width, icon.height),
-                          rl.Rectangle(rect.x + padding, rect.y + (header - size) / 2, size, size), rl.Vector2(0, 0), 0, rl.WHITE)
+                          rl.Rectangle(rect.x + padding, rect.y + (header - size) / 2, size, size), rl.Vector2(0, 0), 0, self._fade(rl.WHITE))
     beside = not lanes and icon is not None
     x = rect.x + padding * (2 if beside else 1) + (size if beside else 0)
     width = rect.x + rect.width - padding - x
@@ -368,7 +404,7 @@ class NavigationCard:
                 maneuver_text(nav.maneuver_type, nav.modifier))
     far = not nav.arrived and nav.distance_m > FAR_TURN_M
     y = rect.y + (8 if compact else 12)
-    self.fonts.draw(distance, FontRole.BOLD, distance_size, x, y, rl.WHITE)
+    self.fonts.draw(distance, FontRole.BOLD, distance_size, x, y, self._fade(rl.WHITE))
     mark = 18 if compact else 30
     mark_x, mark_y = rect.x + rect.width - padding - mark, y + (distance_size - mark) / 2
     if x + self.fonts.measure(distance, FontRole.BOLD, distance_size).width + mark / 2 < mark_x:
@@ -410,7 +446,7 @@ class NavigationCard:
         trip = f'{distance_text(nav.remaining_distance_m, state.metric)} | {max(1, round(nav.remaining_seconds / 60))} min'
         trip_size = 32
         trip_width = self.fonts.measure(trip, FontRole.MEDIUM, trip_size).width
-        self.fonts.draw(trip, FontRole.MEDIUM, trip_size, right - trip_width, top, rl.Color(214, 210, 226, 255))
+        self.fonts.draw(trip, FontRole.MEDIUM, trip_size, right - trip_width, top, self._fade(rl.Color(214, 210, 226, 255)))
     if nav.totals_known and self._total > 0:
       thick = 5 if compact else 6
       bar = rl.Rectangle(rect.x + padding, bar_center - thick / 2, bar_right - (rect.x + padding), thick)
@@ -451,8 +487,8 @@ class NavigationCard:
     label = 'Then'
     label_width = self.fonts.measure(label, FontRole.SEMI_BOLD, size - 4).width
     chip = rl.Rectangle(x, y - 4, label_width + size + 28, size + 8)
-    rl.draw_rectangle_rounded(chip, .5, 8, rl.Color(44, 37, 70, 255))
-    self.fonts.draw(label, FontRole.SEMI_BOLD, size - 4, x + 12, y + 1, rl.Color(199, 174, 247, 255))
+    rl.draw_rectangle_rounded(chip, .5, 8, self._fade(rl.Color(44, 37, 70, 255)))
+    self.fonts.draw(label, FontRole.SEMI_BOLD, size - 4, x + 12, y + 1, self._fade(rl.Color(199, 174, 247, 255)))
     name = icon_name(nav.then_type, nav.then_modifier)
     if not name:
       return

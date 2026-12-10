@@ -10,6 +10,7 @@ _GPU_PATH = Path(__file__).with_name("accelerated")
 _BACKEND = "raylib_nb._raylib_comma"
 _ADAPTER = "openpilot.starpilot.ui.native._raylib_extra"
 FORCE_ENV = "STARPILOT_ACCELERATED_RAYLIB"  # StarPort's car view renders on the GPU whatever the panel
+KEEP_ENV = "STARPILOT_KEEP_RAYLIB"  # StarPort's car view picks its own Raylib: software, or its GPU kit
 
 
 def high_resolution_panel(drm: Path) -> bool:
@@ -37,7 +38,7 @@ def _load_extension(name: str, path: Path):
 
 def select_accelerated_backend() -> None:
   forced = os.getenv(FORCE_ENV) == "1"
-  if ("raylib_nb" in sys.modules or _BACKEND in sys.modules or _ADAPTER in sys.modules
+  if (os.getenv(KEEP_ENV) == "1" or "raylib_nb" in sys.modules or _BACKEND in sys.modules or _ADAPTER in sys.modules
       or os.getenv("RAYLIB_BACKEND", "").strip().lower() not in ("", "comma")
       or not Path("/AGNOS").is_file()
       or not (forced or high_resolution_panel(Path("/sys/class/drm")))):

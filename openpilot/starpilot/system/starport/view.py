@@ -18,8 +18,8 @@ from openpilot.starpilot.system.starport import gpu_kit
 from openpilot.starpilot.system.starport.frame_source import DEFAULT_PATH, FrameConsumer, FrameRequest, SyntheticFrames
 from openpilot.starpilot.system.phone_projection.car_split import RELOAD_PHONE_LAYOUT
 from openpilot.starpilot.system.starport.projection_control import DEFAULT_CONTROL_SOCKET, ProjectionControlReceiver
-from openpilot.starpilot.ui.native.renderer import FORCE_ENV
 from openpilot.starpilot.system.starport.touch import DEFAULT_TOUCH_SOCKET, TouchEvent, TouchSender
+from openpilot.starpilot.ui.native.renderer import KEEP_ENV
 
 CAR_FRAME_PATH = "/dev/shm/starpilot_starport_car_frame"
 # Cold UI/font/GL initialization can consume 25 seconds under onroad load.
@@ -93,7 +93,9 @@ class ViewSource:
         except OSError:
           output = subprocess.DEVNULL
       try:
-        env = gpu_kit.environment(os.environ) if getattr(self, 'gpu_raylib', False) else None
+        # The shared UI would move the car view to the accelerated backend; it keeps the software renderer or the GPU kit.
+        base = {**os.environ, KEEP_ENV: "1"}
+        env = gpu_kit.environment(base) if getattr(self, 'gpu_raylib', False) else base
         self.process = subprocess.Popen(self.renderer_command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                                         close_fds=True, env=env)
       finally:

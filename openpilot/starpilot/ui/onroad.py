@@ -22,7 +22,8 @@ from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.onroad_rear_fog import render_rear_fog
 from openpilot.starpilot.ui import clip, drive_render, streaming_blackout
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, border_stroke, MODE_WIDGET, RAIL_WIDGETS, STOPPED_TIMER_WIDGET, placement, rgba,
+from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, border_stroke, MODE_WIDGET, NAV_CHIP_WIDGET, RAIL_WIDGETS,
+                                                         STOPPED_TIMER_WIDGET, placement, rgba,
                                                          widget_order, widget_size)
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 
@@ -519,7 +520,7 @@ class OnroadView:
     width, height = self.projection_viewport or (state.viewport_width, 1080)
     right_shift = width - 1860
     content = rl.Rectangle(30, 30, width - 60, height - 60)
-    stroke = 30 if self.projection_viewport else border_stroke(state.customization)
+    stroke = border_stroke(state.customization)
     split = getattr(self, "split", None)
     left, full_width = (-split.x, split.width) if split is not None else (0, width)
     # Widgets may sit anywhere on the screen; the camera stays in this view's own part of it.
