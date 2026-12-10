@@ -171,7 +171,7 @@ func TestPackedStickyRoadAmbiguityAndEmptyNewTileClearState(t *testing.T) {
 }
 
 // Cases where upstream's crossing rule reports unknown. FixesTest's road tracking (road_track.go) keeps matching
-// the current road (lanes, name) but withholds the speed limit the same way. See ROAD_TRACKING_VS_CROSSINGS.md.
+// the current road (lanes, name) but withholds the speed limit the same way. See MATCHING.md.
 var roadTrackingWithholdsLimit = map[string]bool{
 	"crossing and parallel rival":      true,
 	"crossing rival too aligned":       true,
