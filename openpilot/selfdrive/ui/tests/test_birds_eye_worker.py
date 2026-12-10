@@ -192,3 +192,24 @@ def test_software_map_tiles_pick_the_same_triangles_as_drawing_each_strip():
     np.testing.assert_array_equal(ber._ground_screen(matrix, vertices)[index], np.concatenate(expected.points))
     np.testing.assert_array_equal(palette[keys], np.concatenate(expected.colors))
     assert ber._tile_pick(tile, shown)[1] is index  # kept while the same cells are in view
+
+
+def test_bridges_draw_over_the_ground_roads_and_tunnels_under_them():
+  line = np.array([[0.0, 0.0], [0.0, 80.0]])
+  lines = ((2, line, 0, 0), (0, line + 5.0, bew.BRIDGE, 1), (2, line + 10.0, bew.TUNNEL, 0), (4, line + 15.0, bew.BRIDGE, 2))
+  _, _, layers = bew.map_cells_data(lines, {0: 11.0, 2: 6.5, 4: 4.0})
+  keys = [key for key, _ in layers]
+  assert keys == [bew.MAP_TUNNEL_KEY + 2, bew.MAP_EDGE_KEY + 2, 2, bew.MAP_DECK_KEY + bew.MAP_EDGE_KEY, bew.MAP_DECK_KEY,
+                  2 * bew.MAP_DECK_KEY + bew.MAP_EDGE_KEY + 4, 2 * bew.MAP_DECK_KEY + 4]
+  assert keys == sorted(keys, key=bew.key_order)
+  assert bew.map_cells_data(((2, line),), {2: 6.5})[2][0][0] == bew.MAP_EDGE_KEY + 2, 'lines without flags still draw'
+
+
+def test_the_route_snaps_onto_a_one_way_road_only_in_its_direction():
+  route = [np.array([[float(x), 0.0] for x in range(0, 200, 2)])]
+  ours = np.array([[[0.0, 6.0], [200.0, 6.0]]])     # our carriageway, 6 m right
+  other = np.array([[[200.0, -2.0], [0.0, -2.0]]])  # the opposite one, 2 m left: nearer
+  blind = bew.match_route(route, (ours, other), 2.0)
+  assert blind[0][50, 1] == pytest.approx(-2.0, abs=0.2), 'direction-blind, the nearer carriageway wins'
+  snapped = bew.match_route(route, (ours, other), 2.0, (np.array([True]), np.array([True])))
+  assert snapped[0][50, 1] == pytest.approx(6.0, abs=0.2)
