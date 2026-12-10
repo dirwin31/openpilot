@@ -356,6 +356,37 @@ def test_the_cars_map_colored_road_reaches_only_its_outer_lane_lines():
   assert [p[0][0] for p in ber.BirdsEyeRenderer._lane_pair(scene)] == [-2.66, 7.55], 'no ego lane line: the edges'
 
 
+def test_the_highlighted_road_keeps_an_outer_lane_through_a_dip_and_glides_to_new_sides():
+  from types import SimpleNamespace
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  grid = np.arange(0.0, 60.0, 1.0)
+  full = lambda y: np.full(grid.shape, y)  # noqa: E731
+  scene = SimpleNamespace(grid=grid, lanes=[full(y) for y in (-5.0, -1.7, 1.7, 5.0)], lane_probs=np.array([0.1, 0.98, 1.0, 0.9]),
+                          lane_ystds=[], edges=[full(-8.0), full(8.0)], edge_ystds=[])
+  for _ in range(40):
+    (_, _), (b, _) = view._steady_lane_pair(scene)
+  assert b[0] == pytest.approx(5.0 + ber.SLAB_MARGIN, abs=1e-3)
+  scene.lane_probs = np.array([0.1, 0.98, 1.0, 0.35])  # dips under SLAB_LANE_PROB: kept
+  (_, _), (b, _) = view._steady_lane_pair(scene)
+  assert b[0] == pytest.approx(5.0 + ber.SLAB_MARGIN, abs=1e-3), 'a dip does not narrow it'
+  scene.lane_probs = np.array([0.1, 0.98, 1.0, 0.1])  # lost: eases in, does not jump
+  (_, _), (b, _) = view._steady_lane_pair(scene)
+  assert 1.7 + ber.SLAB_MARGIN < b[0] < 5.0 + ber.SLAB_MARGIN - 0.5
+
+
+def test_a_map_lane_once_shown_needs_less_room_to_stay():
+  from types import SimpleNamespace
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  grid = np.arange(0.0, 60.0, 1.0)
+  full = lambda y: np.full(grid.shape, y)  # noqa: E731
+  scene = SimpleNamespace(grid=grid, lanes=[full(y) for y in (-5.2, -1.7, 1.8, 5.3)], lane_probs=np.array([0.1, 0.98, 1.0, 0.1]),
+                          edges=[full(-1.7 - 3.5 * 0.6), full(1.8 + 3.5 * 0.2)])
+  assert ber.BirdsEyeRenderer._map_lane_lines(scene, 2) == [], '0.6 lane of room: too little for a new lane'
+  assert len(ber.BirdsEyeRenderer._map_lane_lines(scene, 2, shown=(1, 0))) == 1, 'enough for one already shown'
+
+
 def test_a_narrow_map_road_is_moved_under_the_cars_lane_not_centred_on_a_wider_model_road():
   from types import SimpleNamespace
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
