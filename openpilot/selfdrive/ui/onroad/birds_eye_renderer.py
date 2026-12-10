@@ -252,10 +252,10 @@ NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2
              'slightleft': -0.6, 'left': -1.35, 'sharpleft': -2.2}  # rad, right-positive
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
 # The map's roads, by class (motorway, major, street, link, minor), styled like a navigation app at night: solid
-# fills whose brightness and warmth carry the hierarchy (muted tan motorways and ramps, blue-grey streets fading
+# fills whose brightness carries the hierarchy (lighter slate motorways and ramps, darker blue-grey streets fading
 # toward the minor roads) and a dark casing that only separates them, so no road reads as an outline. While the map
 # shows, the car's own road takes its map road's fill (_own_road_fill), so the two read as one road.
-MAP_FILL = {0: (84, 80, 72), 1: (62, 68, 82), 2: (51, 56, 68), 3: (77, 73, 66), 4: (40, 44, 54)}
+MAP_FILL = {0: (86, 95, 116), 1: (62, 68, 82), 2: (51, 56, 68), 3: (74, 82, 100), 4: (40, 44, 54)}
 MAP_EDGE = {c: tuple(int(v * 0.4 + b * 0.6) for v, b in zip(rgb, (12, 16, 22), strict=True)) for c, rgb in MAP_FILL.items()}
 MAP_TUNNEL = {c: tuple(int(v * 0.45 + b * 0.55) for v, b in zip(rgb, (12, 16, 22), strict=True)) for c, rgb in MAP_FILL.items()}
 MAP_DECK_LIFT = 10            # a bridge deck is this much lighter than its class's ground fill, per level
