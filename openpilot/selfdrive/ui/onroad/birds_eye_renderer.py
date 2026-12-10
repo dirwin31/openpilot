@@ -294,6 +294,7 @@ LIGHT_HOUSING = (34, 36, 40)
 LIGHT_LAMPS = ((255, 52, 40), (255, 182, 30), (40, 220, 110))
 MAP_MATCH_Y = 25.0            # m: the car is snapped onto a map road at most this far to either side (GPS error)
 MAP_MATCH_ANGLE = math.radians(30.0)  # and only onto one heading within this of the car's
+MAP_RIBBON_MARGIN = 0.3       # m: the car's lane lines stay at least this far inside its map road's edges
 MAP_LEVEL_AHEAD = (0.0, 30.0, 60.0)  # m ahead where the car's own road is checked for rising onto a bridge
 MAP_LANE_OFFSET = 1.8         # m: with no model road, the car is put this far right of the map road's centre line
 MAP_ALIGN_RATE = 0.08
@@ -3259,6 +3260,7 @@ class BirdsEyeRenderer(Widget):
       if road is not None:
         y, angle, i = road
         self._map_road = tuple(int(v) for v in kinds[i])
+        centre = self._ribbon_centre(scene, model_x, centre, self._map_road[0])
         turn = self._road_heading(scene, model_x) - angle
         target = (centre - (y + model_x * math.tan(turn)), turn)
     else:  # the GPU map, or no model road: the road at the car itself, nearest to its GPS position (curves can't
@@ -3283,6 +3285,21 @@ class BirdsEyeRenderer(Widget):
     if self._map_locked and moving and now - self._map_lock_at > MAP_LOCK_LOST_S:
       self._map_locked = False
     return self._map_shift
+
+  @staticmethod
+  def _ribbon_centre(scene, x: float, centre: float, cls: int) -> float:
+    """Where the matched map road's centre line goes, at x: the middle of the model's road edges, moved just enough
+    that the road's ribbon (one width per class, birds_eye_map.WIDTHS, often narrower than the road the model sees)
+    still covers the car's own lane, so the lane lines are never drawn off the side of the map road."""
+    from openpilot.starpilot.ui.birds_eye_map import WIDTHS
+    width = WIDTHS.get(cls)
+    if width is None or len(scene.lanes) != 4 or len(scene.lane_probs) < 4 or min(scene.lane_probs[1], scene.lane_probs[2]) < 0.5:
+      return centre
+    left, right = (bem.lateral_at(scene.grid, scene.lanes[k], x, math.nan) for k in (1, 2))
+    if not (math.isfinite(left) and math.isfinite(right) and 2.0 < right - left < 5.5):
+      return centre
+    lo, hi = right - width / 2 + MAP_RIBBON_MARGIN, left + width / 2 - MAP_RIBBON_MARGIN
+    return (left + right) / 2 if lo > hi else min(max(centre, lo), hi)
 
   @staticmethod
   def _own_level(segments, oneway, kinds, road) -> int:
