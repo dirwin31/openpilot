@@ -12,8 +12,8 @@ import time
 
 import numpy as np
 
-from openpilot.starpilot.navigation.road_tiles import DATA_ZOOM, EXTENT, LINK, MAJOR, MINOR, MOTORWAY, ONEWAY, STREET, \
-  STREET_LINK, lat_lon, meters_per_tile, tiles_in_radius, world_xy
+from openpilot.starpilot.navigation.road_tiles import BRIDGE, DATA_ZOOM, EXTENT, LINK, MAJOR, MINOR, MOTORWAY, ONEWAY, \
+  STREET, STREET_LINK, lat_lon, meters_per_tile, tiles_in_radius, world_xy
 
 RADIUS_M = 400.0          # tiles touching this radius around the car are loaded
 NEAR_M = 300.0            # tiles this close to the car are drawn
@@ -47,9 +47,18 @@ class Anchor:
   info: tuple = ()        # per line (road_tiles flags, layer), parallel to lines; empty for old tiles and the route
   oneway: np.ndarray | None = None  # (M,) bool: the segment is on a one-way road, drawn in its travel direction
   labels: object = None   # StreetLabels: where the tile's named streets can be labeled
+  seg_class: np.ndarray | None = None  # (M,) int8: each segment's road class as drawn (turn lanes as streets)
+  seg_level: np.ndarray | None = None  # (M,) int8: 1-3 for a segment on a bridge deck at that level, else 0
 
   def oneway_mask(self) -> np.ndarray:
     return self.oneway if self.oneway is not None and len(self.oneway) == len(self.segments) else np.zeros(len(self.segments), bool)
+
+  def class_level(self) -> tuple[np.ndarray, np.ndarray]:
+    """(class, deck level) per segment; -1 and 0 for anchors without them (old tiles' classes are still known)."""
+    n = len(self.segments)
+    cls = self.seg_class if self.seg_class is not None and len(self.seg_class) == n else np.full(n, -1, np.int8)
+    level = self.seg_level if self.seg_level is not None and len(self.seg_level) == n else np.zeros(n, np.int8)
+    return cls, level
 
 
 def local_lines(tiles, ax: float, ay: float, meters: float, radius: float = math.inf, info: list | None = None,
@@ -134,10 +143,13 @@ def tile_anchor(tile) -> Anchor:
   info: list = []
   names: list = []
   lines = local_lines([tile], tile.key.x, tile.key.y, meters, info=info, names=names)
-  oneway = np.concatenate([np.full(len(line) - 1, bool(flags & ONEWAY)) for (_, line), (flags, _) in zip(lines, info, strict=True)]) \
-    if lines else np.zeros(0, bool)
+  per_line = [len(line) - 1 for _, line in lines]
+  oneway = np.repeat(np.array([bool(flags & ONEWAY) for flags, _ in info], bool), per_line) if lines else np.zeros(0, bool)
+  seg_class = np.repeat(np.array([c for c, _ in lines], np.int8), per_line) if lines else np.zeros(0, np.int8)
+  levels = [min(max(layer, 1), 3) if flags & BRIDGE else 0 for flags, layer in info]
+  seg_level = np.repeat(np.array(levels, np.int8), per_line) if lines else np.zeros(0, np.int8)
   return Anchor(float(tile.key.x), float(tile.key.y), meters, tuple(lines), segments_of(lines), info=tuple(info), oneway=oneway,
-                labels=street_labels(lines, names))
+                labels=street_labels(lines, names), seg_class=seg_class, seg_level=seg_level)
 
 
 def route_anchor(route, ax: float, ay: float, reach: float = ROUTE_REACH_M) -> Anchor:
@@ -196,11 +208,12 @@ def pose_matrix(north: float, east: float, bearing: float, lateral: float = 0.0,
 
 
 def road_at(segments: np.ndarray, x: float = ALIGN_X, max_y: float = ALIGN_MAX_Y, max_angle: float = ALIGN_MAX_ANGLE,
-            oneway: np.ndarray | None = None):
+            oneway: np.ndarray | None = None, index: bool = False):
   """(y, heading) where the nearest roughly forward map line crosses x ahead, from car-frame segments, or None.
 
   A one-way segment (`oneway`, parallel to segments) counts only when it runs the car's way, so the car is never
-  matched to the other carriageway of a divided road (as trung791997's honda-hu-dash-map Lateral does)."""
+  matched to the other carriageway of a divided road (as trung791997's honda-hu-dash-map Lateral does). With index,
+  (y, heading, segment index)."""
   if not len(segments):
     return None
   p0, p1 = segments[:, 0], segments[:, 1]
@@ -215,7 +228,7 @@ def road_at(segments: np.ndarray, x: float = ALIGN_X, max_y: float = ALIGN_MAX_Y
   if not ok.any():
     return None
   i = np.flatnonzero(ok)[np.argmin(np.abs(y[ok]))]
-  return float(y[i]), float(angle[i])
+  return (float(y[i]), float(angle[i]), int(i)) if index else (float(y[i]), float(angle[i]))
 
 
 def _ear_clip(points: np.ndarray) -> list[tuple[int, int, int]]:

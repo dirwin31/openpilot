@@ -251,14 +251,17 @@ NAV_LANES_RANGE = (15.0, 55.0)
 NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2.2, 'uturn': -2.8,
              'slightleft': -0.6, 'left': -1.35, 'sharpleft': -2.2}  # rad, right-positive
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
-# The map's roads, by class (motorway, major, street, link, minor): asphalt no brighter than the model's own ROAD, so
-# the car's road stays the clearest thing on screen, and the hierarchy reads from the curbs: warm for motorways and
-# their ramps, cool for city streets, fading out toward the minor roads.
-MAP_FILL = {0: (52, 50, 47), 1: (46, 50, 60), 2: (38, 42, 52), 3: (48, 46, 43), 4: (29, 32, 40)}
-MAP_EDGE = {0: (108, 88, 56), 1: (78, 88, 108), 2: (60, 67, 84), 3: (96, 80, 52), 4: (38, 42, 52)}
+# The map's roads, by class (motorway, major, street, link, minor), styled like a navigation app at night: solid
+# fills whose brightness and warmth carry the hierarchy (muted tan motorways and ramps, blue-grey streets fading
+# toward the minor roads) and a dark casing that only separates them, so no road reads as an outline. While the map
+# shows, the car's own road takes its map road's fill (_own_road_fill), so the two read as one road.
+MAP_FILL = {0: (84, 80, 72), 1: (62, 68, 82), 2: (51, 56, 68), 3: (77, 73, 66), 4: (40, 44, 54)}
+MAP_EDGE = {c: tuple(int(v * 0.4 + b * 0.6) for v, b in zip(rgb, (12, 16, 22), strict=True)) for c, rgb in MAP_FILL.items()}
 MAP_TUNNEL = {c: tuple(int(v * 0.45 + b * 0.55) for v, b in zip(rgb, (12, 16, 22), strict=True)) for c, rgb in MAP_FILL.items()}
 MAP_DECK_LIFT = 10            # a bridge deck is this much lighter than its class's ground fill, per level
 MAP_DECK_SHADOW = (8, 10, 14)  # a bridge deck's edge: the shadow it throws, so it reads as raised over the road below
+MAP_OVERPASS_ALPHA = 0.6      # a deck crossing over the car's road is this see-through, so the car's road shows under it
+HORIZON_FADE = 0.16           # share of the view's height above which the map fades into the background
 MAP_ALPHA = 255
 BUILDING_UPLOADS_PER_FRAME = 1
 MAP_LOCK_LOST_S = 4.0         # s moving without a match to the model's road before the map hides again
@@ -291,6 +294,7 @@ LIGHT_HOUSING = (34, 36, 40)
 LIGHT_LAMPS = ((255, 52, 40), (255, 182, 30), (40, 220, 110))
 MAP_MATCH_Y = 25.0            # m: the car is snapped onto a map road at most this far to either side (GPS error)
 MAP_MATCH_ANGLE = math.radians(30.0)  # and only onto one heading within this of the car's
+MAP_LEVEL_AHEAD = (0.0, 30.0, 60.0)  # m ahead where the car's own road is checked for rising onto a bridge
 MAP_LANE_OFFSET = 1.8         # m: with no model road, the car is put this far right of the map road's centre line
 MAP_ALIGN_RATE = 0.08
 GPU_MAP_ALIGN_RATE = 0.3      # per frame: the GPU map's road catches up with the car within a few frames
@@ -1322,6 +1326,13 @@ _UNSET = object()
 
 
 
+def _class_level(anchor) -> tuple[np.ndarray, np.ndarray]:
+  """Per segment of an anchor: (road class, bridge deck level), -1 and 0 where the anchor has none (the route's)."""
+  get = getattr(anchor, 'class_level', None)
+  n = len(anchor.segments)
+  return get() if get is not None else (np.full(n, -1, np.int8), np.zeros(n, np.int8))
+
+
 def _oneway(anchor) -> np.ndarray:
   """Per segment of an anchor: on a one-way road (False for anchors without the flags, such as the route's)."""
   mask = getattr(anchor, 'oneway_mask', None)
@@ -1375,6 +1386,9 @@ class BirdsEyeRenderer(Widget):
     self._map_clock: float | None = None
     self._map_colours: tuple = (None, {})  # (alpha, layer key -> Color) of the map tiles
     self._map_placed: list = []   # this frame's [(anchor, pose)] of the map tiles
+    self._map_road: tuple | None = None  # (class, deck level) of the map road the car was last matched to
+    self._map_level = 0           # the highest deck level of that road just ahead (_own_level)
+    self._map_decks = None        # _CpuFill of the bridge decks above the car, filled after its road
     self._street_names: list = []       # [(name, anchor, point index, shown since)] of the streets named on the map
     self._street_names_at = -math.inf
     self._building_gpu: dict = {}  # id(BuildingMesh) -> its uploaded buffers
@@ -1709,10 +1723,15 @@ class BirdsEyeRenderer(Widget):
       run = _run if saved is not None else (lambda ops: _run_ground(ops, view))
       try:
         route = self._map(scene, view.x_max, tiles=True, ground=view if saved is None else None)
+        road = None
         if scene.valid:
           self._update_throttle(scene)
           road = self._road_draw(scene, reference)
           run(road.road)
+        if self._map_decks is not None:  # overpasses cross over the car's road, under its lane lines and path
+          self._map_decks.flush()
+          self._map_decks = None
+        if road is not None:
           run(road.lines)
         run(route)
         if scene.valid:
@@ -1730,6 +1749,7 @@ class BirdsEyeRenderer(Widget):
       finally:
         _end_ground(saved)
         clip.begin_scissor_mode(rect.x, rect.y, rect.width, rect.height)
+      self._horizon(rect, field)
       self._street_labels(rect, view)
       if scene.valid:
         self._traffic_controls(scene, rect, view)
@@ -1895,6 +1915,16 @@ class BirdsEyeRenderer(Widget):
     heading = math.atan2(ys[-1] - ys[-2], xs[-1] - xs[-2])
     return halo, path, edge, (float(xs[-1]), float(ys[-1]), heading)
 
+  def _horizon(self, rect, field: float) -> None:
+    """The map fades into the background toward its far edge, as a navigation map meets its horizon, instead of
+    stopping at a hard line: one gradient quad (two triangles; its cost is the fill of a thin band)."""
+    if self._map_vis <= 0.0:
+      return
+    height = HORIZON_FADE * (rect.y + rect.height - field)
+    a = int(255 * self.opacity * self._map_vis)
+    sky = PANEL_FILL[:3] if self.panel else BACKGROUND  # what _background left above the field
+    rl.draw_rectangle_gradient_v(int(rect.x), int(field), int(rect.width), int(height), rl.Color(*sky, a), rl.Color(*sky, 0))
+
   def _street_labels(self, rect, view) -> None:
     """The names of the cross streets ahead, on the map beside the car's path, like a navigation map's. Which streets is
     worked out every STREET_LABEL_RECHECK_S from points built with each tile; a named street keeps its label until it
@@ -1914,6 +1944,8 @@ class BirdsEyeRenderer(Widget):
       return
     size = self._font_size(rect) * 0.55
     alpha = 255 * self.opacity * self._map_vis
+    field = bem.far_edge_y(rect, self.config)
+    ceiling = field + HORIZON_FADE * (rect.y + rect.height - field)  # not in the band where the map fades out
     boxes: list = []  # labels go nearest first; a farther one that would overlap a drawn one is skipped this frame
     for name, anchor, index, since in self._street_names:
       pose = poses.get(id(anchor))
@@ -1925,7 +1957,7 @@ class BirdsEyeRenderer(Widget):
       sx, sy = bem.car_to_widget(np.array([[x, y]]), rect, self.config, view)[0]
       w, h = self.text.measure(name, size)
       left, top = round(sx - w / 2), round(sy - h * 1.1)
-      if left < rect.x or left + w > rect.x + rect.width:
+      if left < rect.x or left + w > rect.x + rect.width or top < ceiling:
         continue
       box = (left - 4, top - 2, left + w + 4, top + h + 2)
       if any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3] for b in boxes):
@@ -2135,9 +2167,25 @@ class BirdsEyeRenderer(Widget):
     style = self.road_style
     arrays = (scene.grid, *scene.lanes, *scene.edges, scene.lane_probs, scene.lane_stds, scene.edge_stds,
               *scene.lane_ystds, *scene.edge_ystds)
+    fill = self._own_road_fill()
     key = (reference.key, self.opacity, self.road_fill, style.get('laneLines'), tuple(map(id, arrays)), reach,
-           scene.lat_active, scene.lane_centering_direction, self._map_lane_count)
-    return self._cached('road', key, lambda: self._build_road(scene, reference, reach), keep=arrays)
+           scene.lat_active, scene.lane_centering_direction, self._map_lane_count, fill)
+    return self._cached('road', key, lambda: self._build_road(scene, reference, reach, fill), keep=arrays)
+
+  def _own_road_fill(self) -> tuple:
+    """(rgb, alpha) of the model's road fill: ROAD, a little see-through, without the map; while the map shows, the
+    fill of the map road the car is matched to, opaque, so the car's road and the map's are one road (the map draws
+    every road of a class at one width, so its ribbon of the car's road would otherwise show through as a second
+    pair of edges). Eased in quarter steps with the map's fade, so the cached road rebuilds only a few times."""
+    road = self._map_road
+    # Only where the software renderer holds the overpasses back to fill them after this road (_map_tiles_cpu);
+    # elsewhere an opaque road would hide them.
+    vis = round(self._map_vis * 4) / 4 if road is not None and road[0] >= 0 and _software() else 0.0
+    if vis <= 0.0:
+      return ROAD, 215
+    cls, level = road
+    target = map_key_rgb(MAP_DECK_KEY * level + cls if level else cls)
+    return tuple(int(round(a + (b - a) * vis)) for a, b in zip(ROAD, target, strict=True)), 215 + (255 - 215) * vis
 
   def _road_pair(self, scene) -> list:
     """Return the edges or outer lanes bounding the model road fill."""
@@ -2241,7 +2289,7 @@ class BirdsEyeRenderer(Widget):
         out.append((np.where(inside, line, np.nan), outer))
     return out
 
-  def _build_road(self, scene, reference: Reference, reach=MAX_DRAW_DISTANCE) -> RoadDraw:
+  def _build_road(self, scene, reference: Reference, reach=MAX_DRAW_DISTANCE, fill=(ROAD, 215)) -> RoadDraw:
     """The road fill, edges and lane lines as ground-plane strips in meters, each ending at its own distance
     (with SOFT_ENDS off, a hard cut there: one strip per unbroken line).
 
@@ -2261,7 +2309,7 @@ class BirdsEyeRenderer(Widget):
         ok_b = np.isfinite(b)
         yb = np.interp(xs, grid[ok_b], b[ok_b]) if np.count_nonzero(ok_b) >= 2 else np.full(xs.shape, np.nan)
         road_ops = self._faded_strips(np.stack((xs, ya), axis=1), np.stack((xs, yb), axis=1), ok & np.isfinite(yb),
-                                      bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP), ROAD, 215 * self.opacity)
+                                      bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP), fill[0], fill[1] * self.opacity)
     # Lines with the same rows (the usual case: one model frame, one end) share one ribbon pass.
     styles = self._line_styles(scene)
     rows = [bem.line_rows(grid, line[0], min(reach, bem.std_end(grid, line[5])), start, TAIL_STEP, top) for line in styles]
@@ -2934,6 +2982,7 @@ class BirdsEyeRenderer(Widget):
     placed = underlay.update()
     self._map_placed = placed or []
     if placed is None:
+      self._map_road = None
       self._map_locked = False
       self._map_vis = 0.0
       self._map_segments = np.empty((0, 2, 2))
@@ -3027,7 +3076,8 @@ class BirdsEyeRenderer(Widget):
     colours = self._map_colours[1]
     fallback = colours[4]
     if ground is not None:
-      self._map_tiles_cpu(placed, lateral, turn, x_max, ground, colours, fallback)
+      self._map_decks = self._map_tiles_cpu(placed, lateral, turn, x_max, ground, colours, fallback,
+                                            above=self._map_level if self._map_road is not None else 0)
       return
     _raw.rlDrawRenderBatchActive()
     camera = _raw.rlGetMatrixModelview()
@@ -3053,12 +3103,14 @@ class BirdsEyeRenderer(Widget):
       _raw.rlSetMatrixModelview(camera)
 
   @staticmethod
-  def _map_tiles_cpu(placed, lateral: float, turn: float, x_max: float, ground: bem.ViewParams, colours, fallback) -> None:
+  def _map_tiles_cpu(placed, lateral: float, turn: float, x_max: float, ground: bem.ViewParams, colours, fallback,
+                     above: int = MAP_DECK_LEVELS) -> '_CpuFill | None':
     """_map_tiles for the software renderer, whose matrix stack rlSetMatrixModelview never reaches: each tile's
     vertices go through the camera and its pose on the CPU once a frame, and the cells in view are filled as one
-    triangle list (_CpuFill), in the same order."""
+    triangle list (_CpuFill), in the same order. Bridge decks above level `above` (the car's) are held back and
+    returned, for the caller to fill after the car's own road, which they cross over."""
     from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
-    fill = _CpuFill()
+    fill, decks = _CpuFill(), _CpuFill()
     for anchor, pose in placed:
       cells = anchor.drawn
       if not isinstance(cells, MapCells) or not len(cells.centres):
@@ -3074,9 +3126,17 @@ class BirdsEyeRenderer(Widget):
         continue
       pixels = _ground_screen(ground.matrix @ pose_matrix(*pose, lateral=lateral, turn=turn), vertices)
       palette = np.array([_packed_color(colours.get(key, fallback)) for key in tile.keys], np.uint32)
+      over = np.array([key // MAP_DECK_KEY > above for key in tile.keys], bool)[keys]
+      if over.any():
+        alpha = (palette >> 24) * MAP_OVERPASS_ALPHA
+        see_through = (palette & 0xFFFFFF) | (alpha.astype(np.uint32) << 24)
+        decks.points.append(pixels[index[over]])
+        decks.colors.append(see_through[keys[over]])
+        index, keys = index[~over], keys[~over]
       fill.points.append(pixels[index])
       fill.colors.append(palette[keys])
     fill.flush()
+    return decks if decks.points else None
 
   @staticmethod
   def _match_route(lines, parts):
@@ -3157,12 +3217,18 @@ class BirdsEyeRenderer(Widget):
       lo, hi = segments.min(axis=1), segments.max(axis=1)  # a long straight segment counts when its box is near
       car = np.array(pose[:2])
       mask = np.all((lo - reach < car) & (car < hi + reach), axis=1)
-      held = self._map_near[id(anchor)] = (anchor, pose[0], pose[1], segments[mask], _oneway(anchor)[mask])
+      cls, level = _class_level(anchor)
+      held = self._map_near[id(anchor)] = (anchor, pose[0], pose[1], segments[mask], _oneway(anchor)[mask], cls[mask], level[mask])
     return held[3]
 
   def _near_oneway(self, anchor) -> np.ndarray:
     """The one-way flags of _near_segments(anchor), parallel to it."""
     return self._map_near[id(anchor)][4]
+
+  def _near_class_level(self, anchor) -> np.ndarray:
+    """(class, deck level) per segment of _near_segments(anchor), as an (M, 2) array."""
+    held = self._map_near[id(anchor)]
+    return np.stack((held[5], held[6]), axis=1)
 
   def _map_alignment(self, scene, placed) -> tuple[float, float]:
     """The map's (lateral, turn) correction: map matching, so the car sits on its road in the map.
@@ -3172,13 +3238,15 @@ class BirdsEyeRenderer(Widget):
     put half a lane right of the road's centre line. The first match snaps; later ones ease."""
     from openpilot.starpilot.ui.birds_eye_map import ALIGN_X, road_at, to_car
     self._map_near = {key: held for key, held in self._map_near.items() if any(held[0] is a for a, _ in placed)}
-    parts, oneway = [], []
+    parts, oneway, kinds = [], [], []
     for anchor, pose in placed:
       if len(near := self._near_segments(anchor, pose)):
         parts.append(to_car(near.reshape(-1, 2), *pose).reshape(-1, 2, 2))
         oneway.append(self._near_oneway(anchor))
+        kinds.append(self._near_class_level(anchor))
     segments = np.concatenate(parts) if parts else np.empty((0, 2, 2))
     oneway = np.concatenate(oneway) if oneway else np.zeros(0, bool)
+    kinds = np.concatenate(kinds) if kinds else np.zeros((0, 2), np.int8)
     self._map_segments = segments
     target = None
     model_x = min(ALIGN_X, scene.draw_distance - 1.0)
@@ -3187,18 +3255,22 @@ class BirdsEyeRenderer(Widget):
       left, right = (bem.lateral_at(scene.grid, edge, model_x, math.nan) for edge in scene.edges)
     if not self.gpu_render and math.isfinite(left) and math.isfinite(right) and 4.0 < right - left < 40.0:
       centre = 0.0 if self.gpu_render else (left + right) / 2  # the GPU map: the road's centre line under the car
-      road = road_at(segments, x=model_x, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, oneway=oneway)
+      road = road_at(segments, x=model_x, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, oneway=oneway, index=True)
       if road is not None:
-        y, angle = road
+        y, angle, i = road
+        self._map_road = tuple(int(v) for v in kinds[i])
         turn = self._road_heading(scene, model_x) - angle
         target = (centre - (y + model_x * math.tan(turn)), turn)
     else:  # the GPU map, or no model road: the road at the car itself, nearest to its GPS position (curves can't
       # swap it for a neighbour the way a match 12 m ahead can)
-      road = road_at(segments, x=0.0, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, oneway=oneway)
+      road = road_at(segments, x=0.0, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, oneway=oneway, index=True)
       if road is not None:
-        y, angle = road
+        y, angle, i = road
+        self._map_road = tuple(int(v) for v in kinds[i])
         offset = 0.0 if self.gpu_render else MAP_LANE_OFFSET
         target = (-offset - y, 0.0 if self.gpu_render else -angle)  # the road's centre half a lane to the car's left (under it, on the GPU map)
+    if target is not None and self._map_road is not None:
+      self._map_level = self._own_level(segments, oneway, kinds, self._map_road)
     now = self.clock()
     if target is not None:
       if not self._map_locked:
@@ -3211,6 +3283,19 @@ class BirdsEyeRenderer(Widget):
     if self._map_locked and moving and now - self._map_lock_at > MAP_LOCK_LOST_S:
       self._map_locked = False
     return self._map_shift
+
+  @staticmethod
+  def _own_level(segments, oneway, kinds, road) -> int:
+    """The highest bridge deck level of the car's own map road (its class, ahead along MAP_LEVEL_AHEAD): decks above
+    it cross over the car's road and are drawn after it; its own decks, where it rises onto a bridge ahead, stay under
+    its fill instead of being drawn over it at their narrower map width."""
+    from openpilot.starpilot.ui.birds_eye_map import road_at
+    level = road[1]
+    for x in MAP_LEVEL_AHEAD:
+      hit = road_at(segments, x=x, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, oneway=oneway, index=True)
+      if hit is not None and int(kinds[hit[2]][0]) == road[0]:
+        level = max(level, int(kinds[hit[2]][1]))
+    return level
 
   def _preview_places(self, scene, leads) -> list[tuple]:
     """(lead x, y, preview x, y, heading, rgb) of each lead whose PREVIEW_S position is worth showing."""
