@@ -316,6 +316,17 @@ def test_the_cars_level_counts_its_own_road_rising_onto_a_bridge_ahead():
   assert ber.BirdsEyeRenderer._own_level(segments, oneway, kinds, (MOTORWAY, 0)) == 0
 
 
+def test_with_the_road_fill_off_the_model_road_still_fills_in_its_map_roads_color_while_the_map_shows(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  view.road_fill = False
+  assert view._road_pair(view.scene, (ber.ROAD, 215)) == [], 'no map: no fill, as StarPort set it'
+  monkeypatch.setattr(ber, '_software', lambda: True)
+  view._map_road, view._map_vis = (MOTORWAY, 0), 1.0
+  assert len(view._road_pair(view.scene, view._own_road_fill())) == 2, 'the map shows: the car stands on its road'
+
+
 def test_a_narrow_map_road_is_moved_under_the_cars_lane_not_centred_on_a_wider_model_road():
   from types import SimpleNamespace
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
