@@ -255,7 +255,7 @@ NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
 # the car's road stays the clearest thing on screen, and the hierarchy reads from the curbs: warm for motorways and
 # their ramps, cool for city streets, fading out toward the minor roads.
 MAP_FILL = {0: (52, 50, 47), 1: (46, 50, 60), 2: (38, 42, 52), 3: (48, 46, 43), 4: (29, 32, 40)}
-MAP_EDGE = {0: (150, 118, 64), 1: (86, 98, 122), 2: (62, 70, 88), 3: (122, 98, 58), 4: (38, 42, 52)}
+MAP_EDGE = {0: (108, 88, 56), 1: (78, 88, 108), 2: (60, 67, 84), 3: (96, 80, 52), 4: (38, 42, 52)}
 MAP_TUNNEL = {c: tuple(int(v * 0.45 + b * 0.55) for v, b in zip(rgb, (12, 16, 22), strict=True)) for c, rgb in MAP_FILL.items()}
 MAP_DECK_LIFT = 10            # a bridge deck is this much lighter than its class's ground fill, per level
 MAP_DECK_SHADOW = (8, 10, 14)  # a bridge deck's edge: the shadow it throws, so it reads as raised over the road below
@@ -368,6 +368,15 @@ GPU_ROUTE_RGB, GPU_ROUTE_CASING = (130, 185, 255), (80, 130, 215)
 GPU_ROUTE_CASING_WIDTH = 0.35                 # m of darker casing either side
 GPU_PATH_ALPHA = 0.8                          # the path, toned down: the map is the context, the path a guide on it
 ROAD_NAME_ALPHA = 200
+STREET_LABEL_MAX = 3            # cross streets named on the map at once, nearest first
+STREET_LABEL_RECHECK_S = 0.5    # s: which streets are named is worked out again this often; positions follow every frame
+STREET_LABEL_NEAR = 4.0         # m ahead of the car where labels start
+STREET_LABEL_FAR = 0.95         # share of the view's reach where they stop, under the far edge
+STREET_LABEL_SIDE = (6.0, 45.0)  # m beside the car's path: a label sits off its road, but not far out in the dark
+STREET_LABEL_PREFER = 14.0      # m: on a street's crossing, the label point nearest this far to the side is used
+STREET_LABEL_CROSS = math.sin(math.radians(45.0))  # a street must cross the car's way at least this steeply
+STREET_LABEL_FADE_S = 0.35
+STREET_LABEL_RGB = (200, 208, 226)
 TIRE_LENGTH, TIRE_WIDTH = 0.68, 0.26
 FRONT_AXLE = EGO_FRONT - 0.95          # m: the ego's front wheels, behind its front bumper
 
@@ -638,7 +647,7 @@ def _map_cells_off_thread(anchor) -> MapCells:
 
 
 def map_key_rgb(key: int) -> tuple[int, int, int]:
-  """The colour of a map layer key (birds_eye_worker.line_keys): ground fills and curbs by class, faint tunnels,
+  """The color of a map layer key (birds_eye_worker.line_keys): ground fills and curbs by class, faint tunnels,
   bridge decks a little lighter per level over a dark shadowed edge."""
   level, rest = divmod(key, MAP_DECK_KEY)
   if rest >= MAP_TUNNEL_KEY:
@@ -1365,6 +1374,9 @@ class BirdsEyeRenderer(Widget):
     self._map_vis = 0.0
     self._map_clock: float | None = None
     self._map_colours: tuple = (None, {})  # (alpha, layer key -> Color) of the map tiles
+    self._map_placed: list = []   # this frame's [(anchor, pose)] of the map tiles
+    self._street_names: list = []       # [(name, anchor, point index, shown since)] of the streets named on the map
+    self._street_names_at = -math.inf
     self._building_gpu: dict = {}  # id(BuildingMesh) -> its uploaded buffers
     self.gpu_render = GPU_RENDER  # draw through the GPU pass where it runs (see _gpu_pass)
     self._gpu_parts: dict = {}    # name -> (the op list it was made from, its vertices)
@@ -1718,6 +1730,7 @@ class BirdsEyeRenderer(Widget):
       finally:
         _end_ground(saved)
         clip.begin_scissor_mode(rect.x, rect.y, rect.width, rect.height)
+      self._street_labels(rect, view)
       if scene.valid:
         self._traffic_controls(scene, rect, view)
         self._curve_label(scene, rect, view)
@@ -1766,6 +1779,7 @@ class BirdsEyeRenderer(Widget):
         cars = True
     finally:
       gp.end()
+    self._street_labels(rect, view)
     if scene.valid:
       self._traffic_controls(scene, rect, view)
       self._curve_label(scene, rect, view)
@@ -1880,6 +1894,67 @@ class BirdsEyeRenderer(Widget):
     edge = beg.join(_op_vertices(self._curve_edge(scene, xs, left, right, np.broadcast_to(alpha / 255, xs.shape))))
     heading = math.atan2(ys[-1] - ys[-2], xs[-1] - xs[-2])
     return halo, path, edge, (float(xs[-1]), float(ys[-1]), heading)
+
+  def _street_labels(self, rect, view) -> None:
+    """The names of the cross streets ahead, on the map beside the car's path, like a navigation map's. Which streets is
+    worked out every STREET_LABEL_RECHECK_S from points built with each tile; a named street keeps its label until it
+    leaves the view, so labels never flicker between neighbors."""
+    if self._map_vis <= 0.0 or not self._map_placed:
+      self._street_names = []
+      return
+    from openpilot.starpilot.ui.birds_eye_map import to_car
+    lateral, turn = self._map_shift
+    poses = {id(anchor): pose for anchor, pose in self._map_placed}
+    near, far = STREET_LABEL_NEAR, STREET_LABEL_FAR * view.x_max
+    now = self.clock()
+    if now - self._street_names_at >= STREET_LABEL_RECHECK_S:
+      self._street_names_at = now
+      self._street_names = self._pick_labels(lateral, turn, near, far, now)
+    if not self._street_names:
+      return
+    size = self._font_size(rect) * 0.55
+    alpha = 255 * self.opacity * self._map_vis
+    boxes: list = []  # labels go nearest first; a farther one that would overlap a drawn one is skipped this frame
+    for name, anchor, index, since in self._street_names:
+      pose = poses.get(id(anchor))
+      if pose is None:
+        continue
+      x, y = to_car(anchor.labels.points[index:index + 1], *pose, lateral, turn)[0]
+      if not near * 0.5 < x < view.x_max:
+        continue
+      sx, sy = bem.car_to_widget(np.array([[x, y]]), rect, self.config, view)[0]
+      w, h = self.text.measure(name, size)
+      left, top = round(sx - w / 2), round(sy - h * 1.1)
+      if left < rect.x or left + w > rect.x + rect.width:
+        continue
+      box = (left - 4, top - 2, left + w + 4, top + h + 2)
+      if any(box[0] < b[2] and b[0] < box[2] and box[1] < b[3] and b[1] < box[3] for b in boxes):
+        continue
+      boxes.append(box)
+      a = alpha * min(1.0, (now - since) / STREET_LABEL_FADE_S)
+      self.text.draw(name, size, left + 1, top + 2, _color((0, 0, 0), a))  # one shadow pass: text costs per glyph
+      self.text.draw(name, size, left, top, _color(STREET_LABEL_RGB, a))
+
+  def _pick_labels(self, lateral: float, turn: float, near: float, far: float, now: float) -> list:
+    """[(name, anchor, point index, shown since)]: for each cross street ahead, its label point nearest
+    STREET_LABEL_PREFER beside the car's path; streets already named first, then the nearest, at most STREET_LABEL_MAX."""
+    from openpilot.starpilot.ui.birds_eye_map import to_car
+    shown = {name: since for name, _, _, since in self._street_names}
+    best: dict = {}
+    for anchor, pose in self._map_placed:
+      labels = getattr(anchor, 'labels', None)
+      if labels is None or not len(labels.points):
+        continue
+      x, y = to_car(labels.points, *pose, lateral, turn).T
+      side = np.abs(y)
+      crossing = np.abs(np.sin(labels.headings - pose[2] + turn)) >= STREET_LABEL_CROSS
+      for i in np.flatnonzero((x > near) & (x < far) & (side > STREET_LABEL_SIDE[0]) & (side < STREET_LABEL_SIDE[1]) & crossing).tolist():
+        name = labels.names[i]
+        score = abs(side[i] - STREET_LABEL_PREFER)
+        if name not in best or score < best[name][0]:
+          best[name] = (score, float(x[i]), anchor, i)
+    order = sorted(best, key=lambda name: (name not in shown, best[name][1]))[:STREET_LABEL_MAX]
+    return [(name, best[name][2], best[name][3], shown.get(name, now)) for name in order]
 
   def _road_name(self, rect) -> None:
     """The name of the road the car is on (mapd), in a dark pill at the bottom centre, while the map is shown."""
@@ -2857,6 +2932,7 @@ class BirdsEyeRenderer(Widget):
     if tiles and getattr(underlay, 'decorate', None) is None:
       underlay.decorate = _map_cells_off_thread  # each tile's draw data, built once, in the geometry helper process
     placed = underlay.update()
+    self._map_placed = placed or []
     if placed is None:
       self._map_locked = False
       self._map_vis = 0.0
