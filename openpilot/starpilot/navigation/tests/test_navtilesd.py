@@ -6,7 +6,7 @@ import requests
 from openpilot.starpilot.navigation import navtilesd
 from openpilot.starpilot.navigation.navtilesd import Environment, Fetcher, TileDaemon, ahead_tiles
 from openpilot.starpilot.navigation.offline_roads import OfflineState, TileStore, Usage, estimate, validate_area, area_tiles
-from openpilot.starpilot.navigation.road_tiles import DATA_ZOOM, TileKey, decode_road_tile, world_xy
+from openpilot.starpilot.navigation.road_tiles import DATA_ZOOM, VERSION, TileKey, decode_road_tile, encode_road_tile, tile_version, world_xy
 from openpilot.starpilot.navigation.tests.test_road_tiles import mvt
 
 TILE = mvt([("primary", 2, [[(0, 0), (4096, 4096)]])])
@@ -104,6 +104,25 @@ def test_near_car_tiles_are_saved_as_you_drive(tmp_path):
   env.position = (36.30, -115.1728)
   run(d, env)
   assert any(d.store.has("cache", key) for key in ahead_tiles(36.30, -115.1728, 0.0))
+
+
+def test_near_car_tiles_in_an_older_format_are_fetched_again_once_where_they_are(tmp_path):
+  d = daemon(tmp_path)
+  env = Environment(token="pk.test", network="cellular", onroad=True, map_enabled=True,
+                    position=(36.1147, -115.1728), bearing=0.0)
+  keys = ahead_tiles(36.1147, -115.1728, 0.0)
+  old = encode_road_tile({}, version=1)
+  d.store.write("saved", keys[0], old)       # an offline area's tile
+  d.store.write("cache", keys[1], old)
+  d.store.write("driven", keys[2], encode_road_tile({}))  # already current
+  run(d, env)
+  assert tile_version(d.store.path("saved", keys[0]).read_bytes()) == VERSION, "upgraded in its own directory"
+  assert tile_version(d.store.read(keys[1])) == VERSION
+  fetched = len(d.fetcher.session.urls)
+  assert fetched == len(keys) - 1, "the current tile is not fetched again"
+  d.near_key = None  # plan the ring again: nothing left to upgrade
+  run(d, env)
+  assert len(d.fetcher.session.urls) == fetched
 
 
 def test_map_off_or_offroad_fetches_nothing_near_the_car(tmp_path):

@@ -15,6 +15,13 @@ from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 MAP_CELL = 100.0          # m: map lines are drawn in cells this size, only those in front of the car
 MAP_EDGE_WIDTH = 0.35     # m of curb each side of a map road
 MAP_EDGE_KEY = 10         # layer key offset: road class + this is that class's curb layer
+MAP_TUNNEL_KEY = 20       # road class + this: a tunnel, drawn faint and under everything
+MAP_DECK_KEY = 100        # level * this + road class: a bridge deck at that level, drawn over the ground roads;
+                          # + MAP_EDGE_KEY its shadowed edge
+MAP_DECK_LEVELS = 3       # bridges stacked deeper than this share the top level
+MAP_DECK_EDGE = 0.8       # m of a bridge deck's dark edge each side (wider than a curb: it reads as the deck's shadow)
+MAP_TUNNEL_SCALE = 0.7    # a tunnel's width, as a share of its class's
+BRIDGE, TUNNEL = 1, 2     # road_tiles line flags (not imported: this module runs alone in the helper process)
 ROUTE_SNAP_M = 20.0                            # m: the route is moved onto the map road it follows, within this
 ROUTE_SNAP_AMBIGUOUS = (3.0, 10.0)             # m: another road this much farther and this far from the best is a tie
 ROUTE_SNAP_COS = math.cos(math.radians(35.0))  # and only onto a road heading within this of the route's
@@ -62,32 +69,55 @@ def ribbon(points: np.ndarray, half: float) -> tuple[np.ndarray, np.ndarray]:
   return points + normal, points - normal
 
 
+def line_keys(road_class: int, flags: int = 0, layer: int = 0) -> tuple[int, int | None, float, float]:
+  """(fill key, edge key or None, width scale, edge width in m) of a map line: ground roads get a curb; a tunnel is a
+  faint narrow fill with none; a bridge is a deck at its level (layer 1 and up, at least 1) with a dark edge."""
+  if flags & TUNNEL:
+    return MAP_TUNNEL_KEY + road_class, None, MAP_TUNNEL_SCALE, 0.0
+  if flags & BRIDGE:
+    base = MAP_DECK_KEY * min(max(int(layer), 1), MAP_DECK_LEVELS)
+    return base + road_class, base + MAP_EDGE_KEY + road_class, 1.0, MAP_DECK_EDGE
+  return road_class, MAP_EDGE_KEY + road_class, 1.0, MAP_EDGE_WIDTH
+
+
+def key_order(key: int) -> tuple:
+  """Draw order of a layer key: tunnels, then ground curbs and fills, then each deck level's edges and fills; within a
+  part, minor roads first so major ones end up on top."""
+  level, rest = divmod(key, MAP_DECK_KEY)
+  if rest >= MAP_TUNNEL_KEY:
+    return -1, 1, -(rest - MAP_TUNNEL_KEY)
+  return level, 0 if rest >= MAP_EDGE_KEY else 1, -(rest % MAP_EDGE_KEY)
+
+
 def map_cells_data(lines, widths: dict) -> tuple:
   """(centres, radii, layers) of a tile's lines as ribbons of their class's width, cut into MAP_CELL pieces.
 
-  layers: per road class, curbs first and minor first, [(class key, [(cell index, float32 triangle strip)])]. Each
-  cell's lines of one class are joined by degenerate triangles into one strip, so a cell costs one draw call per class.
-  Plain arrays only, so the result crosses the process boundary; the renderer adds its draw-call pointers."""
+  lines: (road class, points) or (road class, points, flags, layer). layers: in draw order (key_order),
+  [(layer key, [(cell index, float32 triangle strip)])]. Each cell's lines of one key are joined by degenerate
+  triangles into one strip, so a cell costs one draw call per key. Plain arrays only, so the result crosses the process
+  boundary; the renderer adds its draw-call pointers."""
   pieces: dict[tuple[int, int], dict[int, list]] = {}
-  for road_class, line in lines:
+  for road_class, line, *info in lines:
+    fill_key, edge_key, scale, edge = line_keys(road_class, *info)
     dense = densify(np.asarray(line, dtype=np.float64), MAP_CELL / 2)
     # The ribbon is built on the whole line and then cut, so pieces meet edge to edge on curves.
-    half = widths.get(road_class, 4.0) / 2
+    half = widths.get(road_class, 4.0) * scale / 2
     left, right = ribbon(dense, half)
-    edge_left, edge_right = ribbon(dense, half + MAP_EDGE_WIDTH)
+    edge_left, edge_right = ribbon(dense, half + edge) if edge_key is not None else (None, None)
     for lo, hi in cuts(dense, MAP_CELL):
       cell = tuple(np.floor(dense[lo:hi].mean(axis=0) / MAP_CELL).astype(int).tolist())
-      pieces.setdefault(cell, {}).setdefault(road_class, []).append((dense[lo:hi], left[lo:hi], right[lo:hi]))
-      pieces[cell].setdefault(MAP_EDGE_KEY + road_class, []).append((dense[lo:hi], edge_left[lo:hi], edge_right[lo:hi]))
+      pieces.setdefault(cell, {}).setdefault(fill_key, []).append((dense[lo:hi], left[lo:hi], right[lo:hi]))
+      if edge_key is not None:
+        pieces[cell].setdefault(edge_key, []).append((dense[lo:hi], edge_left[lo:hi], edge_right[lo:hi]))
   cells = sorted(pieces)
   centres = (np.array(cells, dtype=np.float64).reshape(-1, 2) + 0.5) * MAP_CELL
-  widest = max(widths.values()) if widths else 4.0
+  widest = (max(widths.values()) if widths else 4.0) + 2 * MAP_DECK_EDGE
   radii = np.array([max(float(np.abs(np.concatenate([p[0] for ps in pieces[c].values() for p in ps]) - centre).max()) * math.sqrt(2), 1.0)
                     for c, centre in zip(cells, centres, strict=True)]) + widest
   layers = []
-  # Every curb first (minor first), then every asphalt fill, so crossings join cleanly.
+  # Every curb first (minor first), then every asphalt fill, so crossings join cleanly; bridges over all of it.
   keys = {c for _, c_lines in pieces.items() for c in c_lines}
-  for road_class in sorted((c for c in keys if c >= MAP_EDGE_KEY), reverse=True) + sorted((c for c in keys if c < MAP_EDGE_KEY), reverse=True):
+  for road_class in sorted(keys, key=key_order):
     layer = []
     for i, cell in enumerate(cells):
       group = pieces[cell].get(road_class)
@@ -137,8 +167,11 @@ def _gaussian(values: np.ndarray, sigma: float, ends: str) -> np.ndarray:
   return out
 
 
-def match_route(lines, parts, step: float | None = None) -> list:
+def match_route(lines, parts, step: float | None = None, oneway=None) -> list:
   """Each route line moved onto the map road it follows (within ROUTE_SNAP_M, heading within ROUTE_SNAP_COS).
+
+  `oneway` (per part, a bool per segment) marks one-way roads: the route snaps onto one only in its direction, so it
+  never lands on the opposite carriageway of a divided road.
 
   `step` is the line's point spacing when evenly spaced: the shift is then eased by distance, gaps with no road keep
   their neighbours' shift for a while, and it changes no faster than ROUTE_SHIFT_SIGMA_M, so the line doesn't jog
@@ -146,6 +179,9 @@ def match_route(lines, parts, step: float | None = None) -> list:
   if not parts:
     return lines
   segs = np.concatenate(parts)
+  one = np.concatenate(oneway) if oneway is not None and len(oneway) == len(parts) else np.zeros(len(segs), bool)
+  if len(one) != len(segs):
+    one = np.zeros(len(segs), bool)
   seg_lo, seg_hi = segs.min(axis=1), segs.max(axis=1)
   out = []
   for line in lines:
@@ -168,7 +204,9 @@ def match_route(lines, parts, step: float | None = None) -> list:
       t = np.clip(((p[:, None, :] - a[None]) * ab[None]).sum(axis=2) / length2[None], 0.0, 1.0)
       foot = a[None] + t[..., None] * ab[None]
       dist = np.hypot(*(foot - p[:, None, :]).transpose(2, 0, 1))
-      dist[np.abs(pd @ unit.T) < ROUTE_SNAP_COS] = np.inf  # a road the other way (a cross street) is never picked
+      cosd = pd @ unit.T
+      # a road the other way (a cross street, or a one-way road against the route) is never picked
+      dist[np.where(one[inside][None, :], cosd, np.abs(cosd)) < ROUTE_SNAP_COS] = np.inf
       best = dist.argmin(axis=1)
       rows = np.arange(len(p))
       near = dist[rows, best]
@@ -214,11 +252,11 @@ def match_route(lines, parts, step: float | None = None) -> list:
   return out
 
 
-def route_pieces(lines, parts, step: float) -> list:
+def route_pieces(lines, parts, step: float, oneway=None) -> list:
   """[(points, dash mask)] of the route lines, evenly resampled, snapped onto the map's roads and smoothed."""
   dense = [resample(line, step) for line in lines if len(line) >= 2]
   pieces = []
-  for points in match_route(dense, parts, step):
+  for points in match_route(dense, parts, step, oneway):
     points = _gaussian(points, ROUTE_SMOOTH_SIGMA_M / step, 'line')
     along = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
     pieces.append((points, (along % ROUTE_DASH[0]) < ROUTE_DASH[1]))
