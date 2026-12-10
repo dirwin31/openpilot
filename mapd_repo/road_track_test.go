@@ -71,8 +71,9 @@ func TestTrackParallelRoadsMatchOnlyWhenLimitsAgree(t *testing.T) {
 func TestTrackCrossingRoadIgnoredByHeadingOnlyWhileMoving(t *testing.T) {
 	ways := []syntheticWay{{1, 8, 35.1, -97.9, 35.2, -97.9, false, 2}, {2, 30, 35.15, -97.95, 35.15, -97.85, false, 6}}
 	d := newTrackDrive(t, ways)
-	d.expect("first fix waits", "none", d.fix(35.15, -97.9, 20))
-	d.expect("heading picks the road; limit waits until it is the current road", "1/withheld", d.fix(35.15003, -97.9, 20))
+	// Only a perpendicular road competes: the heading takes the road on the first fix (upstream's crossing rule).
+	d.expect("heading picks the road; limit waits until it is the current road", "1/withheld", d.fix(35.15, -97.9, 20))
+	d.expect("current road across a crossing shows its limit", "1/8", d.fix(35.15003, -97.9, 20))
 	d.expect("stopped keeps the tracked road", "1/8", d.fix(35.15003, -97.9, 0))
 
 	fresh := newTrackDrive(t, ways)
@@ -81,11 +82,12 @@ func TestTrackCrossingRoadIgnoredByHeadingOnlyWhileMoving(t *testing.T) {
 }
 
 func TestTrackDoesNotJumpToUnconnectedRoadWithAnotherLimit(t *testing.T) {
-	d := newTrackDrive(t, []syntheticWay{{1, 20, 35.1, -97.9, 35.2, -97.9, false, 2}, {2, 30, 35.1, -97.90015, 35.2, -97.90015, false, 2}})
-	d.expect("first fix waits", "none", d.fix(35.15, -97.89995, 20))
-	d.expect("clearly nearest; limit waits until it is the current road", "1/withheld", d.fix(35.1502, -97.89995, 20))
+	// Both roads stay inside the 2x envelope (half the width plus twice the accuracy).
+	d := newTrackDrive(t, []syntheticWay{{1, 20, 35.1, -97.9, 35.2, -97.9, false, 2}, {2, 30, 35.1, -97.9001, 35.2, -97.9001, false, 2}})
+	d.expect("first fix waits", "none", d.fix(35.15, -97.89997, 20))
+	d.expect("clearly nearest; limit waits until it is the current road", "1/withheld", d.fix(35.1502, -97.89997, 20))
 	for i := range 4 {
-		d.expect("beside the other road", "none", d.fix(35.151+float64(i)*0.0002, -97.90014, 20))
+		d.expect("beside the other road", "none", d.fix(35.151+float64(i)*0.0002, -97.90009, 20))
 	}
 }
 
@@ -97,8 +99,9 @@ func TestTrackForkWithDifferentLimitsWaitsUntilClear(t *testing.T) {
 	})
 	d.expect("before the fork", "1/20", d.fix(35.149, -97.9, 20))
 	d.expect("branches still together", "none", d.fix(35.1503, -97.89998, 20))
-	d.expect("first clear fix waits", "none", d.fix(35.152, -97.8998, 20))
-	d.expect("second clear fix takes the branch; limit waits until it is the current road", "3/withheld", d.fix(35.1522, -97.89978, 20))
+	// Clear of the straight branch, which is still inside the 2x envelope.
+	d.expect("first clear fix waits", "none", d.fix(35.1512, -97.89988, 20))
+	d.expect("second clear fix takes the branch; limit waits until it is the current road", "3/withheld", d.fix(35.1514, -97.89986, 20))
 }
 
 func TestTrackHoldIsBoundedAndOnlyWhenSlow(t *testing.T) {
@@ -135,8 +138,8 @@ func TestTrackHoldIsBoundedAndOnlyWhenSlow(t *testing.T) {
 
 func TestTrackClearedWithRoadEvidence(t *testing.T) {
 	d := newTrackDrive(t, []syntheticWay{{1, 8, 35.1, -97.9, 35.2, -97.9, false, 2}, {2, 30, 35.15, -97.95, 35.15, -97.85, false, 6}})
-	d.fix(35.15, -97.9, 20)
-	d.expect("tracked; limit waits until it is the current road", "1/withheld", d.fix(35.15003, -97.9, 20))
+	d.expect("acquired across the crossing; limit waits until it is the current road", "1/withheld", d.fix(35.15, -97.9, 20))
+	d.expect("current road across a crossing shows its limit", "1/8", d.fix(35.15003, -97.9, 20))
 	d.s.ResetRoadEvidence()
 	d.expect("no hold after a reset", "none", d.fix(35.15003, -97.9, 0))
 }
@@ -158,8 +161,8 @@ func TestTrackExpiresWithDistanceAndTime(t *testing.T) {
 		func(d *trackDrive) { d.mono += trackMaxAgeNs },
 	} {
 		d := newTrackDrive(t, ways)
-		d.fix(35.15, -97.9, 20)
-		d.expect("tracked; limit waits until it is the current road", "1/withheld", d.fix(35.15003, -97.9, 20))
+		d.expect("acquired across the crossing; limit waits until it is the current road", "1/withheld", d.fix(35.15, -97.9, 20))
+		d.expect("current road across a crossing shows its limit", "1/8", d.fix(35.15003, -97.9, 20))
 		expire(d)
 		d.expect("stale track is not held", "none", d.fix(35.15003, -97.9, 0))
 	}
