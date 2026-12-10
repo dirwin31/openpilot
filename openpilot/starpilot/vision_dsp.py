@@ -20,6 +20,16 @@ DESCRIPTIONS = {
 }
 
 
+def registered_features(params=None):
+  """Only the features whose keys the installed native Params library knows: a stale libparams_c.so can't save one,
+  so its toggle would flip itself back off. From StarPilotHQ/StarPilot a84ec5da37 by Prabhaav Pillai (prabhaavp)."""
+  if params is None:
+    from openpilot.common.params import Params
+    params = Params()
+  keys = set(params.all_keys())
+  return tuple(feature for feature, key in KEYS.items() if key.encode() in keys)
+
+
 def selected(feature, params=None) -> bool:
   if os.getenv(f"STARPILOT_{feature}_DSP") == "1":
     return True
