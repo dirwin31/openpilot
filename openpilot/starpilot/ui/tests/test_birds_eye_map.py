@@ -316,6 +316,25 @@ def test_the_cars_level_counts_its_own_road_rising_onto_a_bridge_ahead():
   assert ber.BirdsEyeRenderer._own_level(segments, oneway, kinds, (MOTORWAY, 0)) == 0
 
 
+def test_a_narrow_map_road_is_moved_under_the_cars_lane_not_centred_on_a_wider_model_road():
+  from types import SimpleNamespace
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.starpilot.navigation.road_tiles import LINK
+  from openpilot.starpilot.ui.birds_eye_map import WIDTHS
+  grid = np.arange(0.0, 60.0, 1.0)
+  lanes = [np.full(grid.shape, y) for y in (-4.77, -1.57, 1.91, 5.21)]  # a city replay: the car in the left lane
+  scene = SimpleNamespace(grid=grid, lanes=lanes, lane_probs=np.array([0.1, 0.98, 1.0, 0.9]))
+  edges_centre = (-2.66 + 7.55) / 2  # the middle of the road the model sees, 10 m wide
+  centre = ber.BirdsEyeRenderer._ribbon_centre(scene, 12.0, edges_centre, LINK)
+  half = WIDTHS[LINK] / 2
+  assert centre - half < -1.57 and 1.91 < centre + half, 'both lane lines on the 5 m map road'
+  assert centre == pytest.approx(-1.57 + half - ber.MAP_RIBBON_MARGIN), 'moved only as far as it takes'
+  assert ber.BirdsEyeRenderer._ribbon_centre(scene, 12.0, 0.5, MOTORWAY) == 0.5, 'a wide road already covering the lane stays put'
+  assert ber.BirdsEyeRenderer._ribbon_centre(scene, 12.0, 3.0, -1) == 3.0, 'a road of unknown width is not moved'
+  scene.lane_probs = np.array([0.1, 0.3, 1.0, 0.9])
+  assert ber.BirdsEyeRenderer._ribbon_centre(scene, 12.0, edges_centre, LINK) == edges_centre, 'not on a lane line it hardly sees'
+
+
 def test_named_streets_get_label_points_along_them_and_alleys_and_ramps_do_not():
   from openpilot.starpilot.navigation.road_tiles import LINK, MINOR
   north = np.array([(0.0, 0.0), (200.0, 0.0)])
