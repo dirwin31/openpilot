@@ -306,7 +306,7 @@ MAP_SLIDE_X = 5.0              # m ahead: where the map's road is slid under the
 SLAB_LANE_PROB = 0.5           # an outer lane line the model is this sure of bounds the car's map-colored road
 SLAB_MARGIN = 0.3              # m: that road reaches this far past its outer lane lines
 RIBBON_OVERLAP = 0.15          # m: and overlaps the map's own ribbon of the road this much, so no seam shows
-RIBBON_MIN_GAP = 0.05          # m: narrower uncovered slivers are left out
+RIBBON_MIN_GAP = 0.05          # m: a side the ribbon leaves no wider gap on is not drawn
 GPU_MAP_ALIGN_RATE = 0.3      # per frame: the GPU map's road catches up with the car within a few frames
 MAP_NEAR, MAP_NEAR_STEP = 80.0, 20.0  # m: segments considered when lining the map up, and how often they're re-picked
 MAP_BEHIND = 25.0             # m of map kept behind the camera
@@ -1721,7 +1721,8 @@ class BirdsEyeRenderer(Widget):
     view, reference = self._views(rect, self.view_config())
     self._turn_position = None
     self._advance_maneuver()
-    self._background(rect)
+    # The software ground pass covers everything below the far edge with _ground_plane: the panel is filled above it only.
+    self._background(rect, None if self.gpu_render else bem.far_edge_y(rect, self.config))
     clip.begin_scissor_mode(rect.x, rect.y, rect.width, rect.height)
     _raw.rlDisableBackfaceCulling()
     try:
@@ -2137,7 +2138,19 @@ class BirdsEyeRenderer(Widget):
   def _roundness(self, rect) -> float:
     return min(1.0, 2 * PANEL_RADIUS / max(1.0, min(rect.width, rect.height)))
 
-  def _background(self, rect) -> None:
+  def _background(self, rect, field: float | None = None) -> None:
+    """The panel or background; with field, only down to a little past it (the ground pass fills the rest), its
+    rounded top corners kept: those of the bottom then fall under the ground, which keeps the panel's own."""
+    if field is not None:
+      radius = self._roundness(rect) * min(rect.width, rect.height) / 2 if self.panel else 0.0
+      bottom = min(rect.y + rect.height, field + 2 * radius + 2)
+      if bottom < rect.y + rect.height:
+        top = rl.Rectangle(rect.x, rect.y, rect.width, bottom - rect.y)
+        roundness = 2 * radius / min(top.width, top.height) if radius > 0 else 0.0
+        rect = top
+        if self.panel:
+          rl.draw_rectangle_rounded(rect, min(1.0, roundness), 12, rl.Color(*PANEL_FILL[:3], int(PANEL_FILL[3] * self.opacity)))
+          return
     if self.panel:
       rl.draw_rectangle_rounded(rect, self._roundness(rect), 12, rl.Color(*PANEL_FILL[:3], int(PANEL_FILL[3] * self.opacity)))
     else:
@@ -2370,16 +2383,22 @@ class BirdsEyeRenderer(Widget):
         ok_b = np.isfinite(b)
         yb = np.interp(xs, grid[ok_b], b[ok_b]) if np.count_nonzero(ok_b) >= 2 else np.full(xs.shape, np.nan)
         ok = ok & np.isfinite(yb)
-        groups = bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP)
         if ribbon is None:
+          groups = bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP)
           bands = [(ya, yb, ok)]
         else:  # only the parts of the lanes the map's own ribbon leaves uncovered, either side of it
           x0, y0, slope, half = ribbon
           centre = y0 + (xs - x0) * slope
           inner = half - RIBBON_OVERLAP
-          left, right = np.minimum(yb, centre - inner), np.maximum(ya, centre + inner)
-          bands = [(ya, left, ok & (left - ya > RIBBON_MIN_GAP)), (right, yb, ok & (yb - right > RIBBON_MIN_GAP))]
+          # One unbroken strip a side, zero wide where the ribbon covers it (such rows fill no pixels), and no fade
+          # steps: its far end lies under the horizon fade. Split into runs, the slivers cost a build per piece.
+          left = np.maximum(np.minimum(yb, centre - inner), ya)
+          right = np.minimum(np.maximum(ya, centre + inner), yb)
+          bands = [(ya, left, ok), (right, yb, ok)]
+          groups = [(0, len(xs), 1.0)]
         for lo, hi, valid in bands:
+          if ribbon is not None and not (np.where(valid, hi - lo, 0.0) > RIBBON_MIN_GAP).any():
+            continue  # the ribbon covers this side all the way
           road_ops += self._faded_strips(np.stack((xs, lo), axis=1), np.stack((xs, hi), axis=1), valid, groups, fill[0],
                                          fill[1] * self.opacity)
     # Lines with the same rows (the usual case: one model frame, one end) share one ribbon pass.
