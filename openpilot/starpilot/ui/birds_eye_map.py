@@ -45,13 +45,15 @@ class Anchor:
   segments: np.ndarray    # (M, 2, 2) every line's segments, for alignment
   drawn: object = None    # the renderer's draw data, built with the geometry off the render thread
   info: tuple = ()        # per line (road_tiles flags, layer), parallel to lines; empty for old tiles and the route
-  oneway: np.ndarray | None = None  # (M,) bool: the segment is on a one-way road, digitised in its travel direction
+  oneway: np.ndarray | None = None  # (M,) bool: the segment is on a one-way road, drawn in its travel direction
+  labels: object = None   # StreetLabels: where the tile's named streets can be labeled
 
   def oneway_mask(self) -> np.ndarray:
     return self.oneway if self.oneway is not None and len(self.oneway) == len(self.segments) else np.zeros(len(self.segments), bool)
 
 
-def local_lines(tiles, ax: float, ay: float, meters: float, radius: float = math.inf, info: list | None = None) -> list:
+def local_lines(tiles, ax: float, ay: float, meters: float, radius: float = math.inf, info: list | None = None,
+                names: list | None = None) -> list:
   """(road class, (N, 2) north/east metres) for each tile line with a point within `radius` of the origin.
 
   With `info`, each line's (flags, layer) from the tile is appended to it, parallel to the result (0, 0 for tiles
@@ -65,6 +67,7 @@ def local_lines(tiles, ax: float, ay: float, meters: float, radius: float = math
       near = np.maximum(np.abs(north), np.abs(east)) < radius
       flags = getattr(tile, 'flags', {}).get(road_class)
       layers = getattr(tile, 'layers', {}).get(road_class)
+      tile_names = getattr(tile, 'names', {}).get(road_class)
       for i, (lo, hi) in enumerate(zip(offsets[:-1], offsets[1:], strict=True)):
         if hi - lo >= 2 and near[lo:hi].any():
           line_flags = int(flags[i]) if flags is not None and i < len(flags) else 0
@@ -72,7 +75,56 @@ def local_lines(tiles, ax: float, ay: float, meters: float, radius: float = math
           out.append((shown, local[lo:hi]))
           if info is not None:
             info.append((line_flags, int(layers[i]) if layers is not None and i < len(layers) else 0))
+          if names is not None:
+            names.append(tile_names[i] if tile_names is not None and i < len(tile_names) else '')
   return out
+
+
+@dataclass(eq=False)
+class StreetLabels:
+  """Points along a tile's named streets where a label can sit: north/east meters, the street's compass heading there
+  (radians) and its name."""
+  points: np.ndarray     # (K, 2)
+  headings: np.ndarray   # (K,)
+  names: tuple           # (K,) str
+
+
+LABEL_CLASSES = (MOTORWAY, MAJOR, STREET)  # minor roads (alleys, driveways) and ramps are not labeled
+LABEL_STEP_M = 40.0
+
+
+def street_labels(lines, names) -> StreetLabels:
+  """Label points every LABEL_STEP_M along each named street, built once per tile off the render thread, in one
+  vectorized pass (a tile holds thousands of lines; a per-line loop held the GIL for tens of ms on the device)."""
+  keep = [(line, name) for (road_class, line), name in zip(lines, names, strict=True)
+          if name and road_class in LABEL_CLASSES and len(line) >= 2]
+  if not keep:
+    return StreetLabels(np.zeros((0, 2)), np.zeros(0), ())
+  sizes = np.array([len(line) for line, _ in keep])
+  pts = np.concatenate([np.asarray(line, dtype=np.float64) for line, _ in keep])
+  ends = np.cumsum(sizes)
+  last = np.zeros(len(pts), bool)
+  last[ends - 1] = True
+  starts = np.flatnonzero(~last)                    # every segment's first point
+  delta = pts[starts + 1] - pts[starts]
+  seg_len = np.hypot(delta[:, 0], delta[:, 1])
+  seg_end = np.cumsum(seg_len)                      # distance along all segments joined end to end
+  segs_per_line = sizes - 1
+  first_seg = np.concatenate(([0], np.cumsum(segs_per_line)[:-1]))
+  line_end = seg_end[first_seg + segs_per_line - 1]
+  line_start = line_end - np.add.reduceat(seg_len, first_seg)
+  count = np.where(line_end - line_start >= LABEL_STEP_M / 2,
+                   np.floor((line_end - line_start - LABEL_STEP_M / 2) / LABEL_STEP_M).astype(int) + 1, 0)
+  if not count.sum():
+    return StreetLabels(np.zeros((0, 2)), np.zeros(0), ())
+  owner = np.repeat(np.arange(len(keep)), count)
+  k = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)
+  at = line_start[owner] + LABEL_STEP_M / 2 + LABEL_STEP_M * k
+  seg = np.minimum(np.searchsorted(seg_end, at, side='right'), (first_seg + segs_per_line - 1)[owner])
+  t = ((at - (seg_end[seg] - seg_len[seg])) / np.maximum(seg_len[seg], 1e-6))[:, None]
+  points = pts[starts[seg]] + delta[seg] * t
+  line_names = [name for _, name in keep]
+  return StreetLabels(points, np.arctan2(delta[seg, 1], delta[seg, 0]), tuple(line_names[i] for i in owner.tolist()))
 
 
 def tile_anchor(tile) -> Anchor:
@@ -80,10 +132,12 @@ def tile_anchor(tile) -> Anchor:
   latitude, _ = lat_lon(tile.key.x + 0.5, tile.key.y + 0.5, tile.key.z)
   meters = meters_per_tile(latitude, tile.key.z)
   info: list = []
-  lines = local_lines([tile], tile.key.x, tile.key.y, meters, info=info)
+  names: list = []
+  lines = local_lines([tile], tile.key.x, tile.key.y, meters, info=info, names=names)
   oneway = np.concatenate([np.full(len(line) - 1, bool(flags & ONEWAY)) for (_, line), (flags, _) in zip(lines, info, strict=True)]) \
     if lines else np.zeros(0, bool)
-  return Anchor(float(tile.key.x), float(tile.key.y), meters, tuple(lines), segments_of(lines), info=tuple(info), oneway=oneway)
+  return Anchor(float(tile.key.x), float(tile.key.y), meters, tuple(lines), segments_of(lines), info=tuple(info), oneway=oneway,
+                labels=street_labels(lines, names))
 
 
 def route_anchor(route, ax: float, ay: float, reach: float = ROUTE_REACH_M) -> Anchor:
