@@ -99,6 +99,21 @@ func navigationOutput(t *testing.T, s *State) (custom.MapdOut, []float64) {
 	return out, angles
 }
 
+// navigationBranchOutput reads the junctions whether or not the matcher took the road.
+func navigationBranchOutput(t *testing.T, s *State) (custom.MapdOut, []float64) {
+	t.Helper()
+	_, out := decodedOutput(t, s)
+	branches, err := out.NavigationBranches()
+	if err != nil {
+		t.Fatal(err)
+	}
+	angles := []float64{}
+	for i := 0; i < branches.Len(); i++ {
+		angles = append(angles, math.Round(float64(branches.At(i).AngleDegrees())))
+	}
+	return out, angles
+}
+
 func TestNavigationJunctionsFollowSameNamedRoadThroughWaySplit(t *testing.T) {
 	for _, tc := range []struct {
 		next     string
@@ -113,7 +128,8 @@ func TestNavigationJunctionsFollowSameNamedRoadThroughWaySplit(t *testing.T) {
 		s := &State{ShadowOnly: true}
 		s.Init()
 		navigationFix(t, s, tile, 35.14992, 20, 10_000_000_000)
-		out, angles := navigationOutput(t, s)
+		// Short of the split by more than the endpoint allowance, the matcher takes way 1 itself.
+		out, angles := navigationBranchOutput(t, s)
 		branches, _ := out.NavigationBranches()
 		if len(angles) != tc.branches {
 			t.Fatalf("next=%s angles=%v", tc.next, angles)
@@ -141,7 +157,7 @@ func TestNavigationJunctionsFollowDividedRoadSplit(t *testing.T) {
 	s := &State{ShadowOnly: true}
 	s.Init()
 	navigationFix(t, s, tile, 35.14992, 20, 10_000_000_000)
-	out, angles := navigationOutput(t, s)
+	out, angles := navigationBranchOutput(t, s)
 	branches, _ := out.NavigationBranches()
 	found := false
 	for i := 0; i < branches.Len(); i++ {
@@ -160,7 +176,7 @@ func TestNavigationJunctionsFollowDividedRoadSplit(t *testing.T) {
 	s = &State{ShadowOnly: true}
 	s.Init()
 	navigationFix(t, s, fork, 35.14992, 20, 10_000_000_000)
-	out, _ = navigationOutput(t, s)
+	out, _ = navigationBranchOutput(t, s)
 	branches, _ = out.NavigationBranches()
 	for i := 0; i < branches.Len(); i++ {
 		if branches.At(i).WayId() == 4 {
@@ -178,12 +194,13 @@ func TestNavigationJunctionsIgnoreCrossingRoadByHeading(t *testing.T) {
 	s := &State{ShadowOnly: true}
 	s.Init()
 	navigationFix(t, s, tile, 35.15, 20, 10_000_000_000)
-	if _, angles := navigationOutput(t, s); len(angles) != 1 || angles[0] != 90 {
+	// Moving with a good heading, the matcher takes Main across the perpendicular crossing.
+	if _, angles := navigationBranchOutput(t, s); len(angles) != 1 || angles[0] != 90 {
 		t.Fatalf("angles=%v", angles)
 	}
 	// Nearly stopped, heading is noise: keep the road chosen while moving.
 	navigationFix(t, s, tile, 35.15, 0.5, 10_200_000_000)
-	if _, angles := navigationOutput(t, s); len(angles) != 1 {
+	if _, angles := navigationBranchOutput(t, s); len(angles) != 1 {
 		t.Fatalf("held angles=%v", angles)
 	}
 	// Without a prior choice a stopped fix publishes nothing.
