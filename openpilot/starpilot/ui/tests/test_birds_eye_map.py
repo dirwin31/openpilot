@@ -227,8 +227,17 @@ def test_map_matching_snaps_the_car_onto_its_road():
   edge = np.ones_like(view.scene.grid)
   view.scene.edges = [edge * -5.0, edge * 5.0]
   for _ in range(300):
+    now[0] += 0.1
     lateral, turn = view._map_alignment(view.scene, placed(np.array([(-50.0, 4.0), (60.0, 4.0)])))
   assert lateral == pytest.approx(-4.0, abs=0.05), 'with a model road, its centre picks the lane'
+  assert turn == pytest.approx(0.0, abs=1e-6), 'and the map is only slid, never turned to the lanes'
+  for _ in range(100):  # the model road a little to the right: glides there no faster than MAP_SLIDE_RATE
+    now[0] += 0.1
+    view.scene.edges = [edge * -4.0, edge * 6.0]
+    before = view._map_shift[0]
+    lateral, _ = view._map_alignment(view.scene, placed(np.array([(-50.0, 4.0), (60.0, 4.0)])))
+    assert abs(lateral - before) <= ber.MAP_SLIDE_RATE * 0.1 + 1e-9
+  assert lateral == pytest.approx(-3.0, abs=0.05)
   view.scene.edges = []
   now[0] += ber.MAP_LOCK_LOST_S + 0.1
   view._map_alignment(view.scene, placed(far))
@@ -325,6 +334,48 @@ def test_with_the_road_fill_off_the_model_road_still_fills_in_its_map_roads_colo
   monkeypatch.setattr(ber, '_software', lambda: True)
   view._map_road, view._map_vis = (MOTORWAY, 0), 1.0
   assert len(view._road_pair(view.scene, view._own_road_fill())) == 2, 'the map shows: the car stands on its road'
+
+
+def test_the_cars_map_colored_road_reaches_only_its_outer_lane_lines():
+  from types import SimpleNamespace
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  grid = np.arange(0.0, 60.0, 1.0)
+  full = lambda y: np.full(grid.shape, y)  # noqa: E731
+  scene = SimpleNamespace(grid=grid, lanes=[full(y) for y in (-4.77, -1.57, 1.91, 5.21)], lane_probs=np.array([0.1, 0.98, 1.0, 0.9]),
+                          lane_ystds=[], edges=[full(-2.66), full(7.55)], edge_ystds=[])
+  (a, _), (b, _) = ber.BirdsEyeRenderer._lane_pair(scene)
+  assert a[0] == pytest.approx(-1.57 - ber.SLAB_MARGIN) and b[0] == pytest.approx(5.21 + ber.SLAB_MARGIN), \
+    'left: the faint far line is skipped, so the ego line bounds it; right: the sure outer line, a margin past it'
+  scene.edges = [full(-1.7), full(5.3)]
+  (a, _), (b, _) = ber.BirdsEyeRenderer._lane_pair(scene)
+  assert (a[0], b[0]) == (-1.7, 5.3), 'never past the road edges'
+  scene.edges = [full(-2.66), full(7.55)]
+  scene.lane_probs = np.array([0.1, 0.98, 1.0, 0.2])
+  (a, _), (b, _) = ber.BirdsEyeRenderer._lane_pair(scene)
+  assert b[0] == pytest.approx(1.91 + ber.SLAB_MARGIN), 'only the ego lane when the outer lines are unsure'
+  scene.lane_probs = np.array([0.1, 0.2, 1.0, 0.9])
+  assert [p[0][0] for p in ber.BirdsEyeRenderer._lane_pair(scene)] == [-2.66, 7.55], 'no ego lane line: the edges'
+
+
+def test_the_map_colored_road_fills_only_what_the_maps_own_ribbon_leaves_uncovered(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _draw_ops, _op_points, _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  view.road_fill = False
+  monkeypatch.setattr(ber, '_software', lambda: True)
+  view._map_road, view._map_vis = (MOTORWAY, 0), 1.0
+  fill = view._own_road_fill()
+  reference = view._reference(600.0, view.config.x_max)
+  full = view._build_road(view.scene, reference, 60.0, fill)  # held: its ops point into its buffers
+  whole = np.concatenate([_op_points(op) for op in _draw_ops(full.road)])
+  (a, _), (b, _) = view._lane_pair(view.scene)
+  centre = float((a[10] + b[10]) / 2)
+  covered = view._build_road(view.scene, reference, 60.0, fill, (0.0, centre, 0.0, 50.0)).road
+  assert _draw_ops(covered) == [], 'a map ribbon wider than the lanes: nothing to add'
+  split = view._build_road(view.scene, reference, 60.0, fill, (0.0, centre, 0.0, 1.0))
+  sides = np.concatenate([_op_points(op) for op in _draw_ops(split.road)])
+  assert sides[:, 1].min() == pytest.approx(whole[:, 1].min()) and sides[:, 1].max() == pytest.approx(whole[:, 1].max())
+  assert not ((sides[:, 1] > centre - 0.8) & (sides[:, 1] < centre + 0.8)).any(), 'nothing under the 2 m ribbon but its overlap'
 
 
 def test_a_narrow_map_road_is_moved_under_the_cars_lane_not_centred_on_a_wider_model_road():
