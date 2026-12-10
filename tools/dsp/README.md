@@ -42,7 +42,7 @@ V-ASM runs only on the DSP, with its own pinned SNPE runtime, worker and binary 
 The SNPE 1.59.0.3230 converter and quantizer produced DLCs that execute under the device's 1.61.0.3358 runtime. The conversion experiment used the [1.59 SDK snapshot](https://github.com/augsh/snpe/tree/d029f5972657b3c1ead215b9438dcc8bd85d2ed6), with Python 3.6 and ONNX 1.11 on Linux x86-64. SDK binaries are staged outside this tree.
 
 1. Run `prepare_onnx.py SOURCE OUTPUT` with Python 3.11, onnxsim 0.4.36, ONNX 1.16 and ONNX Runtime. It folds fixed-shape calculations, lowers activation operators and adapts constant splits for the older importer. For the numeric sign classifier it also exports the original logits used by the live reader.
-2. For each traffic sign detector, run `split_sign_detector.py OUTPUT HEADS DECODER` in the same environment. Convert HEADS to DLC. The CPU decoder consumes those spatial outputs in NCHW order and the original preprocessed image for STOP rejection.
+2. For each traffic sign detector, run `split_sign_detector.py OUTPUT FEATURES DECODER --features` in the same environment. FEATURES ends at the input of each head's last convolution; the CPU decoder runs those convolutions in float, so the 8-bit DSP never quantizes the head outputs. Convert FEATURES to DLC. Without `--features` the split ends after the head convolutions, which moved scores near the detector thresholds.
 3. In the SDK environment run `snpe-onnx-to-dlc -i INPUT.onnx -o MODEL.dlc` and then `snpe-dlc-quantize --input_dlc MODEL.dlc --input_list input_list.txt --output_dlc MODEL_q.dlc` from the calibration directory, with appropriate model paths. Use calibration tensors from the particular model's production preprocessing.
 4. With the offroad listener running, use `snpe-net-run --use_dsp --container MODEL_q.dlc --input_list TEST_INPUTS --set_output_tensors OUTPUT_NAMES`. Supply the comma-separated graph output names, including intermediate classifier logits. SNPE's default output list omitted required heads in the experiment. Check the SNPE diagnostic log for accelerator execution.
 
@@ -66,13 +66,13 @@ Build the persistent worker in the device staging directory.
 clang++ -O2 -std=c++14 -Ithird_party/snpe/include vision_runner.cc -L. -lSNPE -ldl -o vision_runner
 ```
 
-For sign replay, put the joint detector DLC, numeric classifier DLC, identity DLC and split decoder ONNX together in STAGE. On the conversion host, generate a manifest from the prepared graphs and copy it with the models to the device staging directory.
+For sign replay, put the detector feature DLCs and their decoders together in STAGE. On the conversion host, generate a manifest from the split feature graphs and copy it with the models to the device staging directory.
 
 ```sh
-python tools/dsp/sign_manifest.py STAGE PREPARED_ONNX_DIR DETECTOR.dlc CLASSIFIER.dlc IDENTITY.dlc
+python tools/dsp/sign_manifest.py STAGE SPLIT_GRAPH_DIR
 ```
 
-On the device, use chronologically ordered saved road images from one segment. Specify the time between consecutive samples in seconds. Add `--cpu-identity` to run the original identity verifier while testing the DSP detector and numeric classifier.
+On the device, use chronologically ordered saved road images from one segment. Specify the time between consecutive samples in seconds. The replay runs the DSP detector without CPU confirmation, to show where it differs from OpenCV.
 
 ```sh
 PYTHONPATH=/data/openpilot ./with_listener.sh /usr/local/venv/bin/python replay_signs.py sign-manifest.json signs.json --interval 0.5 frames/*.png
@@ -100,7 +100,13 @@ The ARM64 `vision_runner` in `starpilot/assets/vision_models` is built from `vis
 
 The sign reader defaults to OpenCV. For a staged SDM845 experiment, set an absolute `STARPILOT_DRIVING_DSP_DIR` and enable it with `STARPILOT_SIGNS_DSP=1` in the manager environment, or with the Run Sign Reader on DSP developer toggle. These are process-start settings. The existing sign feature settings still control whether the producer performs inference.
 
-The sign experiment has lower observed STOP recall and has no CPU confirmation of successful DSP outputs. Numeric readings and localization still need independent qualification. It has not been road-qualified.
+### Sign reader with CPU confirmation
+
+Only the detector runs on the DSP. The numeric classifier and identity verifier stay on OpenCV: on 2,060 held-out road crops their 8-bit logits differed by up to 5.2 (95th percentile 1.35), which moved the reject and confidence gates, and they run only on detector proposals. The detector DLCs were quantized with `--axis_quant --bias_bitwidth 32` on 4,700 detector inputs collected from four recorded routes with `sign_calibration.py`; enhanced and percentile quantizers were worse. SNPE splits SiLU into convolution, sigmoid and multiply, so 8-bit pre-activation ranges reach about ±250 and the DSP detector still moves scores near the CPU thresholds. On held-out routes it alone read an exit advisory as a speed limit and a round tail light as a STOP.
+
+`dsp.py` therefore uses the DSP to clear frames and OpenCV to decide them. If any decoded speed, small-sign or STOP score reaches 0.5, that detector pass and the rest of the frame run on OpenCV. STOP boxes need 0.6, so STOP decisions always come from OpenCV. A speed reading from a DSP-only frame repeats the frame on OpenCV. After a frame in which OpenCV saw a score of 0.5 or more, the next frame skips the DSP, so a sign in view does not pay for both detectors on every frame.
+
+On a parked SDM845 with OpenCV's default threads, alternating CPU and DSP runs of the maintainers' sign bench reported no changed decisions in joint or STOP-only mode. Over two runs, frame p95 was 434–444 ms against 510–602 ms on CPU, clip p95 274–280 ms against 284–357 ms, and mean time per input 195–200 ms against 303–346 ms. Most bench inputs contain signs. On 3,600 frames from 30 held-out segments of four routes (every tenth frame), 6.6% of frames went to OpenCV. Median frame time was 73 ms against 311 ms, p95 464 against 664 ms and mean 124 against 389 ms. The only changed decision was a speed reading of 45 at 0.56 confidence that OpenCV published and the DSP frame did not. Paced producer timing with V-ASM and controls running, and road qualification, are still outstanding.
 
 Sign worker construction and retirement run on one background thread. Each network continues using its CPU counterpart until its DSP initialization completes. A failed sign worker latches the producer to CPU and retries the current forward on the original blob. The existing CPU mode change still constructs and validates the required CPU networks synchronously.
 
