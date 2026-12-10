@@ -401,3 +401,28 @@ def test_stop_sign_stays_up_while_the_car_waits_at_it():
   assert shown(3.5) and shown(-1.0), 'stopped at it, even where GPS puts it a little behind the bumper'
   view.scene.v_ego = 10.0
   assert not shown(-1.0), 'driven past'
+
+
+def test_road_at_skips_a_one_way_road_running_against_the_car():
+  ahead = np.array([[[0.0, 3.0], [30.0, 3.0]]])       # 3 m right, digitised the car's way
+  against = np.array([[[30.0, -1.0], [0.0, -1.0]]])   # 1 m left: nearer, but digitised the other way
+  segments = np.concatenate((ahead, against))
+  assert bm.road_at(segments)[0] == pytest.approx(-1.0), 'without one-way data the nearer line wins'
+  y, _ = bm.road_at(segments, oneway=np.array([True, True]))
+  assert y == pytest.approx(3.0), 'the opposite carriageway is never matched'
+  assert bm.road_at(segments, oneway=np.array([True, False]))[0] == pytest.approx(-1.0), 'a two-way road counts either way'
+
+
+def test_tile_anchor_marks_one_way_segments_and_draws_turn_lanes_as_streets():
+  from openpilot.starpilot.navigation.road_tiles import BRIDGE, LINK, ONEWAY, STREET_LINK
+  key = TileKey(14, 100, 200)
+  points = np.array([(0, 0), (100, 0), (200, 0), (0, 50), (100, 50), (0, 90), (90, 90)], dtype=np.float32)
+  tile = RoadTile(key, {MOTORWAY: (points[:3], np.array([0, 3], np.int32)), LINK: (points[3:], np.array([0, 2, 4], np.int32))},
+                  flags={MOTORWAY: np.array([ONEWAY | BRIDGE], np.uint8), LINK: np.array([STREET_LINK, ONEWAY], np.uint8)},
+                  layers={MOTORWAY: np.array([1], np.int8), LINK: np.array([0, 0], np.int8)})
+  anchor = bm.tile_anchor(tile)
+  assert [c for c, _ in anchor.lines] == [MOTORWAY, STREET, LINK], 'the turn lane is a street; the ramp stays a link'
+  assert anchor.info == ((ONEWAY | BRIDGE, 1), (STREET_LINK, 0), (ONEWAY, 0))
+  assert anchor.oneway_mask().tolist() == [True, True, False, True]
+  plain = bm.tile_anchor(_north_south_tile())
+  assert not plain.oneway_mask().any() and plain.info == ((0, 0),)
