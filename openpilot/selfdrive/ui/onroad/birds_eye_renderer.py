@@ -307,6 +307,9 @@ MAP_SLIDE_CATCH_UP = 3.0       # s: for this long
 MAP_SLIDE_X = 5.0              # m ahead: where the map's road is slid under the model's
 SLAB_LANE_PROB = 0.5           # an outer lane line the model is this sure of bounds the car's map-colored road
 SLAB_MARGIN = 0.3              # m: that road reaches this far past its outer lane lines
+MAP_LANE_ROOM, MAP_LANE_KEEP_ROOM = 0.75, 0.45  # lane widths of room before the edge: to add a map lane, to keep it
+SLAB_LANE_KEEP = 0.25          # and keeps an outer line it took in until the model is less sure of it than this
+SLAB_EASE = 0.3                # its sides move this share of the way to each new model frame's
 GPU_MAP_ALIGN_RATE = 0.3      # per frame: the GPU map's road catches up with the car within a few frames
 MAP_NEAR, MAP_NEAR_STEP = 80.0, 20.0  # m: segments considered when lining the map up, and how often they're re-picked
 MAP_BEHIND = 25.0             # m of map kept behind the camera
@@ -1394,6 +1397,9 @@ class BirdsEyeRenderer(Widget):
     self._map_lane_count = 0  # this frame's map segments near the car, car frame before alignment
     self._map_lock_at = -math.inf
     self._map_slide_at = -math.inf     # when _map_alignment last ran (the slide's time step)
+    self._slab_outer = (False, False)  # outer lane lines the highlighted road takes in (_steady_lane_pair)
+    self._slab_sides: list | None = None
+    self._map_lane_shown = (0, 0)      # extra map lane lines shown left and right (_map_lane_lines)
     self._map_slide_target = 0.0       # the lateral it last slid toward
     self._map_catch_up = -math.inf     # until when the slide's speed cap is lifted
     self._map_vis = 0.0
@@ -2232,14 +2238,14 @@ class BirdsEyeRenderer(Widget):
     while the map shows (fill is then OWN_ROAD, _own_road_fill), out to the lane lines (_lane_pair): the road the car
     is on, highlighted, so the car and its lanes stand on road rather than on the map's fixed-width ribbon alone."""
     if not self.road_fill:
-      return self._lane_pair(scene) if fill != (ROAD, 215) else []
+      return self._steady_lane_pair(scene) if fill != (ROAD, 215) else []
     if len(scene.edges) == 2:
       return list(zip(scene.edges, self._ystds(scene.edge_ystds, 2), strict=True))
     lanes = self._ystds(scene.lane_ystds, 4)
     return [(scene.lanes[0], lanes[0]), (scene.lanes[3], lanes[3])] if len(scene.lanes) == 4 else []
 
   @staticmethod
-  def _lane_pair(scene) -> list:
+  def _lane_pair(scene, outer=None) -> list:
     """The map-colored road under the car where the fill is otherwise off: out to the outermost lane lines the model
     is sure of (SLAB_LANE_PROB), SLAB_MARGIN beyond them and never past its road edges, so only the lanes are colored
     and not the shoulders and gores the edges take in. Without the ego lane's own lines, the edges."""
@@ -2248,12 +2254,34 @@ class BirdsEyeRenderer(Widget):
     edges = scene.edges if len(scene.edges) == 2 else None
     if len(lanes) != 4 or len(probs) < 4 or min(probs[1], probs[2]) < SLAB_LANE_PROB:
       return list(zip(edges, BirdsEyeRenderer._ystds(scene.edge_ystds, 2), strict=True)) if edges is not None else []
-    left = 0 if probs[0] >= SLAB_LANE_PROB else 1
-    right = 3 if probs[3] >= SLAB_LANE_PROB else 2
+    if outer is None:
+      outer = (probs[0] >= SLAB_LANE_PROB, probs[3] >= SLAB_LANE_PROB)
+    left = 0 if outer[0] else 1
+    right = 3 if outer[1] else 2
     a, b = lanes[left] - SLAB_MARGIN, lanes[right] + SLAB_MARGIN
     if edges is not None:
       a, b = np.fmax(a, edges[0]), np.fmin(b, edges[1])
     return [(a, ystds[left]), (b, ystds[right])]
+
+  def _steady_lane_pair(self, scene) -> list:
+    """_lane_pair held steady from one model frame to the next: an outer lane line once taken in stays in until the
+    model's confidence in it drops below SLAB_LANE_KEEP (not as soon as it dips under SLAB_LANE_PROB), and the sides
+    ease toward each new frame's (SLAB_EASE), so the highlighted road glides wider or narrower instead of jumping
+    as the model's outer lines and edges flicker."""
+    probs = scene.lane_probs
+    if len(probs) >= 4:
+      self._slab_outer = tuple(bool(p >= SLAB_LANE_PROB or (was and p >= SLAB_LANE_KEEP))
+                               for p, was in zip((probs[0], probs[3]), self._slab_outer, strict=True))
+    pair = self._lane_pair(scene, self._slab_outer)
+    if len(pair) != 2:
+      self._slab_sides = None
+      return pair
+    sides = [side for side, _ in pair]
+    held = self._slab_sides
+    if held is not None and all(h.shape == s.shape for h, s in zip(held, sides, strict=True)):
+      sides = [np.where(np.isfinite(h) & np.isfinite(s), h + (s - h) * SLAB_EASE, s) for h, s in zip(held, sides, strict=True)]
+    self._slab_sides = sides
+    return [(sides[0], pair[0][1]), (sides[1], pair[1][1])]
 
   @staticmethod
   def _ystds(ystds, n) -> list:
@@ -2297,7 +2325,9 @@ class BirdsEyeRenderer(Widget):
       color = lane_color(self.road_style, False, default, prob)
       lines.append((lane, LANE_WIDTH, LANE_MIN_PX, (color.r, color.g, color.b),
                     (color.a if color is default else min(255, color.a / 0.7)) * certainty * self.opacity, lane_ystds[i]))
-    for offsets, outer in self._map_lane_lines(scene, self._map_lane_count):
+    extra = self._map_lane_lines(scene, self._map_lane_count, self._map_lane_shown)
+    self._map_lane_shown = (sum(outer < 2 for _, outer in extra), sum(outer >= 2 for _, outer in extra))
+    for offsets, outer in extra:
       lines.append((offsets, LANE_WIDTH, LANE_MIN_PX, (236, 240, 248), 235 * MAP_LANE_ALPHA * self.opacity, lane_ystds[outer]))
     return lines
 
@@ -2311,9 +2341,11 @@ class BirdsEyeRenderer(Widget):
       return 0
 
   @staticmethod
-  def _map_lane_lines(scene, lanes: int) -> list[tuple[np.ndarray, int]]:
+  def _map_lane_lines(scene, lanes: int, shown=(0, 0)) -> list[tuple[np.ndarray, int]]:
     """[(offsets, index of the model line it continues)] for the lanes mapd counts beyond those the model shows: lane
-    lines one ego-lane width further out, on the side(s) with room before the model's road edge, cut at that edge."""
+    lines one ego-lane width further out, on the side(s) with room before the model's road edge, cut at that edge.
+    A lane already shown on a side (shown: left, right counts last frame) needs less room to stay (MAP_LANE_KEEP_ROOM)
+    than a new one does to appear (MAP_LANE_ROOM), so lanes don't blink on and off as the model's edges move."""
     if lanes < 2 or len(scene.lanes) != 4 or len(scene.edges) != 2 or len(scene.lane_probs) < 4:
       return []
     probs = scene.lane_probs
@@ -2337,7 +2369,7 @@ class BirdsEyeRenderer(Widget):
     count = [0, 0]
     for _ in range(extra):  # each extra lane to the side with the most room left
       side = 0 if room[0] - count[0] > room[1] - count[1] else 1
-      if room[side] - count[side] < 0.75:
+      if room[side] - count[side] < (MAP_LANE_KEEP_ROOM if count[side] < shown[side] else MAP_LANE_ROOM):
         break
       count[side] += 1
     out = []
