@@ -130,7 +130,7 @@ func GetCurrentWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offline
 	if selection == custom.WaySelectionType_current {
 		// Upstream's "current" also needs the fix inside the road's narrow envelope and short of either end.
 		narrow, err := held.OnWay(location, held.DistanceMultiplier())
-		if err == nil && narrow.OnWay && narrow.Distance.LinePosition.T != 0 && narrow.Distance.LinePosition.T != 1 {
+		if err == nil && narrow.OnWay && !narrow.Distance.AtWayEnd {
 			limitSelection = selection
 		}
 	}
@@ -145,10 +145,14 @@ func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps 
 	if len(candidates) == 0 {
 		return CurrentWay{SelectionType: custom.WaySelectionType_fail}, errors.New("no plausible loaded-tile way")
 	}
+	candidates = coveringCandidates(candidates, location)
 	// Use the loaded tile's representation, even when a prior sticky way has the
 	// same ID. This prevents an old tile's geometry/limit from being republished.
 	way := candidates[0]
-	if len(candidates) > 1 {
+	if crossed, ok := crossingCandidate(currentWay, candidates, location, tracking); len(candidates) > 1 && ok {
+		// Every other road crosses the one the car is heading along: no second fix is needed.
+		way = crossed
+	} else if len(candidates) > 1 {
 		resolved, limit, ok, keep := resolveWay(candidates, location, track, tracking)
 		if keep && !ok {
 			track.unsure = true
@@ -188,6 +192,18 @@ func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps 
 			onWay = narrow
 		}
 	}
+	// A narrow interior match continuing from the prior matched way's forward
+	// endpoint confirms the same road across an OSM way split.
+	if selection == custom.WaySelectionType_fail && narrowInterior &&
+		currentWay.Way.Nodes.Len() > 1 && currentWay.SelectionType != custom.WaySelectionType_extended {
+		wayStart, _ := way.GetStartEnd(narrow.IsForward)
+		if wayStart.Equals(currentWay.EndPosition) {
+			if alignment, err := way.BearingAlignment(location); err == nil && alignment <= 0.5 {
+				selection = custom.WaySelectionType_current
+				onWay = narrow
+			}
+		}
+	}
 	limitWithheld := len(candidates) > 1 && crossingRuleWithholdsLimit(candidates, way, selection, location)
 	if selection == custom.WaySelectionType_fail && narrowErr == nil && narrow.OnWay {
 		for _, next := range nextWays {
@@ -215,6 +231,68 @@ func matchWay(currentWay CurrentWay, nextWays []maps.NextWayResult, offlineMaps 
 		StartPosition: start, EndPosition: end, ConfidenceCounter: confidence,
 		LastChangeTime: lastChange, StableDistance: stableDistance,
 		SelectionType: selection, LimitWithheld: limitWithheld}, nil
+}
+
+const (
+	// Moving acquisition across a perpendicular crossing requires reliable GPS heading.
+	minCrossingAcquireSpeedMps      = 1.5
+	maxCrossingAcquireBearingAccDeg = 30
+)
+
+// coveringCandidates drops ways matched only past their open end when an aligned
+// way covers the fix, so the pieces of a split hand over at their shared node.
+func coveringCandidates(candidates []maps.Way, location log.GpsLocationData) []maps.Way {
+	if len(candidates) < 2 {
+		return candidates
+	}
+	pos := m.NewPosition(location.Latitude(), location.Longitude())
+	covering := make([]maps.Way, 0, len(candidates))
+	coveredAligned := false
+	for _, candidate := range candidates {
+		if d, err := candidate.DistanceFrom(pos); err == nil && !(d.AtWayEnd && d.EndOvershoot > 0) {
+			covering = append(covering, candidate)
+			if alignment, err := candidate.BearingAlignment(location); err == nil && alignment <= 0.5 {
+				coveredAligned = true
+			}
+		}
+	}
+	if coveredAligned {
+		return covering
+	}
+	return candidates
+}
+
+// crossingCandidate is the unique aligned way (|sin(delta)| <= 0.5) when every other
+// plausible way is a perpendicular crossing (|sin(delta)| >= 0.7). Keeping the current
+// way works at any speed while its road track is fresh; acquiring a new one requires
+// motion and a reliable GPS heading.
+func crossingCandidate(currentWay CurrentWay, candidates []maps.Way, location log.GpsLocationData, tracking bool) (maps.Way, bool) {
+	var chosen maps.Way
+	found := false
+	for _, candidate := range candidates {
+		alignment, err := candidate.BearingAlignment(location)
+		if err != nil {
+			return maps.Way{}, false
+		}
+		if alignment >= 0.7 {
+			continue
+		}
+		if found || !(alignment <= 0.5) {
+			return maps.Way{}, false
+		}
+		chosen, found = candidate, true
+	}
+	if !found {
+		return maps.Way{}, false
+	}
+	// A stale road track (driven or aged out) is not kept without the acquisition checks.
+	if currentWay.Way.Nodes.Len() < 2 || currentWay.Way.Id() != chosen.Id() || !tracking {
+		bAcc := location.BearingAccuracyDeg()
+		if !(location.Speed() >= minCrossingAcquireSpeedMps) || !(bAcc >= 0 && bAcc <= maxCrossingAcquireBearingAccDeg) {
+			return maps.Way{}, false
+		}
+	}
+	return chosen, true
 }
 
 // crossingRuleWithholdsLimit is upstream's crossing rule (122d1825e9), applied to the published speed limit only:
