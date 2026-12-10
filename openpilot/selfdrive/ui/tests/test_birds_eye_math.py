@@ -744,9 +744,9 @@ def test_lines_stop_at_the_camera_draw_distance_and_the_path_at_the_camera_lead_
   captured = {}
   original = view._build_road
 
-  def spy(scene, reference, reach):
+  def spy(scene, reference, reach, *fill):
     captured.update(reach=reach)
-    return original(scene, reference, reach)
+    return original(scene, reference, reach, *fill)
   view._build_road = spy
   road, path = _layers(view)
   assert captured['reach'] == ber.ROAD_MIN_REACH, 'lane lines reach past a short plan; the path does not'
