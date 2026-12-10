@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from openpilot.starpilot.navigation.road_tiles import EXTENT, MOTORWAY, STREET, RoadTile, TileKey, world_xy
+from openpilot.starpilot.navigation.road_tiles import EXTENT, MAJOR, MOTORWAY, STREET, RoadTile, TileKey, world_xy
 from openpilot.starpilot.ui import birds_eye_map as bm
 
 LAT, LON = 36.1, -115.15
@@ -268,6 +268,54 @@ def test_traffic_controls_show_only_on_the_cars_own_road_one_per_intersection():
   assert view._control_places(view.scene, view.view_config()) == [], 'not while the map is hidden'
 
 
+def test_tile_anchor_knows_each_segments_class_and_bridge_level_and_road_at_names_the_segment():
+  from openpilot.starpilot.navigation.road_tiles import BRIDGE
+  key = TileKey(14, 100, 200)
+  points = np.array([(0, 0), (100, 0), (200, 0), (0, 50), (100, 50)], dtype=np.float32)
+  tile = RoadTile(key, {MOTORWAY: (points[:3], np.array([0, 3], np.int32)), STREET: (points[3:], np.array([0, 2], np.int32))},
+                  flags={MOTORWAY: np.array([BRIDGE], np.uint8)}, layers={MOTORWAY: np.array([2], np.int8)})
+  cls, level = bm.tile_anchor(tile).class_level()
+  assert cls.tolist() == [MOTORWAY, MOTORWAY, STREET] and level.tolist() == [2, 2, 0]
+  plain_cls, plain_level = bm.Anchor(0.0, 0.0, 1.0, (), np.zeros((3, 2, 2))).class_level()
+  assert plain_cls.tolist() == [-1] * 3 and plain_level.tolist() == [0] * 3, 'anchors without them: unknown, on the ground'
+  segments = np.array([[[0.0, 5.0], [30.0, 5.0]], [[0.0, -2.0], [30.0, -2.0]]])
+  assert bm.road_at(segments, x=10.0, index=True) == (-2.0, 0.0, 1)
+
+
+def test_the_cars_road_takes_its_map_roads_color_while_the_map_shows(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  monkeypatch.setattr(ber, '_software', lambda: False)
+  view._map_road, view._map_vis = (MOTORWAY, 0), 1.0
+  assert view._own_road_fill() == (ber.ROAD, 215), 'only where overpasses are held back to cross over it'
+  monkeypatch.setattr(ber, '_software', lambda: True)
+  view._map_road, view._map_vis = None, 0.0
+  assert view._own_road_fill() == (ber.ROAD, 215), 'no map: the plain road, a little see-through'
+  view._map_road, view._map_vis = (MOTORWAY, 0), 1.0
+  assert view._own_road_fill() == (ber.map_key_rgb(MOTORWAY), 255), 'the map road it is on, opaque: one road, not two'
+  view._map_road = (MOTORWAY, 1)
+  assert view._own_road_fill()[0] == ber.map_key_rgb(ber.MAP_DECK_KEY + MOTORWAY), 'on a bridge: the deck'
+  view._map_vis = 0.5
+  rgb, alpha = view._own_road_fill()
+  assert alpha == pytest.approx(235) and rgb != ber.ROAD, 'eased with the map fading in'
+  view._map_road = (-1, 0)
+  assert view._own_road_fill() == (ber.ROAD, 215), 'a road of unknown class keeps the plain fill'
+
+
+def test_the_cars_level_counts_its_own_road_rising_onto_a_bridge_ahead():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  own_ground = [[-10.0, 0.0], [40.0, 0.0]]
+  own_deck = [[40.0, 0.0], [120.0, 0.0]]
+  crossing = [[50.0, -30.0], [50.0, 30.0]]   # a street bridge over it: crosses, so never matched ahead
+  segments = np.array([own_ground, own_deck, crossing])
+  kinds = np.array([[MOTORWAY, 0], [MOTORWAY, 1], [STREET, 2]], np.int8)
+  oneway = np.zeros(3, bool)
+  assert ber.BirdsEyeRenderer._own_level(segments, oneway, kinds, (MOTORWAY, 0)) == 1, 'its own deck stays under its fill'
+  kinds[1] = (MAJOR, 1)  # a different road ahead on a bridge: not the car's
+  assert ber.BirdsEyeRenderer._own_level(segments, oneway, kinds, (MOTORWAY, 0)) == 0
+
+
 def test_named_streets_get_label_points_along_them_and_alleys_and_ramps_do_not():
   from openpilot.starpilot.navigation.road_tiles import LINK, MINOR
   north = np.array([(0.0, 0.0), (200.0, 0.0)])
@@ -308,9 +356,19 @@ def test_street_labels_name_the_cross_streets_ahead_and_keep_a_named_one_until_i
   rect = SimpleNamespace(x=0.0, y=0.0, width=1280.0, height=720.0)
   shown, _ = view._views(rect, view.view_config())
   view.clock, view._street_names_at = (lambda: 5.0), 5.0
-  view._street_names = [('Second St', anchor, kept[0][2], 0.0), ('Twin St', anchor, kept[0][2], 0.0)]
+  first = picked[0][2]  # First St, 30 m ahead: well below where the map fades out at the horizon
+  view._street_names = [('First St', anchor, first, 0.0), ('Twin St', anchor, first, 0.0)]
   view._street_labels(rect, shown)
-  assert set(drawn) == {'Second St'}, 'a label that would overlap a nearer one is left out'
+  assert set(drawn) == {'First St'}, 'a label that would overlap a nearer one is left out'
+  drawn.clear()
+  ahead = {round(float(p[0])): i for i, p in enumerate(anchor.labels.points[:9])}  # along the own road, every 40 m
+  view._street_names = [('Near Rd', anchor, ahead[50], 0.0)]
+  view._street_labels(rect, shown)
+  assert drawn == ['Near Rd', 'Near Rd'], 'text and its shadow'
+  drawn.clear()
+  view._street_names = [('Far Rd', anchor, ahead[130], 0.0)]
+  view._street_labels(rect, shown)
+  assert drawn == [], 'none in the band where the map fades into the horizon'
   view._map_vis = 0.0
   view._street_labels(rect, shown)
   assert view._street_names == [], 'not while the map is hidden'
