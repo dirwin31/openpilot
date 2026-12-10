@@ -13,7 +13,7 @@ from pathlib import Path
 from openpilot.starpilot.system.phone_projection import settings as projection_settings
 from openpilot.starpilot.ui.narrow_layout import arrange_narrow
 from openpilot.starpilot.ui.onroad_customization import (
-  PROFILES, ROAD_BASE_WIDTH, TOUCH_WIDGETS, customization_metadata, default_document, validate_document, widget_bounds, widget_size,
+  PROFILES, ROAD_BASE_WIDTH, TOUCH_WIDGETS, customization_metadata, default_document, validate_document, widget_anchor_shift, widget_bounds, widget_size,
 )
 
 WIDTH, HEIGHT = 2160, 1080
@@ -47,8 +47,9 @@ def phone_rect(side: str) -> dict:
   return {'x': HALF - comma_x(side), 'y': 0, 'width': HALF, 'height': HEIGHT}
 
 
-def _shift(key: str) -> float:
-  return PROFILES['large']['widgets'][key].get('anchorShift', 0) * (WIDTH - ROAD_BASE_WIDTH)
+def _shift(key: str, document: dict | None = None) -> float:
+  # The speed cluster stays at the left edge unless it is centered, as the Big layout's checks place it.
+  return widget_anchor_shift(document or {}, key) * (WIDTH - ROAD_BASE_WIDTH)
 
 
 def _size(key: str, placed: dict) -> tuple[float, float]:
@@ -67,9 +68,10 @@ def _placements(layout) -> bool:
 
 def defaults(side: str = 'right') -> dict:
   """The Big layout arranged inside the comma half for the phone on side."""
-  layout = copy.deepcopy(default_document()['layouts']['large'])
+  document = default_document()
+  layout = copy.deepcopy(document['layouts']['large'])
   for key, placed in layout.items():
-    placed['x'] += PROFILES['large']['widgets'][key].get('anchorShift', 0) * (HALF - ROAD_BASE_WIDTH)
+    placed['x'] += widget_anchor_shift(document, key) * (HALF - ROAD_BASE_WIDTH)
 
   def boxed(key):
     box = PROFILES['large']['widgets'][key].get('box')
@@ -166,7 +168,7 @@ def checked_defaults(base: dict | None = None, side: str = 'right') -> tuple[dic
 
 def customization(document: dict, layout: dict, order: list | None, side: str = 'right') -> dict:
   """The full Big document with the split arrangement for the onroad view drawn in the comma half."""
-  local = {key: {**placed, 'x': placed['x'] - comma_x(side) - PROFILES['large']['widgets'][key].get('anchorShift', 0) * (HALF - ROAD_BASE_WIDTH)}
+  local = {key: {**placed, 'x': placed['x'] - comma_x(side) - widget_anchor_shift(document, key) * (HALF - ROAD_BASE_WIDTH)}
            for key, placed in layout.items()}
   result = {**document, 'layouts': {**document['layouts'], 'large': local}}
   if order:

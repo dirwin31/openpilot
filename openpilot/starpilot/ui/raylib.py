@@ -1,6 +1,15 @@
 """Native Raylib API shared by StarPilot and upstream widgets."""
+from collections.abc import Callable, Sequence
 import importlib.util
 import sys
+from typing import cast
+
+import numpy as np
+from numpy.typing import NDArray
+
+from openpilot.starpilot.ui.native.renderer import select_accelerated_backend
+
+select_accelerated_backend()
 
 import raylib_nb as rl
 from raylib_nb._backend import native

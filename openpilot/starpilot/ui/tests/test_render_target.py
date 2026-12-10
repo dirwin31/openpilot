@@ -4,6 +4,7 @@ import sys
 from unittest import SkipTest
 
 import numpy as np
+import pytest
 
 from openpilot.common.basedir import BASEDIR
 from openpilot.starpilot.ui.raylib import rl
@@ -88,3 +89,7 @@ def test_transparent_render_keeps_each_pixels_coverage():
     rl.unload_render_texture(target)
     if owns_window:
       rl.close_window()
+
+
+if __name__ == "__main__":
+  check_software_readback()

@@ -16,7 +16,8 @@ from openpilot.starpilot.ui.onroad_stopped_timer import timer_size
 from openpilot.starpilot.ui.onroad_torque_geometry import maximum_footprint
 from openpilot.starpilot.ui.onroad_customization import (SPEED_LAYOUT_V7, migrate_speed_layout, migrate_large_sign_layout,
                                                         migrate_confirmation_layout)
-from openpilot.starpilot.ui.large_speed_geometry import sources_extent
+from openpilot.starpilot.ui.large_speed_geometry import (CRUISE_OPACITY_RANGE, cruise_size, migrate_legacy_cruise,
+                                                         sources_extent, valid_cruise_scale)
 from openpilot.starpilot.ui.narrow_layout import arrange_narrow
 
 MAX_BYTES = 16384
