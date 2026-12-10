@@ -291,7 +291,7 @@ def test_tile_anchor_knows_each_segments_class_and_bridge_level_and_road_at_name
   assert bm.road_at(segments, x=10.0, index=True) == (-2.0, 0.0, 1)
 
 
-def test_the_cars_road_takes_its_map_roads_color_while_the_map_shows(monkeypatch):
+def test_the_road_the_car_is_on_is_highlighted_while_the_map_shows(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
   view, _ = _renderer_with_scene()
@@ -302,9 +302,8 @@ def test_the_cars_road_takes_its_map_roads_color_while_the_map_shows(monkeypatch
   view._map_road, view._map_vis = None, 0.0
   assert view._own_road_fill() == (ber.ROAD, 215), 'no map: the plain road, a little see-through'
   view._map_road, view._map_vis = (MOTORWAY, 0), 1.0
-  assert view._own_road_fill() == (ber.map_key_rgb(MOTORWAY), 255), 'the map road it is on, opaque: one road, not two'
-  view._map_road = (MOTORWAY, 1)
-  assert view._own_road_fill()[0] == ber.map_key_rgb(ber.MAP_DECK_KEY + MOTORWAY), 'on a bridge: the deck'
+  assert view._own_road_fill() == (ber.OWN_ROAD, 255), 'the road it is on, opaque, a step lighter than the map'
+  assert sum(ber.OWN_ROAD) > sum(ber.map_key_rgb(MOTORWAY)) and len(set(ber.MAP_FILL.values())) == 1, 'every other road one grey'
   view._map_vis = 0.5
   rgb, alpha = view._own_road_fill()
   assert alpha == pytest.approx(235) and rgb != ber.ROAD, 'eased with the map fading in'
@@ -355,27 +354,6 @@ def test_the_cars_map_colored_road_reaches_only_its_outer_lane_lines():
   assert b[0] == pytest.approx(1.91 + ber.SLAB_MARGIN), 'only the ego lane when the outer lines are unsure'
   scene.lane_probs = np.array([0.1, 0.2, 1.0, 0.9])
   assert [p[0][0] for p in ber.BirdsEyeRenderer._lane_pair(scene)] == [-2.66, 7.55], 'no ego lane line: the edges'
-
-
-def test_the_map_colored_road_fills_only_what_the_maps_own_ribbon_leaves_uncovered(monkeypatch):
-  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
-  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _draw_ops, _op_points, _renderer_with_scene
-  view, _ = _renderer_with_scene()
-  view.road_fill = False
-  monkeypatch.setattr(ber, '_software', lambda: True)
-  view._map_road, view._map_vis = (MOTORWAY, 0), 1.0
-  fill = view._own_road_fill()
-  reference = view._reference(600.0, view.config.x_max)
-  full = view._build_road(view.scene, reference, 60.0, fill)  # held: its ops point into its buffers
-  whole = np.concatenate([_op_points(op) for op in _draw_ops(full.road)])
-  (a, _), (b, _) = view._lane_pair(view.scene)
-  centre = float((a[10] + b[10]) / 2)
-  covered = view._build_road(view.scene, reference, 60.0, fill, (0.0, centre, 0.0, 50.0)).road
-  assert _draw_ops(covered) == [], 'a map ribbon wider than the lanes: nothing to add'
-  split = view._build_road(view.scene, reference, 60.0, fill, (0.0, centre, 0.0, 1.0))
-  sides = np.concatenate([_op_points(op) for op in _draw_ops(split.road)])
-  assert sides[:, 1].min() == pytest.approx(whole[:, 1].min()) and sides[:, 1].max() == pytest.approx(whole[:, 1].max())
-  assert not ((sides[:, 1] > centre - 0.8) & (sides[:, 1] < centre + 0.8)).any(), 'nothing under the 2 m ribbon but its overlap'
 
 
 def test_a_narrow_map_road_is_moved_under_the_cars_lane_not_centred_on_a_wider_model_road():
