@@ -268,6 +268,54 @@ def test_traffic_controls_show_only_on_the_cars_own_road_one_per_intersection():
   assert view._control_places(view.scene, view.view_config()) == [], 'not while the map is hidden'
 
 
+def test_named_streets_get_label_points_along_them_and_alleys_and_ramps_do_not():
+  from openpilot.starpilot.navigation.road_tiles import LINK, MINOR
+  north = np.array([(0.0, 0.0), (200.0, 0.0)])
+  east = np.array([(50.0, -60.0), (50.0, 60.0)])
+  lines = [(STREET, north), (MOTORWAY, east), (MINOR, east), (LINK, east), (STREET, east)]
+  labels = bm.street_labels(lines, ['Main St', 'I 15', 'Alley', 'Ramp', ''])
+  assert labels.names == ('Main St',) * 5 + ('I 15',) * 3
+  assert labels.points[:5].tolist() == [[20.0, 0.0], [60.0, 0.0], [100.0, 0.0], [140.0, 0.0], [180.0, 0.0]]
+  assert labels.headings[:5] == pytest.approx(0.0) and labels.headings[5:] == pytest.approx(math.pi / 2)
+  key = TileKey(14, 100, 200)
+  tile = RoadTile(key, {STREET: (np.array([(0, 0), (0, 4000)], np.float32), np.array([0, 2], np.int32))},
+                  names={STREET: ('Elm St',)})
+  assert set(bm.tile_anchor(tile).labels.names) == {'Elm St'}
+  assert not len(bm.tile_anchor(_north_south_tile()).labels.points), 'old tiles carry no names'
+
+
+def test_street_labels_name_the_cross_streets_ahead_and_keep_a_named_one_until_it_leaves():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  own = np.array([(-50.0, 0.0), (300.0, 0.0)])
+  cross = [(STREET, np.array([(d, -80.0), (d, 80.0)])) for d in (30.0, 60.0, 90.0, 120.0)]
+  lines = [(STREET, own)] + cross
+  anchor = bm.Anchor(0.0, 0.0, 1.0, tuple(lines), bm.segments_of(lines),
+                     labels=bm.street_labels(lines, ['Own Rd', 'First St', 'Second St', 'Third St', 'Fourth St']))
+  view, _ = _renderer_with_scene()
+  view._map_placed, view._map_vis, view._map_shift = [(anchor, (0.0, 0.0, 0.0))], 1.0, (0.0, 0.0)
+  picked = view._pick_labels(0.0, 0.0, 4.0, 140.0, 1.0)
+  assert [name for name, *_ in picked] == ['First St', 'Second St', 'Third St'], 'nearest cross streets, never the own road'
+  assert len(picked) == ber.STREET_LABEL_MAX
+  for _name, a, i, _ in picked:
+    assert ber.STREET_LABEL_SIDE[0] < abs(a.labels.points[i][1]) < ber.STREET_LABEL_SIDE[1]
+  view._street_names = [p for p in picked if p[0] != 'First St'] + [('Fourth St', anchor, 0, 0.5)]
+  kept = view._pick_labels(0.0, 0.0, 4.0, 140.0, 2.0)
+  assert [name for name, *_ in kept] == ['Second St', 'Third St', 'Fourth St'], 'shown streets stay ahead of a nearer new one'
+  assert kept[2][3] == 0.5, 'and keep the time they appeared, so they do not fade in again'
+  drawn = []
+  view.text = SimpleNamespace(measure=lambda text, size: (40.0, 10.0), draw=lambda text, *args: drawn.append(text))
+  rect = SimpleNamespace(x=0.0, y=0.0, width=1280.0, height=720.0)
+  shown, _ = view._views(rect, view.view_config())
+  view.clock, view._street_names_at = (lambda: 5.0), 5.0
+  view._street_names = [('Second St', anchor, kept[0][2], 0.0), ('Twin St', anchor, kept[0][2], 0.0)]
+  view._street_labels(rect, shown)
+  assert set(drawn) == {'Second St'}, 'a label that would overlap a nearer one is left out'
+  view._map_vis = 0.0
+  view._street_labels(rect, shown)
+  assert view._street_names == [], 'not while the map is hidden'
+
+
 def test_mapd_lane_count_is_per_direction():
   from openpilot.starpilot.ui.onroad_map import lanes_each_way
   assert lanes_each_way(SimpleNamespace(lanes=3, oneWay=True, tileLoaded=True)) == 3
@@ -404,8 +452,8 @@ def test_stop_sign_stays_up_while_the_car_waits_at_it():
 
 
 def test_road_at_skips_a_one_way_road_running_against_the_car():
-  ahead = np.array([[[0.0, 3.0], [30.0, 3.0]]])       # 3 m right, digitised the car's way
-  against = np.array([[[30.0, -1.0], [0.0, -1.0]]])   # 1 m left: nearer, but digitised the other way
+  ahead = np.array([[[0.0, 3.0], [30.0, 3.0]]])       # 3 m right, drawn the car's way
+  against = np.array([[[30.0, -1.0], [0.0, -1.0]]])   # 1 m left: nearer, but drawn the other way
   segments = np.concatenate((ahead, against))
   assert bm.road_at(segments)[0] == pytest.approx(-1.0), 'without one-way data the nearer line wins'
   y, _ = bm.road_at(segments, oneway=np.array([True, True]))

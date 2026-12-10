@@ -6,7 +6,7 @@
 
 ## Birds-eye map road detail
 
-The birds-eye map's per-line road data (bridges, tunnels, one-way and layer from Mapbox Streets, kept in road tile version 2), one-way-aware map matching, and drawing turn lanes as streets rather than ramps follow trung791997's [honda-hu-dash-map](https://github.com/trung791997/openpilot/tree/honda-hu-dash-map) work (`road_tiles.py` versions 2-5, `Lateral.java`, `CloseUp.ramps`, `Under.java`). StarPilot's implementation is written for its own tiles and software renderer.
+The birds-eye map's per-line road data (bridges, tunnels, one-way, layer and street names from Mapbox Streets, kept in road tile version 2), street name labels, one-way-aware map matching, and drawing turn lanes as streets rather than ramps follow trung791997's [honda-hu-dash-map](https://github.com/trung791997/openpilot/tree/honda-hu-dash-map) work (`road_tiles.py` versions 2-5, `Lateral.java`, `CloseUp.ramps`, `Under.java`). StarPilot's implementation is written for its own tiles and software renderer.
 
 ## Toyota dashboard distance sync
 
