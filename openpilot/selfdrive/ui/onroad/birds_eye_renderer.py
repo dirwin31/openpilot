@@ -251,11 +251,13 @@ NAV_LANES_RANGE = (15.0, 55.0)
 NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2.2, 'uturn': -2.8,
              'slightleft': -0.6, 'left': -1.35, 'sharpleft': -2.2}  # rad, right-positive
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
-# The map's roads, by class (motorway, major, street, link, minor), styled like a navigation app at night: solid
-# fills whose brightness carries the hierarchy (lighter slate motorways and ramps, darker blue-grey streets fading
-# toward the minor roads) and a dark casing that only separates them, so no road reads as an outline. While the map
-# shows, the car's own road takes its map road's fill (_own_road_fill), so the two read as one road.
-MAP_FILL = {0: (86, 95, 116), 1: (62, 68, 82), 2: (51, 56, 68), 3: (74, 82, 100), 4: (40, 44, 54)}
+# The map's roads, by class (motorway, major, street, link, minor), styled like a navigation app at night: every
+# road one quiet grey, told apart by its width alone, with a dark casing that only separates them, so no road reads
+# as an outline. While the map shows, the road the car is on is a step lighter (OWN_ROAD, _own_road_fill): what
+# matters stands out and the rest of the map recedes, as a navigation app highlights its route.
+MAP_ROAD = (46, 51, 62)
+MAP_FILL = dict.fromkeys(range(5), MAP_ROAD)
+OWN_ROAD = (70, 77, 93)
 MAP_EDGE = {c: tuple(int(v * 0.4 + b * 0.6) for v, b in zip(rgb, (12, 16, 22), strict=True)) for c, rgb in MAP_FILL.items()}
 MAP_TUNNEL = {c: tuple(int(v * 0.45 + b * 0.55) for v, b in zip(rgb, (12, 16, 22), strict=True)) for c, rgb in MAP_FILL.items()}
 MAP_DECK_LIFT = 10            # a bridge deck is this much lighter than its class's ground fill, per level
@@ -305,8 +307,6 @@ MAP_SLIDE_CATCH_UP = 3.0       # s: for this long
 MAP_SLIDE_X = 5.0              # m ahead: where the map's road is slid under the model's
 SLAB_LANE_PROB = 0.5           # an outer lane line the model is this sure of bounds the car's map-colored road
 SLAB_MARGIN = 0.3              # m: that road reaches this far past its outer lane lines
-RIBBON_OVERLAP = 0.15          # m: and overlaps the map's own ribbon of the road this much, so no seam shows
-RIBBON_MIN_GAP = 0.05          # m: a side the ribbon leaves no wider gap on is not drawn
 GPU_MAP_ALIGN_RATE = 0.3      # per frame: the GPU map's road catches up with the car within a few frames
 MAP_NEAR, MAP_NEAR_STEP = 80.0, 20.0  # m: segments considered when lining the map up, and how often they're re-picked
 MAP_BEHIND = 25.0             # m of map kept behind the camera
@@ -1394,7 +1394,6 @@ class BirdsEyeRenderer(Widget):
     self._map_lane_count = 0  # this frame's map segments near the car, car frame before alignment
     self._map_lock_at = -math.inf
     self._map_slide_at = -math.inf     # when _map_alignment last ran (the slide's time step)
-    self._map_ribbon_line: tuple | None = None  # (x, y, slope, half width) of the matched map road, before the slide
     self._map_slide_target = 0.0       # the lateral it last slid toward
     self._map_catch_up = -math.inf     # until when the slide's speed cap is lifted
     self._map_vis = 0.0
@@ -2212,40 +2211,26 @@ class BirdsEyeRenderer(Widget):
     arrays = (scene.grid, *scene.lanes, *scene.edges, scene.lane_probs, scene.lane_stds, scene.edge_stds,
               *scene.lane_ystds, *scene.edge_ystds)
     fill = self._own_road_fill()
-    ribbon = self._ribbon_band() if not self.road_fill and fill != (ROAD, 215) else None
     key = (reference.key, self.opacity, self.road_fill, style.get('laneLines'), tuple(map(id, arrays)), reach,
-           scene.lat_active, scene.lane_centering_direction, self._map_lane_count, fill, ribbon)
-    return self._cached('road', key, lambda: self._build_road(scene, reference, reach, fill, ribbon), keep=arrays)
-
-  def _ribbon_band(self) -> tuple | None:
-    """(x0, y0, slope, half width) of the car's own map road as drawn, in the car frame (straight from where it was
-    matched): the map-colored road under the car is drawn only where this ribbon leaves the lanes uncovered, so its
-    pixels are not filled twice. Rounded so the cached road rebuilds with the slide only in small steps."""
-    line = self._map_ribbon_line
-    if line is None:
-      return None
-    x0, y0, slope, half = line
-    return x0, round((y0 + self._map_shift[0]) * 20) / 20, round(slope, 3), half
+           scene.lat_active, scene.lane_centering_direction, self._map_lane_count, fill)
+    return self._cached('road', key, lambda: self._build_road(scene, reference, reach, fill), keep=arrays)
 
   def _own_road_fill(self) -> tuple:
-    """(rgb, alpha) of the model's road fill: ROAD, a little see-through, without the map; while the map shows, the
-    fill of the map road the car is matched to, opaque, so the car's road and the map's are one road (the map draws
-    every road of a class at one width, so its ribbon of the car's road would otherwise show through as a second
-    pair of edges). Eased in quarter steps with the map's fade, so the cached road rebuilds only a few times."""
+    """(rgb, alpha) of the model's road fill: ROAD, a little see-through, without the map; while the map shows and
+    the car is matched to a map road, OWN_ROAD, opaque: the road the car is on, a step lighter than the rest of the
+    map. Eased in quarter steps with the map's fade, so the cached road rebuilds only a few times."""
     road = self._map_road
     # Only where the software renderer holds the overpasses back to fill them after this road (_map_tiles_cpu);
     # elsewhere an opaque road would hide them.
     vis = round(self._map_vis * 4) / 4 if road is not None and road[0] >= 0 and _software() else 0.0
     if vis <= 0.0:
       return ROAD, 215
-    cls, level = road
-    target = map_key_rgb(MAP_DECK_KEY * level + cls if level else cls)
-    return tuple(int(round(a + (b - a) * vis)) for a, b in zip(ROAD, target, strict=True)), 215 + (255 - 215) * vis
+    return tuple(int(round(a + (b - a) * vis)) for a, b in zip(ROAD, OWN_ROAD, strict=True)), 215 + (255 - 215) * vis
 
   def _road_pair(self, scene, fill=(ROAD, 215)) -> list:
     """Return the edges or outer lanes bounding the model road fill. With the fill off (StarPort), still the edges
-    while the map shows (fill is then its road's color, _own_road_fill): the road the model sees is the car's map
-    road there, so the car and its lanes stand on road rather than on the map's fixed-width ribbon alone."""
+    while the map shows (fill is then OWN_ROAD, _own_road_fill), out to the lane lines (_lane_pair): the road the car
+    is on, highlighted, so the car and its lanes stand on road rather than on the map's fixed-width ribbon alone."""
     if not self.road_fill:
       return self._lane_pair(scene) if fill != (ROAD, 215) else []
     if len(scene.edges) == 2:
@@ -2363,7 +2348,7 @@ class BirdsEyeRenderer(Widget):
         out.append((np.where(inside, line, np.nan), outer))
     return out
 
-  def _build_road(self, scene, reference: Reference, reach=MAX_DRAW_DISTANCE, fill=(ROAD, 215), ribbon=None) -> RoadDraw:
+  def _build_road(self, scene, reference: Reference, reach=MAX_DRAW_DISTANCE, fill=(ROAD, 215)) -> RoadDraw:
     """The road fill, edges and lane lines as ground-plane strips in meters, each ending at its own distance
     (with SOFT_ENDS off, a hard cut there: one strip per unbroken line).
 
@@ -2382,25 +2367,8 @@ class BirdsEyeRenderer(Widget):
         xs, ya, ok, end, fade = rows
         ok_b = np.isfinite(b)
         yb = np.interp(xs, grid[ok_b], b[ok_b]) if np.count_nonzero(ok_b) >= 2 else np.full(xs.shape, np.nan)
-        ok = ok & np.isfinite(yb)
-        if ribbon is None:
-          groups = bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP)
-          bands = [(ya, yb, ok)]
-        else:  # only the parts of the lanes the map's own ribbon leaves uncovered, either side of it
-          x0, y0, slope, half = ribbon
-          centre = y0 + (xs - x0) * slope
-          inner = half - RIBBON_OVERLAP
-          # One unbroken strip a side, zero wide where the ribbon covers it (such rows fill no pixels), and no fade
-          # steps: its far end lies under the horizon fade. Split into runs, the slivers cost a build per piece.
-          left = np.maximum(np.minimum(yb, centre - inner), ya)
-          right = np.minimum(np.maximum(ya, centre + inner), yb)
-          bands = [(ya, left, ok), (right, yb, ok)]
-          groups = [(0, len(xs), 1.0)]
-        for lo, hi, valid in bands:
-          if ribbon is not None and not (np.where(valid, hi - lo, 0.0) > RIBBON_MIN_GAP).any():
-            continue  # the ribbon covers this side all the way
-          road_ops += self._faded_strips(np.stack((xs, lo), axis=1), np.stack((xs, hi), axis=1), valid, groups, fill[0],
-                                         fill[1] * self.opacity)
+        road_ops = self._faded_strips(np.stack((xs, ya), axis=1), np.stack((xs, yb), axis=1), ok & np.isfinite(yb),
+                                      bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP), fill[0], fill[1] * self.opacity)
     # Lines with the same rows (the usual case: one model frame, one end) share one ribbon pass.
     styles = self._line_styles(scene)
     rows = [bem.line_rows(grid, line[0], min(reach, bem.std_end(grid, line[5])), start, TAIL_STEP, top) for line in styles]
@@ -3327,8 +3295,7 @@ class BirdsEyeRenderer(Widget):
     The car is snapped onto the nearest map road heading its way (within MAP_MATCH_Y, MAP_MATCH_ANGLE), turned to
     that road's heading. Where the model sees the road's edges, its centre picks the lane; otherwise the car is
     put half a lane right of the road's centre line. The first match snaps; later ones ease."""
-    from openpilot.starpilot.ui.birds_eye_map import ALIGN_X, WIDTHS, road_at, to_car
-    self._map_ribbon_line = None
+    from openpilot.starpilot.ui.birds_eye_map import ALIGN_X, road_at, to_car
     self._map_near = {key: held for key, held in self._map_near.items() if any(held[0] is a for a, _ in placed)}
     parts, oneway, kinds = [], [], []
     for anchor, pose in placed:
@@ -3359,8 +3326,6 @@ class BirdsEyeRenderer(Widget):
         centre = (near[0] + near[1]) / 2 if all(map(math.isfinite, near)) else (left + right) / 2
         centre = self._ribbon_centre(scene, x, centre, self._map_road[0])
         target = (centre - (y + (x - model_x) * math.tan(angle)), 0.0)
-        width = WIDTHS.get(self._map_road[0])
-        self._map_ribbon_line = (model_x, y, math.tan(angle), width / 2) if width is not None else None
     else:  # the GPU map, or no model road: the road at the car itself, nearest to its GPS position (curves can't
       # swap it for a neighbour the way a match 12 m ahead can)
       road = road_at(segments, x=0.0, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, oneway=oneway, index=True)
