@@ -86,6 +86,9 @@ def build_status(settings, panel, runners, active) -> dict:
       status[f"{runner.kind}"] = runner.status()
   if active is not None:
     status.update(kind=active.kind, state="active", phone=active.status()["phone"], message=active.problem())
+    now_playing = getattr(active, "now_playing", None)
+    if now_playing is not None and (track := now_playing()) is not None:
+      status["nowPlaying"] = track
     if active.kind == "carplay":
       status.update(stream=CARPLAY_STREAM, frame=list(carplay_size(panel)), crop=[0, 0, *carplay_size(panel)], frames=active.frames())
     else:
@@ -135,6 +138,11 @@ def main() -> int:
   last_status = 0.0
   active = None
 
+  def media(action: str) -> None:
+    control = getattr(active, "media", None)
+    if control is not None:
+      control(action)
+
   def replay_picture():
     if active is not None and active.frames():
       stream = CARPLAY_STREAM if active.kind == "carplay" else ANDROID_STREAM
@@ -144,7 +152,7 @@ def main() -> int:
     while not ctx.stop.is_set():
       active = next((r for r in runners.values() if r.active), None)
       ctx.showing = active.kind if active is not None else ""
-      pending = touches.drain(replay_picture)
+      pending = touches.drain(replay_picture, media)
       if pending and active is not None:
         active.touch(pending)
       now = time.monotonic()

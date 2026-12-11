@@ -161,3 +161,43 @@ def test_phone_turn_by_turn_reaches_the_head_unit(tmp_path):
   assert {NAV_NOTIFICATION, NAV_CURRENT_POSITION} <= set(sink.navigation)
   phone_sock.close()
   assert sink.closed.wait(3)
+
+
+def test_phone_song_and_play_state_arrive_on_the_media_status_channel():
+  from openpilot.starpilot.system.phone_projection.android.session import PLAYBACK_METADATA, PLAYBACK_STATUS
+  from openpilot.starpilot.system.starport.media_status import metadata_message, status_message
+  services = [parse_fields(s) for s in parse_fields(service_discovery_response(CFG))[1]]
+  assert any(s.get(1) == [10] and s.get(9) == [b""] for s in services)
+  sink, got = Sink(), []
+  sink.on_playback_status = lambda session, status, seconds: got.append(("status", status, seconds))
+  sink.on_playback_metadata = lambda session, *song: got.append(("song", *song))
+  a, b = socket.socketpair()
+  hu = HeadUnitSession(a, CFG, sink, log=lambda m: None)
+  track = {"source": "phone", "status": "playing", "title": "Song", "artist": "Band", "album": "Record",
+           "durationMs": 215000, "position": {"ms": 42000, "at": 0, "speed": 0.0}}
+  hu.dispatch(hu.ch.media_status, PLAYBACK_METADATA, metadata_message(track))
+  hu.dispatch(hu.ch.media_status, PLAYBACK_STATUS, status_message(track, now_ms=0))
+  hu.dispatch(hu.ch.media_status, PLAYBACK_STATUS, status_message({**track, "status": "paused"}, now_ms=0))
+  assert got == [("song", "Song", "Band", "Record", 215), ("status", "playing", 42), ("status", "paused", 42)]
+  a.close()
+  b.close()
+
+
+def test_media_buttons_are_declared_and_sent_as_one_press_and_release():
+  from openpilot.starpilot.system.phone_projection.android.session import INPUT_EVENT, KEY_NEXT, MEDIA_KEYS
+  from openpilot.starpilot.system.starport.touch import KeyTracker
+  services = [parse_fields(s) for s in parse_fields(service_discovery_response(CFG))[1]]
+  assert next(parse_fields(s[4][0]) for s in services if 4 in s)[1] == list(MEDIA_KEYS)
+  a, b = socket.socketpair()
+  hu = HeadUnitSession(a, CFG, Sink(), log=lambda m: None)
+  sent = []
+  hu.send = lambda channel, kind, body=b"", **kw: sent.append((channel, kind, body))
+  hu.send_key(KEY_NEXT)
+  assert sent == []  # nothing before the phone opens its input channel
+  hu.open_channels.add(hu.ch.input)
+  hu.send_key(KEY_NEXT)
+  keys = KeyTracker()
+  assert [(c, k) for c, k, _ in sent] == [(hu.ch.input, INPUT_EVENT)] * 2
+  assert [keys.decode(body) for _, _, body in sent] == [["next"], []]  # StarPort reads it as a car's button
+  a.close()
+  b.close()

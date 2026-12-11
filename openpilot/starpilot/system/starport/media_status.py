@@ -20,7 +20,7 @@ PLAYBACK_METADATA = 0x8003
 
 MEDIA_INFO_SERVICE = 9  # ChannelDescriptor.media_info_channel
 STATE_STOPPED, STATE_PLAYING, STATE_PAUSED = 1, 2, 3
-SOURCE_NAMES = {'spotify': 'Spotify', 'phone': 'Phone'}
+SOURCE_NAMES = {'spotify': 'Spotify', 'phone': 'Phone', 'projection': 'Phone'}
 STEP_TIMEOUT = 3.0
 UPDATE_EVERY = 1.0
 

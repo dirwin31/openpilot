@@ -15,6 +15,8 @@ VIPC_NAME = "projectiond"
 STATUS_MAX_AGE = 5.0
 TARGET_MAX_AGE = 60.0  # the car renderer refreshes it; longer than a renderer restart, so only a gone car expires it
 TOUCH_KINDS = ("down", "move", "up", "cancel")
+MEDIA_PREFIX = b"media:"
+MEDIA_ACTIONS = ("play_pause", "play", "pause", "next", "previous")  # what the now-playing card can ask the phone for
 
 
 def write_status(status: dict, path: Path = STATUS_PATH) -> None:
@@ -103,6 +105,13 @@ class TouchSender:
     except OSError:
       pass
 
+  def send_media(self, action: str) -> None:
+    if action in MEDIA_ACTIONS:
+      try:
+        self.sock.sendto(MEDIA_PREFIX + action.encode(), self.path)
+      except OSError:
+        pass
+
   def request_picture(self) -> None:
     try:
       self.sock.sendto(b"picture", self.path)
@@ -111,6 +120,15 @@ class TouchSender:
 
   def close(self) -> None:
     self.sock.close()
+
+
+def send_media(action: str, path: str = TOUCH_SOCKET) -> None:
+  """Ask the projected phone to play, pause or skip (the now-playing card's buttons)."""
+  sender = TouchSender(path)
+  try:
+    sender.send_media(action)
+  finally:
+    sender.close()
 
 
 class TouchReceiver:
@@ -128,7 +146,7 @@ class TouchReceiver:
   def fileno(self) -> int:
     return self.sock.fileno()
 
-  def drain(self, on_picture=None) -> list[Touch]:
+  def drain(self, on_picture=None, on_media=None) -> list[Touch]:
     touches = []
     while True:
       try:
@@ -138,6 +156,11 @@ class TouchReceiver:
       if data == b"picture":
         if on_picture is not None:
           on_picture()
+        continue
+      if data.startswith(MEDIA_PREFIX):
+        action = data[len(MEDIA_PREFIX):].decode(errors="replace")
+        if on_media is not None and action in MEDIA_ACTIONS:
+          on_media(action)
         continue
       try:
         kind, pointer, x, y = json.loads(data)

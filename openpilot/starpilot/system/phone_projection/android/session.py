@@ -41,6 +41,10 @@ VIDEO_FOCUS_REQUEST, VIDEO_FOCUS_NOTIFICATION = 0x8007, 0x8008
 INPUT_EVENT, INPUT_BINDING_REQUEST, INPUT_BINDING_RESPONSE = 0x8001, 0x8002, 0x8003
 SENSOR_START_REQUEST, SENSOR_START_RESPONSE, SENSOR_EVENT = 0x8001, 0x8002, 0x8003
 MIC_OPEN_REQUEST, MIC_OPEN_RESPONSE = 0x8005, 0x8006
+PLAYBACK_STATUS, PLAYBACK_METADATA = 0x8001, 0x8003  # media playback status channel (what a car's cluster shows)
+PLAYBACK_STATES = {1: "", 2: "playing", 3: "paused"}  # stopped, playing, paused
+KEY_PLAY_PAUSE, KEY_NEXT, KEY_PREVIOUS, KEY_PLAY, KEY_PAUSE = 85, 87, 88, 126, 127  # Android KeyEvent codes
+MEDIA_KEYS = (KEY_PLAY_PAUSE, KEY_NEXT, KEY_PREVIOUS, KEY_PLAY, KEY_PAUSE)
 MIC_MAX_UNACKED = 10  # 50 ms blocks the phone may leave unacknowledged before the comma stops sending
 
 CODEC_PCM, CODEC_H264 = 1, 3
@@ -62,6 +66,7 @@ class Channels:
   bluetooth: int = 7
   navigation: int = 8
   microphone: int = 9
+  media_status: int = 10
 
 
 @dataclass(frozen=True)
@@ -99,7 +104,8 @@ def service_discovery_response(cfg: HeadUnitConfig, ch: Channels = Channels()) -
   services.append(field(1, ch.video) + field(3, video))
   # Android Auto reads touches in the picture it draws (inside the margins), not in the whole frame.
   touch = field(1, cfg.width - cfg.margin_width) + field(2, cfg.height - cfg.margin_height)
-  services.append(field(1, ch.input) + field(4, field(2, touch)))
+  keys = b"".join(field(1, code) for code in MEDIA_KEYS)  # media buttons, as a steering wheel has
+  services.append(field(1, ch.input) + field(4, keys + field(2, touch)))
   audio_sinks = [(ch.system_audio, AUDIO_SYSTEM, 16000, 1)]
   if cfg.audio:
     audio_sinks += [(ch.media_audio, AUDIO_MEDIA, 48000, 2), (ch.speech_audio, AUDIO_SPEECH, 16000, 1)]
@@ -111,6 +117,8 @@ def service_discovery_response(cfg: HeadUnitConfig, ch: Channels = Channels()) -
   if cfg.bluetooth_address:
     bluetooth = field(1, cfg.bluetooth_address) + field(2, 2) + field(2, 4)
     services.append(field(1, ch.bluetooth) + field(6, bluetooth))
+  # Media playback status: the phone then sends its song and play state, as it does for a car's cluster.
+  services.append(field(1, ch.media_status) + field(9, b""))
   # Navigation status (the car's cluster service): the phone then sends its turn-by-turn to us.
   image = field(1, guidance.IMAGE_SIZE) + field(2, guidance.IMAGE_SIZE) + field(3, guidance.IMAGE_DEPTH)
   services.append(field(1, ch.navigation) + field(8, field(1, guidance.MIN_INTERVAL_MS) + field(2, guidance.TYPE_ENUM) + field(3, image)))
@@ -119,6 +127,12 @@ def service_discovery_response(cfg: HeadUnitConfig, ch: Channels = Channels()) -
            field(7, "comma") + field(8, cfg.name) + field(9, "1") + field(10, "1.0") + field(11, 0) + field(12, 0) +
            field(14, cfg.name))
   return body
+
+
+def key_event(code: int, down: bool) -> bytes:
+  """InputReport with one key press or release."""
+  key = field(1, code) + field(2, int(down)) + field(3, 0) + field(4, 0)
+  return field(1, time.monotonic_ns() // 1000) + field(4, field(1, key))
 
 
 def touch_event(action: int, pointers: list[tuple[int, int, int]], action_index: int = 0) -> bytes:
@@ -292,6 +306,8 @@ class HeadUnitSession:
         handler(self, kind, data)
     elif channel == self.ch.microphone:
       self._microphone(kind, data)
+    elif channel == self.ch.media_status:
+      self._media_status(kind, data)
     elif channel == self.ch.sensors:
       if kind == SENSOR_START_REQUEST:
         self.send(channel, SENSOR_START_RESPONSE, field(1, 0))
@@ -381,6 +397,17 @@ class HeadUnitSession:
       with self.mic_lock:
         self.mic_unacked = max(0, self.mic_unacked - acked)
 
+  def _media_status(self, kind: int, data: bytes) -> None:
+    fields = parse_fields(data)
+    if kind == PLAYBACK_STATUS:
+      handler = getattr(self.sink, "on_playback_status", None)
+      if handler is not None:
+        handler(self, PLAYBACK_STATES.get(one(fields, 1, 1), ""), one(fields, 3))
+    elif kind == PLAYBACK_METADATA:
+      handler = getattr(self.sink, "on_playback_metadata", None)
+      if handler is not None:
+        handler(self, text(fields, 1), text(fields, 2), text(fields, 3), one(fields, 6))
+
   # ---- to the phone ---------------------------------------------------------------------------------------
   def send_microphone(self, pcm: bytes) -> bool:
     """One block of 16 kHz mono PCM for the phone's open mic; False when it is closed or the phone is behind."""
@@ -394,6 +421,12 @@ class HeadUnitSession:
   def send_touch(self, action: int, pointers: list[tuple[int, int, int]], action_index: int = 0) -> None:
     if self.ch.input in self.open_channels:
       self.send(self.ch.input, INPUT_EVENT, touch_event(action, pointers, action_index))
+
+  def send_key(self, code: int) -> None:
+    """Press and release one media button."""
+    if self.ch.input in self.open_channels:
+      self.send(self.ch.input, INPUT_EVENT, key_event(code, True))
+      self.send(self.ch.input, INPUT_EVENT, key_event(code, False))
 
   def send_sensors(self, night: bool) -> None:
     if self.ch.sensors not in self.open_channels:
