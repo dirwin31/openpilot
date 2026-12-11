@@ -18,7 +18,8 @@ def test_snapshot_off_by_default(tmp_path):
 
 
 def test_save_turns_on_and_picks_side_and_audio(tmp_path):
-  value = phone_projection.save({"enabled": True, "side": "left", "audio": "music"}, root=tmp_path)
+  from openpilot.starpilot.soloist.paths import Layout
+  value = phone_projection.save({"enabled": True, "side": "left", "audio": "music"}, root=tmp_path, music_layout=Layout(tmp_path / "soloist"))
   assert (value["enabled"], value["side"], value["audio"]) == (True, "left", "music")
   assert settings.enabled(tmp_path)
   phone_projection.save({"enabled": False}, root=tmp_path)
@@ -40,6 +41,16 @@ def test_keeping_audio_on_the_phone_ends_the_phone_screen_music_source(tmp_path)
   assert preferences.load(music).source == "projection"
   phone_projection.save({"audio": "phone"}, root=tmp_path / "pp", music_layout=music)
   assert preferences.load(music).source == "spotify"
+
+
+def test_music_output_makes_the_phone_screen_the_music_source(tmp_path):
+  from openpilot.starpilot.soloist import preferences
+  from openpilot.starpilot.soloist.paths import Layout
+  music = Layout(tmp_path / "soloist")
+  preferences.save(preferences.Preferences(source="phone", output="starport"), music)
+  phone_projection.save({"audio": "music"}, root=tmp_path / "pp", music_layout=music)
+  saved = preferences.load(music)
+  assert (saved.source, saved.output) == ("projection", "starport")
 
 
 def test_snapshot_reports_the_active_phone(tmp_path):
