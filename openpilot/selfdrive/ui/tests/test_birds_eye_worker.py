@@ -199,10 +199,10 @@ def test_bridges_draw_over_the_ground_roads_and_tunnels_under_them():
   lines = ((2, line, 0, 0), (0, line + 5.0, bew.BRIDGE, 1), (2, line + 10.0, bew.TUNNEL, 0), (4, line + 15.0, bew.BRIDGE, 2))
   _, _, layers = bew.map_cells_data(lines, {0: 11.0, 2: 6.5, 4: 4.0})
   keys = [key for key, _ in layers]
-  assert keys == [bew.MAP_TUNNEL_KEY + 2, bew.MAP_EDGE_KEY + 2, 2, bew.MAP_DECK_KEY + bew.MAP_EDGE_KEY, bew.MAP_DECK_KEY,
+  assert keys == [bew.MAP_TUNNEL_KEY + 2, 2, bew.MAP_DECK_KEY + bew.MAP_EDGE_KEY, bew.MAP_DECK_KEY,
                   2 * bew.MAP_DECK_KEY + bew.MAP_EDGE_KEY + 4, 2 * bew.MAP_DECK_KEY + 4]
   assert keys == sorted(keys, key=bew.key_order)
-  assert bew.map_cells_data(((2, line),), {2: 6.5})[2][0][0] == bew.MAP_EDGE_KEY + 2, 'lines without flags still draw'
+  assert bew.map_cells_data(((2, line),), {2: 6.5})[2][0][0] == 2, 'ground roads only need an asphalt fill'
 
 
 def test_the_route_snaps_onto_a_one_way_road_only_in_its_direction():
