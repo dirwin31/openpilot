@@ -335,7 +335,7 @@ def test_with_the_road_fill_off_the_model_road_still_fills_in_its_map_roads_colo
   assert len(view._road_pair(view.scene, view._own_road_fill())) == 2, 'the map shows: the car stands on its road'
 
 
-def test_the_cars_map_colored_road_reaches_only_its_outer_lane_lines():
+def test_the_cars_map_colored_road_is_only_its_ego_lane():
   from types import SimpleNamespace
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   grid = np.arange(0.0, 60.0, 1.0)
@@ -343,20 +343,21 @@ def test_the_cars_map_colored_road_reaches_only_its_outer_lane_lines():
   scene = SimpleNamespace(grid=grid, lanes=[full(y) for y in (-4.77, -1.57, 1.91, 5.21)], lane_probs=np.array([0.1, 0.98, 1.0, 0.9]),
                           lane_ystds=[], edges=[full(-2.66), full(7.55)], edge_ystds=[])
   (a, _), (b, _) = ber.BirdsEyeRenderer._lane_pair(scene)
-  assert a[0] == pytest.approx(-1.57 - ber.SLAB_MARGIN) and b[0] == pytest.approx(5.21 + ber.SLAB_MARGIN), \
-    'left: the faint far line is skipped, so the ego line bounds it; right: the sure outer line, a margin past it'
-  scene.edges = [full(-1.7), full(5.3)]
+  assert a[0] == pytest.approx(-1.57 - ber.SLAB_MARGIN) and b[0] == pytest.approx(1.91 + ber.SLAB_MARGIN), \
+    'the ego lane a margin past its lines, even with a sure outer line beside it'
+  scene.edges = [full(-1.6), full(1.95)]
   (a, _), (b, _) = ber.BirdsEyeRenderer._lane_pair(scene)
-  assert (a[0], b[0]) == (-1.7, 5.3), 'never past the road edges'
+  assert (a[0], b[0]) == (-1.6, 1.95), 'never past the road edges'
   scene.edges = [full(-2.66), full(7.55)]
-  scene.lane_probs = np.array([0.1, 0.98, 1.0, 0.2])
+  scene.lane_probs = np.array([0.1, 0.2, 0.3, 0.9])
   (a, _), (b, _) = ber.BirdsEyeRenderer._lane_pair(scene)
-  assert b[0] == pytest.approx(1.91 + ber.SLAB_MARGIN), 'only the ego lane when the outer lines are unsure'
-  scene.lane_probs = np.array([0.1, 0.2, 1.0, 0.9])
-  assert [p[0][0] for p in ber.BirdsEyeRenderer._lane_pair(scene)] == [-2.66, 7.55], 'no ego lane line: the edges'
+  assert (a[0], b[0]) == (pytest.approx(-1.57 - ber.SLAB_MARGIN), pytest.approx(1.91 + ber.SLAB_MARGIN)), \
+    'unsure ego lines: still the ego lane, not the edges'
+  scene.lanes = []
+  assert ber.BirdsEyeRenderer._lane_pair(scene) == [], 'no lane lines: nothing'
 
 
-def test_the_highlighted_road_keeps_an_outer_lane_through_a_dip_and_glides_to_new_sides():
+def test_the_highlighted_lane_stays_narrow_and_glides_to_new_sides():
   from types import SimpleNamespace
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
@@ -365,15 +366,14 @@ def test_the_highlighted_road_keeps_an_outer_lane_through_a_dip_and_glides_to_ne
   full = lambda y: np.full(grid.shape, y)  # noqa: E731
   scene = SimpleNamespace(grid=grid, lanes=[full(y) for y in (-5.0, -1.7, 1.7, 5.0)], lane_probs=np.array([0.1, 0.98, 1.0, 0.9]),
                           lane_ystds=[], edges=[full(-8.0), full(8.0)], edge_ystds=[])
-  for _ in range(40):
-    (_, _), (b, _) = view._steady_lane_pair(scene)
-  assert b[0] == pytest.approx(5.0 + ber.SLAB_MARGIN, abs=1e-3)
-  scene.lane_probs = np.array([0.1, 0.98, 1.0, 0.35])  # dips under SLAB_LANE_PROB: kept
+  for probs in ([0.1, 0.98, 1.0, 0.9], [0.9, 0.98, 1.0, 0.9], [0.1, 0.3, 0.2, 0.1]) * 10:
+    scene.lane_probs = np.array(probs)
+    (a, _), (b, _) = view._steady_lane_pair(scene)
+    assert (a[0], b[0]) == (pytest.approx(-1.7 - ber.SLAB_MARGIN), pytest.approx(1.7 + ber.SLAB_MARGIN)), \
+      'the ego lane however sure the model is of any line'
+  scene.lanes = [full(y) for y in (-4.5, -1.2, 2.2, 5.5)]  # the lane moves: eases over, does not jump
   (_, _), (b, _) = view._steady_lane_pair(scene)
-  assert b[0] == pytest.approx(5.0 + ber.SLAB_MARGIN, abs=1e-3), 'a dip does not narrow it'
-  scene.lane_probs = np.array([0.1, 0.98, 1.0, 0.1])  # lost: eases in, does not jump
-  (_, _), (b, _) = view._steady_lane_pair(scene)
-  assert 1.7 + ber.SLAB_MARGIN < b[0] < 5.0 + ber.SLAB_MARGIN - 0.5
+  assert 1.7 + ber.SLAB_MARGIN < b[0] < 2.2 + ber.SLAB_MARGIN
 
 
 def test_a_map_lane_once_shown_needs_less_room_to_stay():
