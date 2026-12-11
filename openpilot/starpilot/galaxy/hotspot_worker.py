@@ -103,7 +103,8 @@ def hostapd_config(config, channel):
   if band not in ('a', 'g') or type(number) is not int or not 1 <= number <= 165:
     raise ValueError('Invalid channel')
   return (f'interface={INTERFACE}\ndriver=nl80211\nssid={config["ssid"]}\nhw_mode={band}\nchannel={number}\n' +
-          f'wmm_enabled=1\nauth_algs=1\nwpa=2\nwpa_passphrase={config["password"]}\n' +
+          # 802.11n (HT, which needs WMM): the same traffic in less airtime; on 2.4 GHz that airtime is shared with Bluetooth.
+          f'wmm_enabled=1\nieee80211n=1\nauth_algs=1\nwpa=2\nwpa_passphrase={config["password"]}\n' +
           'wpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nmax_num_sta=4\nmacaddr_acl=0\n')
 
 
