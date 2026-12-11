@@ -252,13 +252,11 @@ NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2
              'slightleft': -0.6, 'left': -1.35, 'sharpleft': -2.2}  # rad, right-positive
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
 # The map's roads, by class (motorway, major, street, link, minor), styled like a navigation app at night: every
-# road one quiet grey, told apart by its width alone, with a dark casing that only separates them, so no road reads
-# as an outline. While the map shows, the road the car is on is a step lighter (OWN_ROAD, _own_road_fill): what
-# matters stands out and the rest of the map recedes, as a navigation app highlights its route.
+# road one quiet grey, told apart by its width alone. The software renderer highlights the ego lane
+# (OWN_ROAD, _own_road_fill) above the ground roads and beneath any overpass.
 MAP_ROAD = (46, 51, 62)
 MAP_FILL = dict.fromkeys(range(5), MAP_ROAD)
 OWN_ROAD = (70, 77, 93)
-MAP_EDGE = {c: tuple(int(v * 0.4 + b * 0.6) for v, b in zip(rgb, (12, 16, 22), strict=True)) for c, rgb in MAP_FILL.items()}
 MAP_TUNNEL = {c: tuple(int(v * 0.45 + b * 0.55) for v, b in zip(rgb, (12, 16, 22), strict=True)) for c, rgb in MAP_FILL.items()}
 MAP_DECK_LIFT = 10            # a bridge deck is this much lighter than its class's ground fill, per level
 MAP_DECK_SHADOW = (8, 10, 14)  # a bridge deck's edge: the shadow it throws, so it reads as raised over the road below
@@ -663,20 +661,20 @@ def _map_cells_off_thread(anchor) -> MapCells:
 
 
 def map_key_rgb(key: int) -> tuple[int, int, int]:
-  """The color of a map layer key (birds_eye_worker.line_keys): ground fills and curbs by class, faint tunnels,
+  """The color of a map layer key (birds_eye_worker.line_keys): ground fills by class, faint tunnels,
   bridge decks a little lighter per level over a dark shadowed edge."""
   level, rest = divmod(key, MAP_DECK_KEY)
   if rest >= MAP_TUNNEL_KEY:
     return MAP_TUNNEL.get(rest - MAP_TUNNEL_KEY, MAP_TUNNEL[4])
   road_class = rest % MAP_EDGE_KEY
   if rest >= MAP_EDGE_KEY:
-    return MAP_DECK_SHADOW if level else MAP_EDGE.get(road_class, MAP_EDGE[4])
+    return MAP_DECK_SHADOW
   fill = MAP_FILL.get(road_class, MAP_FILL[4])
   return tuple(min(255, v + MAP_DECK_LIFT * level) for v in fill) if level else fill
 
 
 MAP_KEYS = tuple(base + c for c in range(5) for base in
-                 (0, MAP_EDGE_KEY, MAP_TUNNEL_KEY, *(MAP_DECK_KEY * level + part for level in range(1, MAP_DECK_LEVELS + 1)
+                 (0, MAP_TUNNEL_KEY, *(MAP_DECK_KEY * level + part for level in range(1, MAP_DECK_LEVELS + 1)
                                                      for part in (0, MAP_EDGE_KEY))))
 
 
@@ -696,11 +694,11 @@ def _cells_from_data(data) -> MapCells:
 
 
 class MapMesh(NamedTuple):
-  vertices: np.ndarray  # birds_eye_gpu strip of a whole tile, in its north/east frame: curbs, then asphalt
+  vertices: np.ndarray  # birds_eye_gpu strip of a whole tile, in its north/east frame
 
 
 def _map_mesh(anchor) -> MapMesh:
-  """Every map line of a tile as two ribbons, its curb and its asphalt, joined into one strip for the GPU pass.
+  """Every road and bridge shadow of a tile joined into one strip for the GPU pass.
   Built on the tile reader's thread; drawn in one call wherever the tile is."""
   from openpilot.starpilot.ui.birds_eye_map import WIDTHS
   parts: dict[int, list] = {}
@@ -710,10 +708,10 @@ def _map_mesh(anchor) -> MapMesh:
       continue
     fill_key, edge_key, scale, edge = line_keys(road_class, flags, layer)
     half = WIDTHS.get(road_class, 4.0) * scale / 2
-    if edge_key is not None and (edge_key % MAP_DECK_KEY != MAP_EDGE_KEY + 4 or edge_key >= MAP_DECK_KEY):  # minor roads: no curb
+    if edge_key is not None:
       parts.setdefault(edge_key, []).append(beg.ribbon(bem.strip_points(*_ribbon(dense, half + edge)), _rgba(map_key_rgb(edge_key), 255)))
     parts.setdefault(fill_key, []).append(beg.ribbon(bem.strip_points(*_ribbon(dense, half)), _rgba(map_key_rgb(fill_key), 255)))
-  # Every curb first (minor first), then every asphalt fill, so crossings join cleanly; bridge decks over all of it.
+  # Ground fills join at crossings. Each bridge deck and its shadow are drawn above them.
   return MapMesh(beg.join([p for key in sorted(parts, key=key_order) for p in parts[key]]))
 
 
@@ -1403,6 +1401,7 @@ class BirdsEyeRenderer(Widget):
     self._map_clock: float | None = None
     self._map_colours: tuple = (None, {})  # (alpha, layer key -> Color) of the map tiles
     self._map_placed: list = []   # this frame's [(anchor, pose)] of the map tiles
+    self._map_matched = False
     self._map_road: tuple | None = None  # (class, deck level) of the map road the car was last matched to
     self._map_level_at = -math.inf  # when _own_level last ran (MAP_LEVEL_EVERY)
     self._map_level = 0           # the highest deck level of that road just ahead (_own_level)
@@ -2214,9 +2213,10 @@ class BirdsEyeRenderer(Widget):
     arrays = (scene.grid, *scene.lanes, *scene.edges, scene.lane_probs, scene.lane_stds, scene.edge_stds,
               *scene.lane_ystds, *scene.edge_ystds)
     fill = self._own_road_fill()
+    map_edges = self._map_vis >= 0.5 and self._map_matched
     key = (reference.key, self.opacity, self.road_fill, style.get('laneLines'), tuple(map(id, arrays)), reach,
-           scene.lat_active, scene.lane_centering_direction, self._map_lane_count, fill)
-    return self._cached('road', key, lambda: self._build_road(scene, reference, reach, fill), keep=arrays)
+           scene.lat_active, scene.lane_centering_direction, self._map_lane_count, fill, map_edges)
+    return self._cached('road', key, lambda: self._build_road(scene, reference, reach, fill, map_edges), keep=arrays)
 
   def _own_road_fill(self) -> tuple:
     """(rgb, alpha) of the model's road fill: ROAD, a little see-through, without the map; while the map shows and
@@ -2230,11 +2230,9 @@ class BirdsEyeRenderer(Widget):
       return ROAD, 215
     return tuple(int(round(a + (b - a) * vis)) for a, b in zip(ROAD, OWN_ROAD, strict=True)), 215 + (255 - 215) * vis
 
-  def _road_pair(self, scene, fill=(ROAD, 215)) -> list:
-    """Return the edges or outer lanes bounding the model road fill. With the fill off (StarPort), still the edges
-    while the map shows (fill is then OWN_ROAD, _own_road_fill), out to the ego lane's lines (_lane_pair): the lane
-    the car is in, highlighted, so the car and its lanes stand on road rather than on the map's fixed-width ribbon alone."""
-    if not self.road_fill:
+  def _road_pair(self, scene, fill=(ROAD, 215), map_edges: bool = False) -> list:
+    """Bounds of the model road fill. Over a matched map road, the fill is limited to the ego lane highlight."""
+    if map_edges or not self.road_fill:
       return self._steady_lane_pair(scene) if fill != (ROAD, 215) else []
     if len(scene.edges) == 2:
       return list(zip(scene.edges, self._ystds(scene.edge_ystds, 2), strict=True))
@@ -2286,18 +2284,20 @@ class BirdsEyeRenderer(Widget):
       return LANE_CENTERING_LANE
     return LAT_ACTIVE_LANE
 
-  def _line_styles(self, scene) -> list[tuple]:
+  def _line_styles(self, scene, map_edges: bool = False) -> list[tuple]:
     """(offsets, width m, min width px, rgb, alpha, yStd) of each road edge then lane line worth drawing.
 
     A lane line's alpha follows its probability and, through bem.std_alpha, its laneLineStds entry."""
     from openpilot.starpilot.ui.road_colors import lane_color
     lines = []
     edge_ystds, lane_ystds = self._ystds(scene.edge_ystds, len(scene.edges)), self._ystds(scene.lane_ystds, len(scene.lanes))
-    for i, edge in enumerate(scene.edges):
-      std = scene.edge_stds[i] if i < len(scene.edge_stds) else 1.0
-      alpha = float(np.clip(1.0 - std, 0.0, 1.0))
-      if alpha >= 0.05:
-        lines.append((edge, EDGE_WIDTH, EDGE_MIN_PX, (150, 158, 176), 230 * alpha * self.opacity, edge_ystds[i]))
+    # The matched map surface supplies the road outline. Draw only the lane markings over it.
+    if not map_edges:
+      for i, edge in enumerate(scene.edges):
+        std = scene.edge_stds[i] if i < len(scene.edge_stds) else 1.0
+        alpha = float(np.clip(1.0 - std, 0.0, 1.0))
+        if alpha >= 0.05:
+          lines.append((edge, EDGE_WIDTH, EDGE_MIN_PX, (150, 158, 176), 230 * alpha * self.opacity, edge_ystds[i]))
     for i, lane in enumerate(scene.lanes):
       prob = float(scene.lane_probs[i]) if i < len(scene.lane_probs) else 0.0
       certainty = bem.std_alpha(float(scene.lane_stds[i])) if i < len(scene.lane_stds) else 1.0
@@ -2367,7 +2367,7 @@ class BirdsEyeRenderer(Widget):
         out.append((np.where(inside, line, np.nan), outer))
     return out
 
-  def _build_road(self, scene, reference: Reference, reach=MAX_DRAW_DISTANCE, fill=(ROAD, 215)) -> RoadDraw:
+  def _build_road(self, scene, reference: Reference, reach=MAX_DRAW_DISTANCE, fill=(ROAD, 215), map_edges: bool = False) -> RoadDraw:
     """The road fill, edges and lane lines as ground-plane strips in meters, each ending at its own distance
     (with SOFT_ENDS off, a hard cut there: one strip per unbroken line).
 
@@ -2377,7 +2377,7 @@ class BirdsEyeRenderer(Widget):
     grid = scene.grid
     start, top = self.config.x_min, reference.view.x_max if SOFT_ENDS or ROAD_SOFT_ENDS else -math.inf
     road_ops: list = []
-    pair = self._road_pair(scene, fill)
+    pair = self._road_pair(scene, fill, map_edges)
     if pair:
       (a, a_std), (b, b_std) = pair
       end = min(reach, bem.std_end(grid, a_std), bem.std_end(grid, b_std))
@@ -2389,7 +2389,7 @@ class BirdsEyeRenderer(Widget):
         road_ops = self._faded_strips(np.stack((xs, ya), axis=1), np.stack((xs, yb), axis=1), ok & np.isfinite(yb),
                                       bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP), fill[0], fill[1] * self.opacity)
     # Lines with the same rows (the usual case: one model frame, one end) share one ribbon pass.
-    styles = self._line_styles(scene)
+    styles = self._line_styles(scene, map_edges)
     rows = [bem.line_rows(grid, line[0], min(reach, bem.std_end(grid, line[5])), start, TAIL_STEP, top) for line in styles]
     batches: dict = {}
     for i, r in enumerate(rows):
@@ -3145,7 +3145,7 @@ class BirdsEyeRenderer(Widget):
     return (gpu, drawn) if drawn else None
 
   def _map_tiles(self, placed, lateral: float, turn: float, x_max: float, ground: bem.ViewParams | None = None) -> None:
-    """The road network (every street, so the cross streets show) as asphalt ribbons with curbs. Each tile's strips
+    """The road network as asphalt ribbons. Each tile's strips
     were built once off the render thread; a frame only picks the cells in view and sets one matrix per tile."""
     from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
     a = int(MAP_ALPHA * self.opacity * self._map_vis)
@@ -3354,6 +3354,7 @@ class BirdsEyeRenderer(Widget):
         offset = 0.0 if self.gpu_render else MAP_LANE_OFFSET
         target = (-offset - y, 0.0 if self.gpu_render else -angle)  # the road's centre half a lane to the car's left (under it, on the GPU map)
     now = self.clock()
+    self._map_matched = target is not None and self._map_road is not None and self._map_road[0] >= 0
     if target is not None and self._map_road is not None and now - self._map_level_at >= MAP_LEVEL_EVERY:
       self._map_level, self._map_level_at = self._own_level(segments, oneway, kinds, self._map_road), now
     dt, self._map_slide_at = min(max(now - self._map_slide_at, 0.0), 0.5), now

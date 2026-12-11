@@ -13,13 +13,12 @@ import numpy as np
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 
 MAP_CELL = 100.0          # m: map lines are drawn in cells this size, only those in front of the car
-MAP_EDGE_WIDTH = 0.35     # m of curb each side of a map road
-MAP_EDGE_KEY = 10         # layer key offset: road class + this is that class's curb layer
+MAP_EDGE_KEY = 10         # layer key offset for the shadow around a bridge deck
 MAP_TUNNEL_KEY = 20       # road class + this: a tunnel, drawn faint and under everything
 MAP_DECK_KEY = 100        # level * this + road class: a bridge deck at that level, drawn over the ground roads;
                           # + MAP_EDGE_KEY its shadowed edge
 MAP_DECK_LEVELS = 3       # bridges stacked deeper than this share the top level
-MAP_DECK_EDGE = 0.8       # m of a bridge deck's dark edge each side (wider than a curb: it reads as the deck's shadow)
+MAP_DECK_EDGE = 0.8       # m of shadow each side of a bridge deck
 MAP_TUNNEL_SCALE = 0.7    # a tunnel's width, as a share of its class's
 BRIDGE, TUNNEL = 1, 2     # road_tiles line flags (not imported: this module runs alone in the helper process)
 ROUTE_SNAP_M = 20.0                            # m: the route is moved onto the map road it follows, within this
@@ -70,18 +69,18 @@ def ribbon(points: np.ndarray, half: float) -> tuple[np.ndarray, np.ndarray]:
 
 
 def line_keys(road_class: int, flags: int = 0, layer: int = 0) -> tuple[int, int | None, float, float]:
-  """(fill key, edge key or None, width scale, edge width in m) of a map line: ground roads get a curb; a tunnel is a
-  faint narrow fill with none; a bridge is a deck at its level (layer 1 and up, at least 1) with a dark edge."""
+  """(fill key, edge key or None, width scale, edge width in m). Ground roads and tunnels use a single fill.
+  A bridge is drawn at its deck level (at least 1) with a shadow."""
   if flags & TUNNEL:
     return MAP_TUNNEL_KEY + road_class, None, MAP_TUNNEL_SCALE, 0.0
   if flags & BRIDGE:
     base = MAP_DECK_KEY * min(max(int(layer), 1), MAP_DECK_LEVELS)
     return base + road_class, base + MAP_EDGE_KEY + road_class, 1.0, MAP_DECK_EDGE
-  return road_class, MAP_EDGE_KEY + road_class, 1.0, MAP_EDGE_WIDTH
+  return road_class, None, 1.0, 0.0
 
 
 def key_order(key: int) -> tuple:
-  """Draw order of a layer key: tunnels, then ground curbs and fills, then each deck level's edges and fills; within a
+  """Draw order of a layer key: tunnels, then ground fills, then each deck level's shadows and fills; within a
   part, minor roads first so major ones end up on top."""
   level, rest = divmod(key, MAP_DECK_KEY)
   if rest >= MAP_TUNNEL_KEY:
@@ -115,7 +114,7 @@ def map_cells_data(lines, widths: dict) -> tuple:
   radii = np.array([max(float(np.abs(np.concatenate([p[0] for ps in pieces[c].values() for p in ps]) - centre).max()) * math.sqrt(2), 1.0)
                     for c, centre in zip(cells, centres, strict=True)]) + widest
   layers = []
-  # Every curb first (minor first), then every asphalt fill, so crossings join cleanly; bridges over all of it.
+  # Ground fills join at crossings. Each bridge deck and its shadow are drawn above them.
   keys = {c for _, c_lines in pieces.items() for c in c_lines}
   for road_class in sorted(keys, key=key_order):
     layer = []
