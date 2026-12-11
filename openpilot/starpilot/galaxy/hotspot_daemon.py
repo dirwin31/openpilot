@@ -55,7 +55,9 @@ def main():
   if PC or os.environ.get('OPENPILOT_PREFIX'):
     raise RuntimeError('Hotspot requires the primary comma instance')
   from openpilot.common.params import Params
+  from openpilot.common.swaglog import cloudlog
   params, cli = Params(), NetworkManagerCli()
+  logged = None  # the hotspot's last logged (state, channel): which band it ran on during a drive, logged on change
   settings = HotspotSettings()
   stop = threading.Event()
   signal.signal(signal.SIGINT, lambda *_: stop.set())
@@ -122,6 +124,9 @@ def main():
           if time.monotonic() - last_reply > 20:
             raise RuntimeError('Worker unresponsive')
         atomic_json(STATUS_PATH, {**runtime, 'revision': runtime.get('revision', revision), 'updated': time.monotonic()})
+        if (runtime.get('state'), runtime.get('channel')) != logged:
+          logged = (runtime.get('state'), runtime.get('channel'))
+          cloudlog.info(f"galaxy hotspot {logged[0]} channel={logged[1]} reason={runtime.get('reason', '')!r}")
       except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         if child is not None:
           if not child.stdin.closed:

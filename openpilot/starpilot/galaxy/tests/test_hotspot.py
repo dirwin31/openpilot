@@ -525,6 +525,7 @@ def test_backend_turns_away_held_phones_and_lets_them_back(tmp_path):
   backend.deny([])
   assert run.call_args_list[-1].args[0][-3:] == ['deny_acl', 'DEL_MAC', mac] and backend.denied == set()
   assert 'macaddr_acl=0\n' in hostapd_config(CONFIG, ('a', 149))
+  assert all('wmm_enabled=1\nieee80211n=1\n' in hostapd_config(CONFIG, channel) for channel in (('a', 149), ('g', 6)))
 
 
 def test_held_phones_expire_when_projection_stops(tmp_path):
