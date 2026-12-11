@@ -131,7 +131,7 @@ export const PhoneScreenPage = {
               <nav class="gx-settings-tabs" aria-label="Phone screen side">
                 <button v-for="side in ['left', 'right']" :key="side" type="button" class="gx-chip" :aria-pressed="status.side === side" :disabled="busy" @click="save({ side })">{{ side === 'left' ? 'Left' : 'Right' }}</button>
               </nav></div>
-            <div class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Phone audio</span><span class="gx-row__desc">Wireless Android Auto and CarPlay both require <strong>Music pairing</strong> with the comma, whichever audio output you choose. Choose <strong>Phone</strong> to keep music on your phone’s current audio output. Choose <strong>Music output</strong> to play through the comma’s configured speaker or StarPort.</span></div>
+            <div class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Phone audio</span><span class="gx-row__desc">Wireless Android Auto and CarPlay both require <strong>Music pairing</strong> with the comma, whichever audio output you choose. Choose <strong>Phone</strong> to keep music on your phone’s current audio output. Choose <strong>Music output</strong> to receive the audio over Wi-Fi and play it through the comma’s configured speaker or StarPort; this is the same as <strong>CarPlay / Android Auto over Wi-Fi</strong> on the Music Source page.</span></div>
               <nav class="gx-settings-tabs" aria-label="Phone audio">
                 <button v-for="route in [['phone', 'Phone'], ['music', 'Music output']]" :key="route[0]" type="button" class="gx-chip" :aria-pressed="status.audio === route[0]" :disabled="busy" @click="save({ audio: route[0] })">{{ route[1] }}</button>
               </nav></div>

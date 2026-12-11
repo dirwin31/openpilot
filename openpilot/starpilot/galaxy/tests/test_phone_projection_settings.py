@@ -31,6 +31,17 @@ def test_save_rejects_bad_values(tmp_path, payload):
     phone_projection.save(payload, root=tmp_path)
 
 
+def test_keeping_audio_on_the_phone_ends_the_phone_screen_music_source(tmp_path):
+  from openpilot.starpilot.soloist import preferences
+  from openpilot.starpilot.soloist.paths import Layout
+  music = Layout(tmp_path / "soloist")
+  preferences.save(preferences.Preferences(source="projection", output="test"), music)
+  phone_projection.save({"audio": "music"}, root=tmp_path / "pp", music_layout=music)
+  assert preferences.load(music).source == "projection"
+  phone_projection.save({"audio": "phone"}, root=tmp_path / "pp", music_layout=music)
+  assert preferences.load(music).source == "spotify"
+
+
 def test_snapshot_reports_the_active_phone(tmp_path):
   phone_projection.save({"enabled": True}, root=tmp_path)
   value = phone_projection.snapshot(Reader({"state": "active", "kind": "carplay", "phone": "iPhone"}), root=tmp_path)
