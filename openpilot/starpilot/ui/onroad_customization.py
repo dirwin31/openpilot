@@ -226,6 +226,7 @@ PROFILES["compact"]["widgets"][NAV_CHIP_WIDGET] = {
   **_widget("Nav indicator", NAV_CHIP_WIDGET, 72, 72, 244, 18),
   "note": "Shows that navigation is active while Turn-by-turn is set to Only when needed. Turn it off to show nothing between turns."}
 NAV_POPOUTS = ("card", "pill")
+NAV_INTENTS = ("phone", "always")  # navIntents: the card's intents mode; absent is the ordinary maneuver card
 _nav_map = _widget("Map overlay", NAV_MAP_WIDGET, 560, 420, 1230, 625)
 _nav_map["default"].update(enabled=False, width=560, height=420, opacity=MAP_OPACITY[2])
 _nav_map["box"] = {"minWidth": MAP_MIN_SIZE[0], "maxWidth": 1800, "minHeight": MAP_MIN_SIZE[1], "maxHeight": 1020}
@@ -646,6 +647,10 @@ def validate_document(value):
     fields.add('navPopout')
     if value['navPopout'] not in NAV_POPOUTS:
       raise ValueError('Invalid turn-by-turn pop-out preference')
+  if 'navIntents' in value:
+    fields.add('navIntents')
+    if value['navIntents'] not in NAV_INTENTS:
+      raise ValueError('Invalid turn-by-turn intents preference')
   if 'blindSpotLaneShading' in value:
     fields.add('blindSpotLaneShading')
     if type(value['blindSpotLaneShading']) is not bool:
@@ -927,6 +932,8 @@ def validate_document(value):
     result['navAutoHide'] = True
   if value.get('navPopout') == 'pill':
     result['navPopout'] = 'pill'
+  if value.get('navIntents') in NAV_INTENTS:
+    result['navIntents'] = value['navIntents']
   if 'showMaxSpeed' in value:
     result['showMaxSpeed'] = value['showMaxSpeed']
   if 'speedDisplayOffset' in value:

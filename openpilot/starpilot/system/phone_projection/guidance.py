@@ -32,6 +32,9 @@ MAX_SESSIONS = 8  # per phone connection; the handoff refuses everything after 2
 # Lane shapes, left to right in the step's lane list.
 SHAPE_SIDES = {2: 'left', 3: 'right', 4: 'left', 5: 'right', 6: 'left', 7: 'right', 8: 'left', 9: 'right'}
 SIDED_TYPES = ('fork', 'off ramp', 'on ramp', 'merge')
+# Android LaneDirection.Shape -> phone guidance's lane arrow words.
+SHAPE_DIRECTIONS = {1: 'straight', 2: 'left', 3: 'right', 4: 'slightLeft', 5: 'slightRight', 6: 'sharpLeft', 7: 'sharpRight',
+                    8: 'uturn', 9: 'uturn'}
 
 
 # Google Maps puts the exit before the road with two spaces ("76B  I-15 S"); a route shield has one ("589 W Sahara Ave").
@@ -89,13 +92,25 @@ def _text(fields: dict, number: int) -> str:
 
 
 def parse_lanes(step: dict) -> list[dict]:
-  """[{'sides': {'left', ...}, 'highlighted': bool}] left to right; a lane is highlighted if any arrow is."""
+  """[{'sides': {'left', ...}, 'highlighted': bool, 'directions': [...], 'activeDirection': str}] left to right;
+  a lane is highlighted if any arrow is, and its highlighted arrow is its active direction."""
   lanes = []
   for lane in _messages(step, 3)[:16]:
     directions = _messages(lane, 1)[:8]
+    words = [SHAPE_DIRECTIONS[s] for d in directions if (s := one(d, 1)) in SHAPE_DIRECTIONS]
+    lit = [SHAPE_DIRECTIONS[s] for d in directions if one(d, 2) and (s := one(d, 1)) in SHAPE_DIRECTIONS]
     lanes.append({'sides': {SHAPE_SIDES[s] for d in directions if (s := one(d, 1)) in SHAPE_SIDES},
-                  'highlighted': any(bool(one(d, 2)) for d in directions)})
+                  'highlighted': any(bool(one(d, 2)) for d in directions),
+                  'directions': list(dict.fromkeys(words))[:4], 'activeDirection': lit[0] if lit else ''})
   return lanes
+
+
+def wire_lanes(lanes: list[dict]) -> list[dict]:
+  """Android lanes in the phone-guidance handoff's shape; none unless some lane, not every lane, is highlighted."""
+  if not 0 < len(lanes) <= 8 or not any(lane['highlighted'] for lane in lanes):
+    return []
+  return [{'active': lane['highlighted'], 'directions': lane.get('directions', []),
+           'activeDirection': lane.get('activeDirection', '')} for lane in lanes]
 
 
 def lane_side(lanes: list[dict]) -> str:
@@ -275,6 +290,8 @@ class HeadUnitGuidance:
         fields[key] = min(self.position[key], limit)
     if fields['maneuverType'] == 'arrive':
       fields.pop('distanceMeters', None)  # the step distance is the destination's; totals carry it
+    if lanes := wire_lanes(self.step.get('lanes') or []):
+      fields['lanes'] = lanes
     return fields
 
   def _foreign(self, now: int) -> bool:

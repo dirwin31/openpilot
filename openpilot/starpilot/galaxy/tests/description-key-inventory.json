@@ -149,6 +149,7 @@
   "TurnByTurn:compact",
   "TurnByTurn:large",
   "TurnByTurnAutoHide",
+  "TurnByTurnIntents",
   "TurnByTurnPopout",
   "TurnOffCommaScreen",
   "UseStarPilotLongitudinalPlanner",

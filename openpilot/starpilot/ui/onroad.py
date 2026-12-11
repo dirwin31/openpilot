@@ -204,6 +204,7 @@ class OnroadView:
     self._stock_confidence_last_drive_frame: int | None = None
     self.alert = AlertRenderer(fonts)
     self.navigation = NavigationCard(fonts, clock=self.wall_clock)
+    self.navigation.phone_visible = lambda: getattr(self, "split", None) is not None
     self.navigation_favorites = NavigationFavorites(fonts)
     if projection_viewport is not None:
       from openpilot.starpilot.ui.onroad_now_playing import NowPlayingWidget

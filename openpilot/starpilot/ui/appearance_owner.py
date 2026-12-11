@@ -16,6 +16,7 @@ from openpilot.starpilot.ui.presentation import Profile
 
 
 POPOUT_LABELS = {"card": "Full card", "pill": "Compact"}
+INTENT_LABELS = {"": "Off", "phone": "With phone screen", "always": "Always"}
 
 # Widget visibility, the stopped timer and Rainbow Road live in the onroad customization document.
 LABELS = {
@@ -98,6 +99,14 @@ class AppearanceOwner:
                           ("On" if document["layouts"][str(profile)]["nav_card"]["enabled"] else "Off") if document is not None else "Unavailable",
                           source=raw, choices=("Off", "On"), available=parked and document is not None, default_value="On",
                           reason="On the comma screen only; StarPort has its own layout" if document is not None else
+                                 "Repair the saved layout in Colors & Layout"),)
+      card_on = document is not None and document["layouts"][str(profile)]["nav_card"]["enabled"]
+      rows += (FeatureRow("TurnByTurnIntents", "Turn-by-turn intents",
+                          INTENT_LABELS.get(document.get("navIntents", ""), "Off") if document is not None else "Unavailable",
+                          source=raw, choices=tuple(INTENT_LABELS.values()), available=parked and card_on, default_value="Off",
+                          reason=("Says what the car is doing or what to do next, like \"Move right for Exit 76B\". " +
+                                  "With phone screen uses it only while the phone shares the comma or car screen") if card_on else
+                                 "Turn on Turn-by-turn first" if document is not None else
                                  "Repair the saved layout in Colors & Layout"),)
       if profile == Profile.COMPACT:
         shown = document is not None and document["layouts"]["compact"]["nav_card"]["enabled"]
@@ -193,6 +202,19 @@ class AppearanceOwner:
         document['navAutoHide'] = True
       else:
         document.pop('navAutoHide', None)
+      result = commit_exact(self.params, key=PARAM_KEY, max_bytes=MAX_BYTES,
+                            raw=json.dumps(document, separators=(',', ':')).encode(), expected=raw,
+                            authorized=self.parked, temp_prefix='.appearance-')
+      return result.committed and result.verified
+    if request.key == 'TurnByTurnIntents':
+      raw, document = self._motion_source()
+      choice = next((key for key, label in INTENT_LABELS.items() if label == request.value), None)
+      if document is None or request.expected != raw or choice is None:
+        return False
+      if choice:
+        document['navIntents'] = choice
+      else:
+        document.pop('navIntents', None)
       result = commit_exact(self.params, key=PARAM_KEY, max_bytes=MAX_BYTES,
                             raw=json.dumps(document, separators=(',', ':')).encode(), expected=raw,
                             authorized=self.parked, temp_prefix='.appearance-')

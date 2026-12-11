@@ -646,3 +646,29 @@ def test_nav_indicator_joins_older_layouts_and_pop_out_validates():
   document['navPopout'] = 'tiny'
   with pytest.raises(ValueError, match='pop-out'):
     validate_document(document)
+
+
+@pytest.mark.parametrize('profile', [Profile.LARGE, Profile.COMPACT])
+def test_intents_mode_draws_the_intent_and_follows_the_phone_screen(profile):
+  fonts = Mock(profile=profile)
+  fonts.measure.side_effect = lambda text, role, size: NS(width=len(text) * size * .48)
+  card = NavigationCard(fonts, clock=lambda: datetime(2026, 10, 7, 15, 42))
+  base = state()
+  nav = replace(base.navigation, maneuver_type='off ramp', modifier='right', text='Exit 76B · I-15 S', exit='76B', distance_m=900.)
+  phone = [False]
+  card.phone_visible = lambda: phone[0]
+
+  def drawn(mode):
+    customization = {**base.customization, 'navIntents': mode} if mode else base.customization
+    with patch.object(card, '_icon', return_value=NS(width=100, height=100)), \
+         patch.object(rl, 'draw_rectangle_rounded'), patch.object(rl, 'draw_rectangle_rounded_lines_ex'), \
+         patch.object(rl, 'draw_texture_pro'), patch.object(rl, 'draw_line_ex'), patch.object(rl, 'draw_rectangle_rec'):
+      fonts.draw.reset_mock()
+      card.render(replace(base, navigation=nav, speed_mps=29., customization=customization))
+    return [call.args[0] for call in fonts.draw.call_args_list]
+
+  assert 'Signal right to move over' not in drawn('')
+  assert 'Signal right to move over' in drawn('always')
+  assert 'Signal right to move over' not in drawn('phone')
+  phone[0] = True
+  assert 'Signal right to move over' in drawn('phone')

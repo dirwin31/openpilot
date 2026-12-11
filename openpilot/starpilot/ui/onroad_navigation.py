@@ -6,6 +6,7 @@ import time
 
 from openpilot.starpilot.ui.raylib import draw_circle_gradient_legacy, rl
 
+from openpilot.starpilot.navigation.driving_intent import driving_intent
 from openpilot.starpilot.navigation.wire import PHONE_SOURCE_PREFIX
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 from openpilot.starpilot.ui.navigation_icons import ASSETS, MANIFEST, icon_name
@@ -20,6 +21,7 @@ LANES_SHOW_M = 800.
 CUES = {'assist': ('Turn assist', (96, 214, 146)), 'ready': ('Turn ready', (178, 150, 255)), 'blindspot': ('Blind spot', (255, 112, 112)),
         'signalLeft': ('Signal left', (255, 194, 84)), 'signalRight': ('Signal right', (255, 194, 84)),
         'signal': ('Signal to turn', (255, 194, 84)), 'slowing': ('Slowing for turn', (178, 150, 255))}
+TONES = {'active': (96, 214, 146), 'advice': (255, 194, 84), 'slowing': (178, 150, 255), 'warn': (255, 112, 112)}
 NEEDED_SECONDS = 20.
 NEEDED_RANGE_M = (300., 1000.)
 PILL_SIZE = (236, 72)
@@ -91,6 +93,8 @@ class NavigationCard:
     self._textures = OrderedDict()
     self._text_layout = None
     self._total = 0.
+    # Set by the onroad view: True while a phone screen shares this screen (intents mode "With phone screen").
+    self.phone_visible = lambda: False
 
   def bounds(self, state):
     if (state.navigation is None or state.alert.size != 'none' or state.reverse_driver_camera or
@@ -155,6 +159,13 @@ class NavigationCard:
         self._override = (self._maneuver(state.navigation), not self.collapsed)
       self.collapsed = not self.collapsed
     self.cancel()
+
+  def _intent(self, state):
+    """The intents card's words, when its setting asks for them now; None draws the ordinary maneuver card."""
+    mode = state.customization.get('navIntents')
+    if mode != 'always' and not (mode == 'phone' and self.phone_visible()):
+      return None
+    return driving_intent(state.navigation, metric=state.metric, speed_mps=state.speed_mps)
 
   def _auto_hide(self, state):
     return self.fonts.profile == Profile.COMPACT and state.customization.get('navAutoHide') is True
@@ -364,17 +375,21 @@ class NavigationCard:
     nav = state.navigation
     compact = self.fonts.profile == Profile.COMPACT
     cue = CUES.get(nav.cue)
+    intent = self._intent(state)
+    if intent is not None:
+      cue = None  # the headline says what the cue would
+    edge = TONES.get(intent.tone) if intent is not None else cue[1] if cue else None
     if self._glass:
       rl.draw_rectangle_rounded(rl.Rectangle(rect.x - 1, rect.y + 3, rect.width + 2, rect.height + 2), .2, 8, self._fade(SHADOW))
       rl.draw_rectangle_rounded(rect, .2, 8, self._fade(GLASS))
       shine = rl.Rectangle(rect.x + 2, rect.y + 2, rect.width - 4, rect.height * .45)
       rl.draw_rectangle_gradient_v(int(shine.x + 14), int(shine.y), int(shine.width - 28), int(shine.height),
                                    self._fade(GLASS_SHINE), self._fade(rl.Color(0, 0, 0, 0)))
-      rl.draw_rectangle_rounded_lines_ex(rect, .2, 8, 4 if cue else 1.5, self._fade(rl.Color(*cue[1], 255) if cue else GLASS_EDGE))
+      rl.draw_rectangle_rounded_lines_ex(rect, .2, 8, 4 if edge else 1.5, self._fade(rl.Color(*edge, 255) if edge else GLASS_EDGE))
     else:
       rl.draw_rectangle_rounded(rect, .2, 8, self._fade(rl.Color(15, 13, 23, 255 if compact else 245)))
-      rl.draw_rectangle_rounded_lines_ex(rect, .2, 8, 4 if cue else 2,
-                                         self._fade(rl.Color(*cue[1], 255) if cue else rl.Color(160, 126, 220, 190)))
+      rl.draw_rectangle_rounded_lines_ex(rect, .2, 8, 4 if edge else 2,
+                                         self._fade(rl.Color(*edge, 255) if edge else rl.Color(160, 126, 220, 190)))
     kind = 'arrive' if nav.arrived else nav.maneuver_type
     if nav.key[0].startswith(PHONE_SOURCE_PREFIX) and (not kind or not nav.modifier and kind in ('turn', 'fork', 'off ramp')):
       kind = 'invalid'
@@ -403,14 +418,29 @@ class NavigationCard:
     distance = ('Arrived' if nav.arrived else distance_text(nav.distance_m, state.metric) if nav.distance_known else
                 maneuver_text(nav.maneuver_type, nav.modifier))
     far = not nav.arrived and nav.distance_m > FAR_TURN_M
+    words = nav.text
+    if intent is not None:
+      # The headline shrinks to fit rather than wrap; the detail takes the instruction's lines.
+      distance, words = intent.headline, intent.detail or nav.text
+      distance_size, smallest = round(distance_size * .75), round(text_size * .75)
+      while distance_size > smallest and self.fonts.measure(distance, FontRole.BOLD, distance_size).width > width:
+        distance_size -= 2
+      far = True  # one detail line, shrunk to fit, so the lead-in has room
+      while text_size > smallest and self.fonts.measure(words, FontRole.SEMI_BOLD, text_size).width > width:
+        text_size -= 2
     y = rect.y + (8 if compact else 12)
+    if intent is not None and intent.lead:
+      # Whose move it is ("openpilot is", "openpilot wants to", "openpilot needs you to") leads the headline.
+      lead_size = 16 if compact else 28
+      self.fonts.draw(intent.lead, FontRole.SEMI_BOLD, lead_size, x, y, self._fade(rl.Color(*(edge or (200, 186, 240)), 255)))
+      y += lead_size + (1 if compact else 2)
     self.fonts.draw(distance, FontRole.BOLD, distance_size, x, y, self._fade(rl.WHITE))
     mark = 18 if compact else 30
     mark_x, mark_y = rect.x + rect.width - padding - mark, y + (distance_size - mark) / 2
     if x + self.fonts.measure(distance, FontRole.BOLD, distance_size).width + mark / 2 < mark_x:
       _source_mark(nav.key[0].startswith(PHONE_SOURCE_PREFIX), mark_x, mark_y, mark)
     y += distance_size + (2 if compact else 4)
-    lines = self._lines(nav.text, width, text_size, max_lines=1 if far or lanes else 2)
+    lines = self._lines(words, width, text_size, max_lines=1 if far or lanes else 2)
     for i, text in enumerate(lines):
       self.fonts.draw(text, FontRole.SEMI_BOLD, text_size, x, y + i * (text_size + 2), self._fade(rl.Color(222, 214, 244, 255)))
     if nav.arrived:

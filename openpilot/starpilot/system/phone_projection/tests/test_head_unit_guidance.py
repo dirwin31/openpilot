@@ -115,6 +115,18 @@ def test_lanes_pick_the_side_of_an_unsided_fork(unit):
   assert g.lane_side([{'highlighted': True}, {'highlighted': True}]) == ''  # every lane: no side
 
 
+def test_android_lanes_reach_the_handoff(unit):
+  guidance, path = unit
+  guidance.handle(g.NAV_STATUS, field(1, g.STATUS_ACTIVE))
+  guidance.handle(g.NAV_STATE, state(29, 'I-15 S', [[(1, False)], [(1, False)], [(1, False), (3, True)], [(3, True)]]))
+  phone = read_phone_navigation(time.monotonic_ns(), path)
+  assert phone['lanes'] == [{'active': False, 'directions': ['straight'], 'activeDirection': ''},
+                            {'active': False, 'directions': ['straight'], 'activeDirection': ''},
+                            {'active': True, 'directions': ['straight', 'right'], 'activeDirection': 'right'},
+                            {'active': True, 'directions': ['right'], 'activeDirection': 'right'}]
+  assert g.wire_lanes([]) == []
+
+
 def test_distance_and_totals_update_with_new_sequences(unit):
   guidance, path = unit
   guidance.handle(g.NAV_STATUS, field(1, g.STATUS_ACTIVE))

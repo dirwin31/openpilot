@@ -24,6 +24,8 @@ DESCRIPTIONS = {
   'DisengageOnAccelerator': 'When enabled, pressing the accelerator pedal will disengage openpilot.',
   'TurnByTurn:large': 'Shows the next maneuver on the comma screen without changing the StarPort layout.',
   'TurnByTurn:compact': 'Shows the next maneuver on the comma screen without changing the StarPort layout.',
+  'TurnByTurnIntents': 'Turns the turn-by-turn card into an intents card that says what the car is doing or what to do next, ' +
+                       'like "Move right for Exit 76B". Set it to With phone screen to use it only while the phone shares the comma or car screen.',
   'TurnByTurnAutoHide': 'Keeps turn-by-turn as a small nav icon on the comma screen until a turn, maneuver or lane change is coming up.',
   'TurnByTurnPopout': 'Chooses what opens from the nav icon when a turn is coming up: the full card or a compact arrow and distance.',
   'ReduceMotion': 'Reduces interface animations for a steadier display.',

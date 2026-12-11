@@ -4,8 +4,6 @@ import re
 
 from openpilot.starpilot.navigation.wire import is_iphone_navigation, is_phone_navigation
 
-from openpilot.starpilot.navigation.wire import is_iphone_navigation, is_phone_navigation
-
 ARRIVED_DISPLAY_M = 10.0   # this close to the final "arrive" maneuver, the card reads "Arrived"
 EXIT_NUMBER = re.compile(r'\bexits?\s+(\d{1,3}[A-Za-z]?(?:-[A-Za-z])?)\b', re.IGNORECASE)
 
@@ -30,6 +28,9 @@ class NavigationDisplay:
   exit: str = ''                                   # the highway exit number in the instruction, or ''
   route: tuple = field(default=(), compare=False)  # ((latitude, longitude), ...) of the whole route
   waiting: bool = False
+  lane_change: str = ''              # openpilot's lane change: '', 'pre', 'starting' or 'finishing'
+  lane_change_side: str = ''         # 'left', 'right' or ''
+  blindspots: tuple = (False, False)  # (left, right)
 
 
 _route_cache: tuple = ((), ())

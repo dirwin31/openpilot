@@ -1474,6 +1474,15 @@ export const OnroadLayoutPage = {
       this.state.notice = ''
       showDraftChange()
     },
+    setNavIntents(value) {
+      if (!this.editable || this.projection || this.state.drag || this.state.layerDrag || !['', 'phone', 'always'].includes(value)) return
+      const before = clone(this.state.draft)
+      if (value) this.state.draft.navIntents = value
+      else delete this.state.draft.navIntents
+      this.recordChange(before)
+      this.state.notice = ''
+      showDraftChange()
+    },
     setNavPopout(value) {
       if (this.state.profile !== 'compact' || !this.editable || this.projection || this.state.drag || this.state.layerDrag || !['card', 'pill'].includes(value)) return
       const before = clone(this.state.draft)

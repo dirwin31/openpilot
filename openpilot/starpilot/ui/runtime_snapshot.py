@@ -86,6 +86,28 @@ def _clock_pair(mono_clock: Callable[[], int], boot_clock: Callable[[], int]) ->
   return after, boot, boot - ((before + after) // 2)
 
 
+LANE_CHANGE_PHASES = {'preLaneChange': 'pre', 'laneChangeStarting': 'starting', 'laneChangeFinishing': 'finishing'}
+
+
+def navigation_lane_change(model, car) -> dict:
+  """openpilot's lane change and the blind spots, for the navigation card's intents mode. Display only."""
+  result = {}
+  try:
+    meta = model.meta
+    phase = LANE_CHANGE_PHASES.get(str(meta.laneChangeState).split('.')[-1], '')
+    side = str(meta.laneChangeDirection).split('.')[-1]
+    if phase and side in ('left', 'right'):
+      result.update(lane_change=phase, lane_change_side=side)
+  except (AttributeError, TypeError, ValueError):
+    pass
+  try:
+    if car is not None and getattr(car, 'canValid', False) and not getattr(car, 'canTimeout', True):
+      result['blindspots'] = (bool(car.leftBlindspot), bool(car.rightBlindspot))
+  except (AttributeError, TypeError, ValueError):
+    pass
+  return result
+
+
 def _message_at_age(sm: Any, service: str, now_ns: int, after_frame: int, max_age_ns: int,
                     *, recv_now_ns: int | None = None) -> Any | None:
   try:
@@ -562,6 +584,8 @@ class RuntimeSnapshotAdapter:
       from openpilot.starpilot.navigation.intent import turn_cue
       cue = turn_cue(sm, ui.CP, now_ns) if ui.CP is not None else ''
       displayed_navigation = replace(displayed_navigation, cue=cue) if cue else displayed_navigation
+    if displayed_navigation is not None:
+      displayed_navigation = replace(displayed_navigation, **navigation_lane_change(display_model, display_car))
 
 
     long_active = bool(control.longActive) if control is not None else False
