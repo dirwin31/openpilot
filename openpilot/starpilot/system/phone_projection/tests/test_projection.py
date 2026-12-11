@@ -650,3 +650,36 @@ def test_carplay_prompts_spoken_on_the_media_stream_use_the_guidance_channel():
   assert [v["to"] for n, v in events if n == "audio_route"] == writes
   runner.on_audio_stopped("media")
   assert stops == ["carplay-media", "carplay-speech"]
+
+
+def test_phone_song_merges_partial_updates_and_a_new_title_drops_the_old_details():
+  from openpilot.starpilot.system.phone_projection.runtime import NowPlayingState
+  state = NowPlayingState(clock=lambda: 100.0)
+  assert state.raw("CarPlay") is None
+  state.update(title="Song", artist="Band", album="Record", durationMs=200000)
+  state.update(status="playing", elapsedMs=5000)
+  assert state.raw("CarPlay") == {"title": "Song", "artist": "Band", "album": "Record", "durationMs": 200000,
+                                  "status": "playing", "elapsedMs": 5000, "at": 100000, "device": "CarPlay"}
+  state.update(title="Next")
+  assert state.raw("CarPlay") == {"title": "Next", "status": "playing", "device": "CarPlay"}
+  state.clear()
+  assert state.raw("CarPlay") is None
+
+
+def test_now_playing_buttons_reach_projectiond_on_the_touch_socket():
+  import os
+  import tempfile
+  from openpilot.starpilot.system.phone_projection import ipc
+  path = os.path.join(tempfile.mkdtemp(dir="/tmp"), "t.sock")  # AF_UNIX paths are short; pytest's tmp_path is too long on macOS
+  receiver = ipc.TouchReceiver(path)
+  try:
+    ipc.send_media("next", path)
+    ipc.send_media("seek", path)  # not a phone screen control: never sent
+    sender = ipc.TouchSender(path)
+    sender.send(ipc.Touch("down", 0, 0.5, 0.5))
+    sender.close()
+    got = []
+    touches = receiver.drain(on_media=got.append)
+    assert got == ["next"] and [t.kind for t in touches] == ["down"]
+  finally:
+    receiver.close()

@@ -6,7 +6,8 @@ import threading
 import time
 
 from openpilot.starpilot.system.phone_projection.android.session import (
-  HeadUnitConfig, HeadUnitSession, POINTER_DOWN, POINTER_UP, TOUCH_CANCEL, TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP)
+  KEY_NEXT, KEY_PAUSE, KEY_PLAY, KEY_PLAY_PAUSE, KEY_PREVIOUS, HeadUnitConfig, HeadUnitSession, POINTER_DOWN, POINTER_UP,
+  TOUCH_CANCEL, TOUCH_DOWN, TOUCH_MOVE, TOUCH_UP)
 from openpilot.starpilot.system.phone_projection.android.wireless import WirelessSetup
 from openpilot.starpilot.system.phone_projection.bluez import android_candidates
 from openpilot.starpilot.system.phone_projection.guidance import HeadUnitGuidance
@@ -14,13 +15,14 @@ from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog
 from openpilot.starpilot.system.phone_projection.ipc import Touch
 from openpilot.starpilot.system.phone_projection.microphone import MicrophoneFeed
 from openpilot.starpilot.system.phone_projection.layout import android_crop, android_density, android_margins, android_mode
-from openpilot.starpilot.system.phone_projection.runtime import HOTSPOT_ADDRESS, Context, TouchTracker, hotspot
+from openpilot.starpilot.system.phone_projection.runtime import HOTSPOT_ADDRESS, Context, NowPlayingState, TouchTracker, hotspot
 from openpilot.starpilot.system.phone_projection.video import ANDROID_STREAM, VideoPipe
 
 AAP_PORT = 5288
 RETRY_SECONDS = 10.0
 WAKE_SECONDS = 30.0
 ACCEPT_SECONDS = 30.0
+MEDIA_KEYS = {"play_pause": KEY_PLAY_PAUSE, "play": KEY_PLAY, "pause": KEY_PAUSE, "next": KEY_NEXT, "previous": KEY_PREVIOUS}
 
 
 class AndroidAutoRunner:
@@ -44,6 +46,7 @@ class AndroidAutoRunner:
     self.setup: WirelessSetup | None = None
     self.listener: socket.socket | None = None
     self.touches = TouchTracker()
+    self.track = NowPlayingState()
     self.lock = threading.Lock()
     self.connection_lock = threading.Lock()
     self.woken: dict[str, float] = {}
@@ -245,6 +248,23 @@ class AndroidAutoRunner:
       guidance = self.guidance
     guidance.handle(kind, data)
 
+  def on_playback_status(self, session, status: str, seconds: int | None) -> None:
+    if self.session is session:
+      self.track.update(status=status, elapsedMs=seconds * 1000 if isinstance(seconds, int) else None)
+
+  def on_playback_metadata(self, session, title: str, artist: str, album: str, seconds: int | None) -> None:
+    if self.session is session and title:
+      self.track.update(title=title, artist=artist, album=album, durationMs=seconds * 1000 if seconds else None)
+
+  def now_playing(self) -> dict | None:
+    """The phone's song for the now-playing card while it is the music source."""
+    return self.track.raw("Android Auto")
+
+  def media(self, action: str) -> None:
+    session, code = self.session, MEDIA_KEYS.get(action)
+    if session is not None and code is not None:
+      session.send_key(code)
+
   def on_microphone(self, session, open_: bool) -> None:
     """The phone opened or closed its mic (voice, calls): feed it the comma's microphone while open."""
     with self.lock:
@@ -268,6 +288,7 @@ class AndroidAutoRunner:
       guidance, self.guidance = self.guidance, None
       trace, self.trace = self.trace, None
       microphone, self.microphone = self.microphone, None
+    self.track.clear()
     if microphone is not None:
       microphone.stop()
     if guidance is not None:

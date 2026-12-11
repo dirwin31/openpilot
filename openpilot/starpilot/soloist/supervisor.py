@@ -197,6 +197,8 @@ class Supervisor:
     self.phone_track = None
     self.phone_profile = False
     self.projection_server = False
+    self.source = 'spotify'
+    self.projection_status = None  # projectiond's status file, read for the phone screen's song
     self.pairing_profile_until = 0.0
     self.pull_at = 0.0
     self.output_available = True
@@ -232,12 +234,22 @@ class Supervisor:
       state = ('connecting' if not player['connected'] else 'waiting' if not player['loggedIn'] else
                'playing' if player['status'] == 'playing' and player['active'] else 'ready')
     phone = self.phone_prefs if self.player is not None else None
-    now_playing = (now_playing_module.from_phone(self.phone_track, device=phone.phone_name) if phone is not None
-                   else now_playing_module.from_spotify(player))
+    if self.source == 'projection':
+      now_playing = now_playing_module.from_projection(self._projection_track())
+    elif phone is not None:
+      now_playing = now_playing_module.from_phone(self.phone_track, device=phone.phone_name)
+    else:
+      now_playing = now_playing_module.from_spotify(player)
     with self.log_lock:
       log = list(self.log)[-20:]
     return {'state': state, 'message': self.message, 'daysLeft': self.days_left, 'player': player,
             'nowPlaying': now_playing, 'outputWaiting': self.waiting_for if self.player is not None else '', 'log': log}
+
+  def _projection_track(self) -> dict | None:
+    from openpilot.starpilot.system.phone_projection.ipc import StatusReader
+    if self.projection_status is None:
+      self.projection_status = StatusReader()
+    return self.projection_status.read().get('nowPlaying')
 
   def publish(self) -> None:
     try:
@@ -488,6 +500,7 @@ class Supervisor:
 
   def tick(self) -> None:
     prefs = preferences.load(self.layout)
+    self.source = prefs.source
     if self.tick_projection(prefs):
       return
     if prefs.source == 'projection':
@@ -666,6 +679,13 @@ class Supervisor:
     if command == 'status':
       return {'ok': True, 'status': self.status()}
     if command == 'control':
+      if self.source == 'projection':
+        from openpilot.starpilot.system.phone_projection import ipc as projection_ipc
+        action = request.get('action')
+        if action not in projection_ipc.MEDIA_ACTIONS or request.get('args', {}) != {}:
+          return {'ok': False, 'error': 'Use the phone screen for that control'}
+        projection_ipc.send_media(action)
+        return {'ok': True}
       phone_prefs = self.phone_prefs
       if phone_prefs is not None:
         action = request.get('action')
