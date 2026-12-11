@@ -7,6 +7,7 @@ from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.ui_state import ui_state, live_params
 from openpilot.starpilot.software.preferences import AUTOMATIC_DOWNLOADS, automatic_downloads
 from openpilot.starpilot.ui.brand import home_description
+from openpilot.starpilot.ground_control import available as ground_control_available, launch as ground_control_launch
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, trn
 from openpilot.system.ui.widgets import Widget, DialogResult
@@ -88,6 +89,9 @@ class SoftwareLayout(Widget):
     self._uninstall_btn = button_item(lambda: tr("Uninstall"), lambda: tr("UNINSTALL"),
                                       callback=self._on_uninstall, enabled=ui_state.is_offroad)
 
+    ground_control = button_item(lambda: tr("Ground Control"), lambda: tr("OPEN"),
+                                 callback=ground_control_launch, enabled=ui_state.is_offroad)
+    ground_control.set_visible(ground_control_available)
     self._scroller = self._child(Scroller([
       self._onroad_label,
       self._version_item,
@@ -98,6 +102,7 @@ class SoftwareLayout(Widget):
       self._conflict_btn,
       self._rollback_btn,
       self._branch_btn,
+      ground_control,
       self._uninstall_btn,
       button_item(lambda: tr("Error Log"), lambda: tr("VIEW"), callback=self._on_error_log),
     ], line_separator=True, spacing=0))

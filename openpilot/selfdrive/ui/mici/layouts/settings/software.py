@@ -12,6 +12,7 @@ from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog
 from openpilot.selfdrive.ui.ui_state import ui_state, live_params
 from openpilot.starpilot.ui.brand import DISPLAY_VERSION
+from openpilot.starpilot.ground_control import available as ground_control_available, launch as ground_control_launch
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.scroller import NavScroller
@@ -294,6 +295,10 @@ class SoftwareLayoutMici(NavScroller):
     from openpilot.starpilot.ui.software_update import NativeSoftwareUpdate
     direct_update = NativeSoftwareUpdate(ui_state.is_offroad)
     check_update_btn = CheckUpdateButton()
+    ground_control = BigButton(tr("Ground Control"))
+    ground_control.set_visible(ground_control_available)
+    ground_control.set_enabled(ui_state.is_offroad)
+    ground_control.set_click_callback(ground_control_launch)
     self._scroller.add_widgets([
       SoftwareInfoLayoutMici(),
       check_update_btn,
@@ -302,5 +307,6 @@ class SoftwareLayoutMici(NavScroller):
       DirectUpdateButton(direct_update, "rollback"),
       InstallUpdateButton(),
       TargetBranchButton(check_update_btn),
+      ground_control,
       uninstall_openpilot_btn,
     ])
