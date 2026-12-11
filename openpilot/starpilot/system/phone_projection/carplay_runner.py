@@ -14,10 +14,11 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from openpilot.starpilot.system.carplay.airplay.info import ReceiverConfig
+from openpilot.starpilot.system.carplay.airplay.info import MEDIA_KEYS, ReceiverConfig
 from openpilot.starpilot.system.carplay.airplay.pairing import PairingStore
 from openpilot.starpilot.system.carplay.airplay.session import AirPlayServer, avcc_to_annexb
 from openpilot.starpilot.system.carplay.iap2.control import Identification, WirelessControl, WirelessEndpoint
+from openpilot.starpilot.system.carplay.iap2.now_playing import NOW_PLAYING_UPDATE, parse_update
 from openpilot.starpilot.system.carplay.iap2.session import Iap2Session
 from openpilot.starpilot.system.carplay.iap2.tunnel import TunnelLink
 from openpilot.starpilot.system.carplay.mfi import MfiIdentity
@@ -27,7 +28,7 @@ from openpilot.starpilot.system.phone_projection.guidance import LANE_GUIDANCE, 
 from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog
 from openpilot.starpilot.system.phone_projection.ipc import Touch
 from openpilot.starpilot.system.phone_projection.layout import carplay_size, carplay_width_mm
-from openpilot.starpilot.system.phone_projection.runtime import HOTSPOT_ADDRESS, STATE_DIR, Context, TouchTracker, hotspot
+from openpilot.starpilot.system.phone_projection.runtime import HOTSPOT_ADDRESS, STATE_DIR, Context, NowPlayingState, TouchTracker, hotspot
 from openpilot.starpilot.system.phone_projection.video import CARPLAY_STREAM, VideoPipe
 
 AIRPLAY_PORT = 7000
@@ -142,6 +143,7 @@ class CarPlayRunner:
     self.trace_factory = GuidanceLog
     self.pipe: VideoPipe | None = None
     self.touches = TouchTracker()
+    self.track = NowPlayingState()
     self.speaking = False
     self.audio_routes: dict[str, str] = {}
     self.lock = threading.Lock()
@@ -340,6 +342,9 @@ class CarPlayRunner:
     trace = self.trace
     if trace is not None:
       trace.raw(frame.message_id, frame.payload)
+    if frame.message_id == NOW_PLAYING_UPDATE:
+      self.track.update(**parse_update(frame.payload))
+      return
     if frame.message_id not in (ROUTE_GUIDANCE_UPDATE, ROUTE_GUIDANCE_MANEUVER_UPDATE, LANE_GUIDANCE):
       return
     with self.lock:
@@ -349,7 +354,17 @@ class CarPlayRunner:
       guidance = self.guidance
     guidance.handle_frame(frame.message_id, frame.payload)
 
+  def now_playing(self) -> dict | None:
+    """The iPhone's song for the now-playing card while it is the music source."""
+    return self.track.raw("CarPlay")
+
+  def media(self, action: str) -> None:
+    session, index = self.session, MEDIA_KEYS.get(action)
+    if session is not None and index is not None:
+      session.send_media_key(index)
+
   def _end_tunnel(self) -> None:
+    self.track.clear()
     with self.lock:
       tunnel, self.tunnel = self.tunnel, None
       guidance, self.guidance = self.guidance, None

@@ -683,3 +683,22 @@ def test_now_playing_buttons_reach_projectiond_on_the_touch_socket():
     assert got == ["next"] and [t.kind for t in touches] == ["down"]
   finally:
     receiver.close()
+
+
+def test_carplay_now_playing_frames_fill_the_card_and_its_buttons_press_media_keys():
+  from openpilot.starpilot.system.carplay.iap2.now_playing import NOW_PLAYING_UPDATE
+  from openpilot.starpilot.system.carplay.iap2.wire import Body, Frame
+  from openpilot.starpilot.system.phone_projection.carplay_runner import CarPlayRunner
+  from openpilot.starpilot.system.phone_projection.runtime import NowPlayingState
+  runner = CarPlayRunner.__new__(CarPlayRunner)
+  runner.track, runner.trace, runner.session = NowPlayingState(clock=lambda: 1.0), None, None
+  song = Body().group(0, Body().string(1, "Song").string(12, "Band")).group(1, Body().u8(0, 2).u32(1, 1000))
+  runner._route_frame(Frame.build(NOW_PLAYING_UPDATE, song))
+  assert runner.now_playing() == {"title": "Song", "artist": "Band", "status": "paused", "elapsedMs": 1000, "at": 1000,
+                                  "device": "CarPlay"}
+  pressed = []
+  runner.media("next")  # no session yet: nothing to send to
+  runner.session = type("Session", (), {"send_media_key": lambda self, index: pressed.append(index)})()
+  runner.media("next")
+  runner.media("seek")
+  assert pressed == [4]

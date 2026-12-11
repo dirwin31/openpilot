@@ -9,7 +9,7 @@ import threading
 import time
 
 from openpilot.starpilot.system.carplay.airplay.crypto import FrameCipher, hkdf, nonce64, open_
-from openpilot.starpilot.system.carplay.airplay.info import (MAIN_UUID, STREAM_MAIN_SCREEN, TOUCH_HID_UID, ReceiverConfig,
+from openpilot.starpilot.system.carplay.airplay.info import (MAIN_UUID, MEDIA_HID_UID, STREAM_MAIN_SCREEN, TOUCH_HID_UID, ReceiverConfig,
                                                              info_plist, touch_report)
 from openpilot.starpilot.system.carplay.airplay.pairing import PairSetup, PairVerify, PairingStore, auth_setup
 
@@ -628,6 +628,12 @@ class AirPlaySession:
     """contacts: (slot, x, y, down) in CarPlay pixels."""
     return self.send_command({"type": "hidSendReport", "uuid": format(TOUCH_HID_UID, "x"),
                               "hidReport": touch_report(contacts)})
+
+  def send_media_key(self, index: int) -> bool:
+    """Press and release one of the media HID device's keys (its descriptor's usage index, 1-6)."""
+    uuid = format(MEDIA_HID_UID, "x")
+    pressed = self.send_command({"type": "hidSendReport", "uuid": uuid, "hidReport": bytes([index])})
+    return self.send_command({"type": "hidSendReport", "uuid": uuid, "hidReport": b"\x00"}) and pressed
 
   def send_iap(self, data: bytes) -> bool:
     return self.send_command({"type": "iAPSendMessage", "params": {"data": data}})
