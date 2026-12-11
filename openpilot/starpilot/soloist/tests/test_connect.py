@@ -234,6 +234,26 @@ def test_phone_source_never_runs_soloist(tmp_path, monkeypatch):
   assert sup.status()['state'] == 'no_phone'
 
 
+def test_phone_screen_source_never_runs_soloist_or_the_bluetooth_relay(tmp_path, monkeypatch):
+  layout = Layout(tmp_path / 'soloist')
+  ready_layout(layout, monkeypatch)
+  monkeypatch.setattr(supervisor, '_kill_group', lambda _p: None)
+  monkeypatch.setattr(supervisor, 'projection_audio_requested', lambda path=None: False)
+  spawned = []
+  sup, now = make_supervisor(layout, spawned)
+  sup.tick()
+  client = sup.client
+  assert any('soloist' in process.argv[0] for process in spawned)
+  supervisor.preferences.save(supervisor.preferences.Preferences(source='projection', output='test'), layout)
+  spawned.clear()
+  for _ in range(5):
+    now[0] += 60
+    sup.tick()
+  assert client.stopped and sup.client is None and sup.player is None and sup.server is None
+  assert not spawned
+  assert sup.status()['state'] == 'projection_idle'
+
+
 def test_phone_page_never_shows_the_spotify_speaker(tmp_path, monkeypatch):
   layout = Layout(tmp_path / 'soloist')
   ready_layout(layout, monkeypatch)

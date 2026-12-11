@@ -1,6 +1,8 @@
 """Galaxy settings for the phone screen: CarPlay or Android Auto beside the comma's own view."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from openpilot.starpilot.system.phone_projection import settings as projection_settings
 from openpilot.starpilot.system.phone_projection.ipc import StatusReader
 
@@ -58,7 +60,18 @@ def snapshot(reader: StatusReader | None = None, root=projection_settings.ROOT, 
           "carOn": status.get("carOn") if isinstance(status.get("carOn"), bool) else None}
 
 
-def save(payload, root=projection_settings.ROOT, *, offroad=False, on_side=None, paired=None) -> dict:
+def _leave_music_source(music_layout=None) -> None:
+  """Keeping audio on the phone ends the phone screen as the music source, so the Music Source page stays true."""
+  from openpilot.starpilot.soloist import preferences
+  try:
+    current = preferences.load(music_layout)
+    if current.source == 'projection':
+      preferences.save(replace(current, source='spotify'), music_layout)
+  except (OSError, ValueError):
+    pass
+
+
+def save(payload, root=projection_settings.ROOT, *, offroad=False, on_side=None, paired=None, music_layout=None) -> dict:
   """Apply one settings change; on_side(side) moves the saved split layouts when the phone changes sides."""
   if not isinstance(payload, dict):
     raise ValueError("Expected phone screen settings.")
@@ -107,6 +120,8 @@ def save(payload, root=projection_settings.ROOT, *, offroad=False, on_side=None,
     raise ValueError("Nothing to change.")
   moved_side = "side" in changes and changes["side"] != projection_settings.load(root).side
   projection_settings.update(root, **changes)
+  if changes.get("audio") == "phone":
+    _leave_music_source(music_layout)
   if moved_side and on_side is not None:
     on_side(changes["side"])
   if "enabled" in changes:

@@ -12,6 +12,7 @@ ADDRESS = re.compile(r'^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$')
 NAME = re.compile(r'^[^\x00-\x1f\x7f]{1,40}$')
 CACHE_CHOICES = (100, 256, 512, 1024)
 OUTPUTS = ('bluetooth', 'starport', 'test')
+SOURCES = ('spotify', 'phone', 'projection')  # projection: CarPlay or Android Auto audio over the phone screen's Wi-Fi link
 MUTE_MAX = 1.5
 
 
@@ -68,7 +69,7 @@ def validated(values: dict) -> Preferences:
   if address and not ADDRESS.fullmatch(address):
     raise ValueError('Invalid Bluetooth address')
   output_name = prefs.output_name.strip()[:80] if isinstance(prefs.output_name, str) else ''
-  if prefs.source not in ('spotify', 'phone'):
+  if prefs.source not in SOURCES:
     raise ValueError('Unknown music source')
   phone = prefs.phone_address.upper() if isinstance(prefs.phone_address, str) else ''
   if phone and not ADDRESS.fullmatch(phone):
