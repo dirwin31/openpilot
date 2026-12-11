@@ -147,11 +147,8 @@ def test_map_ops_draw_major_roads_last_and_alignment_eases_onto_the_model_road()
   anchor = bm.Anchor(0.0, 0.0, 1.0, ((MOTORWAY, line), (STREET, line + 20.0)), bm.segments_of([(MOTORWAY, line)]))
   cells = ber._map_cells(anchor)
   assert cells.layers[-1][0] == MOTORWAY, 'major roads draw last'
-  fills = [(c, layer) for c, layer in cells.layers if c < ber.MAP_EDGE_KEY]
-  curbs = [c for c, _ in cells.layers if c >= ber.MAP_EDGE_KEY]
-  assert sum(len(layer) for _, layer in fills) == len(cells.centres) + 1, 'one strip per cell and class'
-  assert sorted(curbs) == sorted(ber.MAP_EDGE_KEY + c for c, _ in fills), 'each class has its curb layer'
-  assert cells.layers.index(next(x for x in cells.layers if x[0] < ber.MAP_EDGE_KEY)) == len(curbs), 'curbs under all asphalt'
+  assert [c for c, _ in cells.layers] == [STREET, MOTORWAY], 'ground roads use one fill apiece'
+  assert len(cells.calls) == len(cells.centres) + 1, 'one strip per cell and class'
   assert [key for *_, key in cells.calls] == [c for c, layer in cells.layers for _ in layer], 'flat calls keep the draw order'
   assert len(cells.cell_of) == len(cells.calls)
   view, _ = _renderer_with_scene()
@@ -309,6 +306,37 @@ def test_the_road_the_car_is_on_is_highlighted_while_the_map_shows(monkeypatch):
   assert alpha == pytest.approx(235) and rgb != ber.ROAD, 'eased with the map fading in'
   view._map_road = (-1, 0)
   assert view._own_road_fill() == (ber.ROAD, 215), 'a road of unknown class keeps the plain fill'
+
+
+def test_the_matched_map_replaces_model_road_edges_but_keeps_lane_lines(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _draw_ops, _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  monkeypatch.setattr(ber, '_software', lambda: False)
+  view.road_fill = True
+
+  def colors(ops):
+    return [(op[3].r, op[3].g, op[3].b, op[3].a) for op in _draw_ops(ops)]
+
+  reference = view._reference(720.0, view.config.x_max)
+  road = view._road_draw(view.scene, reference)
+  edge_rgb = (150, 158, 176)
+  assert road.road and any(rgba[:3] == edge_rgb for rgba in colors(road.lines))
+
+  line = np.array([[-50.0, 0.0], [150.0, 0.0]])
+  lines = ((MOTORWAY, line),)
+  anchor = bm.Anchor(0.0, 0.0, 1.0, lines, bm.segments_of(lines), seg_class=np.array([MOTORWAY], np.int8))
+  view._map_alignment(view.scene, [(anchor, (0.0, 0.0, 0.0))])
+  view._map_vis = 1.0
+  fused = view._road_draw(view.scene, reference)
+  assert not fused.road
+  assert 0 < len(fused.lines) < len(road.lines)
+  assert colors(fused.lines) == [rgba for rgba in colors(road.lines) if rgba[:3] != edge_rgb]
+  assert view._road_draw(view.scene, reference) is fused
+
+  view._map_alignment(view.scene, [(anchor, (0.0, -100.0, 0.0))])
+  fallback = view._road_draw(view.scene, reference)
+  assert fallback.road and colors(fallback.lines) == colors(road.lines)
 
 
 def test_the_cars_level_counts_its_own_road_rising_onto_a_bridge_ahead():

@@ -22,26 +22,11 @@ import numpy as np
 
 @dataclass(frozen=True)
 class BirdsEyeConfig:
-  """What the view shows and how steeply it looks down.
-
-  - x_min -6.9: the ground 6.9 m behind the camera is the bottom edge, so the whole ego car (rear bumper at
-    -3.1 m) and its shadow sit above it.
-  - x_max 102: the highway preset, not a ceiling. The renderer zooms this config (zoomed_config) between
-    ZOOM_NEAR_X_MAX and far_x_max (ZOOM_FAR_X_MAX, 120 m) to keep a radar lead on screen, and its sample_grid
-    spans that widest zoom.
-  - pitch 32, fov 42: the edge rays are 53 and 11 degrees below the horizon, so the horizon is never in view and
-    the far end of the road is drawn about a quarter as wide as the road beside the car. At the highway preset the
-    camera is 25 m up and 26 m behind; at the city preset 12 m up and 16 m behind.
-  - top_inset 0.1: x_max is drawn a tenth of the widget's height below its top edge (far_edge_y), not on it, so the
-    road stops short of the top; the picture is framed in the rest and keeps its proportions.
-  - These replace pitch 36 with x_min -7 and presets of 36 / 80 m: the camera tilted up 4 degrees and lowered so
-    that the ego car keeps its size and place on screen (within 0.1 % of the view height) at every speed while the
-    top edge reaches 27 % further.
-  """
+  """Ground coverage and camera angle for the chase view."""
   x_min: float = -5.0          # meters of ground behind the device shown at the bottom edge
   x_max: float = 150.0         # meters ahead at the top edge
-  pitch: float = 27.0          # degrees the camera looks below the horizon
-  fov: float = 42.0            # vertical field of view, degrees
+  pitch: float = 21.5          # degrees the camera looks below the horizon
+  fov: float = 26.0            # vertical field of view, degrees
   sample_step: float = 1.5     # meters between resampled line points near the car
   top_inset: float = 0.1       # share of the widget height left above the far edge, so the road stops short of the top
 

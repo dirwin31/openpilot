@@ -13,7 +13,7 @@ RECT = SimpleNamespace(x=100.0, y=50.0, width=520.0, height=650.0)
 
 
 # The speed/lead zoom is off by default (fixed camera); these tests turn it on, on the config it was tuned for.
-SPEED_ZOOM_CONFIG = bem.BirdsEyeConfig(x_min=-6.9, x_max=102.0, pitch=32.0)
+SPEED_ZOOM_CONFIG = bem.BirdsEyeConfig(x_min=-6.9, x_max=102.0, pitch=32.0, fov=42.0)
 
 
 def test_the_ground_at_x_min_is_the_bottom_edge_and_at_x_max_the_far_edge_below_the_top():
