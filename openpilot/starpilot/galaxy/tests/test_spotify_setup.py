@@ -178,6 +178,17 @@ def test_routes_round_trip(api, monkeypatch):
   assert request('POST', '/api/spotify/control', json.dumps({'action': 'pause'}), cookie=cookie)[0] == 409  # not running
 
 
+def test_phone_screen_source_routes_projection_audio_over_wifi_while_chosen(owner, tmp_path):
+  from openpilot.starpilot.system.phone_projection import settings as projection_settings
+  setup, state, _, _ = owner
+  setup.projection_root = tmp_path / 'phone_projection'
+  state['parked'] = False  # a playback choice, so it works while driving
+  assert setup.save_preferences(SESSION, {'source': 'projection'})['preferences']['source'] == 'projection'
+  assert projection_settings.load(setup.projection_root).audio == 'music'
+  setup.save_preferences(SESSION, {'source': 'spotify'})
+  assert projection_settings.load(setup.projection_root).audio == 'phone'
+
+
 def test_phone_source_requires_park_and_a_paired_device_without_spotify(owner):
   setup, state, layout, _ = owner
   state['parked'] = False

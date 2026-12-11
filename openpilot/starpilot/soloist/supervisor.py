@@ -443,7 +443,7 @@ class Supervisor:
 
   def _spotify_takes_over(self, prefs: preferences.Preferences) -> bool:
     """Spotify gets the audio server once it can start right away; the phone's streams then mix into its server."""
-    return (prefs.source != 'phone' and self.layout.enabled_flag.exists() and self.clock() >= self.retry_at
+    return (prefs.source == 'spotify' and self.layout.enabled_flag.exists() and self.clock() >= self.retry_at
             and self.network() and self.desired()[2] is not None)
 
   def tick_projection(self, prefs: preferences.Preferences) -> bool:
@@ -478,9 +478,20 @@ class Supervisor:
       self._set('projection_waiting', str(error))
     return True
 
+  def tick_projection_source(self) -> None:
+    """Phone screen as the music source: Spotify and the Bluetooth relay stay off until the phone sends audio."""
+    if self.player is not None or self.server is not None or self.phone_prefs is not None:
+      self.stop_children()
+    elif self.phone_profile and self.clock() >= self.pairing_profile_until:
+      self._release_profile()
+    self._set('projection_idle', 'Waiting for CarPlay or Android Auto audio.')
+
   def tick(self) -> None:
     prefs = preferences.load(self.layout)
     if self.tick_projection(prefs):
+      return
+    if prefs.source == 'projection':
+      self.tick_projection_source()
       return
     if prefs.source == 'phone':
       self.tick_phone(prefs)

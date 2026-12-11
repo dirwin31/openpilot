@@ -98,6 +98,10 @@ const STATE_TEXT = {
 }
 
 export function serviceLabel(setup) {
+  if (setup?.preferences?.source === "projection") {
+    const service = setup.service
+    return service?.state?.startsWith("projection") && service.message ? service.message : "Waiting for CarPlay or Android Auto audio."
+  }
   if (!setup?.enabled) return "Off"
   const service = setup.service
   if (!service) return "Starting…"
@@ -298,6 +302,13 @@ export const SpotifyPage = {
       return !!prefs && (["test", "starport"].includes(prefs.output) || ADDRESS.test(prefs.outputAddress))
     },
     phoneSource() { return this.setup?.preferences.source === "phone" },
+    projectionSource() { return this.setup?.preferences.source === "projection" },
+    sourceDesc() {
+      if (this.projectionSource) return "CarPlay or Android Auto sends its audio to the comma over Wi-Fi. No Spotify install or Bluetooth music pairing is needed."
+      return this.phoneSource ? "Your phone sends music to the comma over Bluetooth. No Spotify install or API key is needed." :
+        "Spotify streams on the comma. Your phone controls playback in Spotify."
+    },
+    spotifySource() { return !!this.setup && !this.phoneSource && !this.projectionSource },
     pauseMuteLabel() { return muteLabel(this.pauseDraft ?? this.setup?.preferences.pauseMute) },
     skipMuteLabel() { return muteLabel(this.skipDraft ?? this.setup?.preferences.skipMute) },
     alertVolumeValue() { return this.alertVolumeDraft ?? this.setup?.preferences.alertVolume ?? 70 },
@@ -307,6 +318,7 @@ export const SpotifyPage = {
       return this.duckLevelValue === 0 ? "Mute music while a comma alert plays." : `Lower music to ${this.duckLevelValue}% while a comma alert plays.`
     },
     setupDone() {
+      if (this.projectionSource) return this.outputChosen
       return this.phoneSource ? !!(ADDRESS.test(this.setup?.preferences.phoneAddress || "") && this.outputChosen) :
         !!(this.installed && this.setup?.keyPresent && this.outputChosen)
     },
@@ -458,7 +470,7 @@ export const SpotifyPage = {
       <GxNotice tone="danger" v-if="error && setup">{{ error }}</GxNotice>
       <GxNotice v-if="!setup" :busy="!error" :tone="error ? 'danger' : 'info'">{{ error || "Checking Spotify setup… Reconnecting automatically…" }}</GxNotice>
 
-      <GxNotice v-if="setup?.release.installed && !phoneSource" :tone="release.level === 'expired' ? 'danger' : release.level === 'soon' ? 'warn' : 'info'"
+      <GxNotice v-if="setup?.release.installed && spotifySource" :tone="release.level === 'expired' ? 'danger' : release.level === 'soon' ? 'warn' : 'info'"
         :title="release.label">
         <p>Soloist expires 90 days after Spotify builds it, regardless of when you install it.</p>
         <template v-if="release.level === 'soon' || release.level === 'expired'">
@@ -474,14 +486,15 @@ export const SpotifyPage = {
         <div class="gx-row">
           <div class="gx-row__info">
             <span class="gx-row__label">Play music from</span>
-            <span class="gx-row__desc">{{ phoneSource ? 'Your phone sends music to the comma over Bluetooth. No Spotify install or API key is needed.' : 'Spotify streams on the comma. Your phone controls playback in Spotify.' }}</span>
+            <span class="gx-row__desc">{{ sourceDesc }}</span>
           </div>
           <select class="gx-field" aria-label="Play music from" :value="setup.preferences.source || 'spotify'" :disabled="busy" @change="chooseSource">
             <option value="spotify">Spotify Connect on the comma</option>
             <option value="phone">Phone over Bluetooth</option>
+            <option value="projection">CarPlay / Android Auto over Wi-Fi</option>
           </select>
         </div>
-        <div v-if="setupDone && !phoneSource && !showSetup" class="gx-row">
+        <div v-if="projectionSource || setupDone && spotifySource && !showSetup" class="gx-row">
           <div class="gx-row__info">
             <span class="gx-row__label">Send audio to</span>
             <span class="gx-row__desc">Your car speakers through StarPort, or a paired Bluetooth car stereo or speaker that supports music.</span>
@@ -495,6 +508,14 @@ export const SpotifyPage = {
             </optgroup>
             <option value="test">Silent test (no speaker)</option>
           </select>
+        </div>
+        <div v-if="projectionSource" class="gx-row">
+          <div class="gx-row__info">
+            <span class="gx-row__label"><i class="bi bi-phone" aria-hidden="true"></i> Phone screen</span>
+            <span class="gx-row__desc">Audio from wireless CarPlay or Android Auto comes over the phone screen’s Wi-Fi link, not Bluetooth. Turn on the phone screen to use it.</span>
+            <span class="gx-row__desc" role="status">{{ statusText }}</span>
+          </div>
+          <button type="button" class="gx-btn gx-btn--tonal" @click="go('/phone-screen')"><i class="bi bi-phone" aria-hidden="true"></i> Phone Screen</button>
         </div>
         <template v-if="phoneSource">
           <div class="gx-row">
@@ -554,16 +575,16 @@ export const SpotifyPage = {
             <div class="gx-row__info">
               <span class="gx-row__label">Test alert</span>
               <span class="gx-row__desc">Play a sample alert through StarPort to check the alert volume and ducking level.</span>
-              <span v-if="!setup.enabled" class="gx-row__desc">Turn on {{ phoneSource ? 'Phone Audio' : 'Spotify' }} to play a test alert.</span>
+              <span v-if="!setup.enabled && !projectionSource" class="gx-row__desc">Turn on {{ phoneSource ? 'Phone Audio' : 'Spotify' }} to play a test alert.</span>
               <span v-else-if="!setup.preferences.alertVolume" class="gx-row__desc">Raise Car alert volume above 0% to play a test alert.</span>
             </div>
-            <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy || !setup.enabled || !setup.preferences.alertVolume"
+            <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy || !setup.enabled && !projectionSource || !setup.preferences.alertVolume"
               @click="feed.post('./api/spotify/test-alert', {})"><i class="bi bi-volume-up" aria-hidden="true"></i> Play test alert</button>
           </div>
         </template>
       </section>
 
-      <section v-if="setup && setupDone && !phoneSource" class="gx-card gx-settings__section" aria-labelledby="gx-spotify-now-title">
+      <section v-if="setupDone && spotifySource" class="gx-card gx-settings__section" aria-labelledby="gx-spotify-now-title">
         <div class="gx-section__header"><i class="bi bi-spotify" aria-hidden="true"></i><span id="gx-spotify-now-title" class="gx-section__title">Spotify</span>
           <span role="status" class="gx-starport-pill" :class="{ 'gx-starport-pill--ready': playing }">{{ statusText }}</span></div>
         <div class="gx-row">
@@ -606,7 +627,7 @@ export const SpotifyPage = {
         </div>
       </section>
 
-      <ol v-if="setup" v-show="phoneSource || !setupDone || showSetup" id="gx-spotify-steps" class="gx-steps">
+      <ol v-if="setup && !projectionSource" v-show="phoneSource || !setupDone || showSetup" id="gx-spotify-steps" class="gx-steps">
         <li v-if="!phoneSource" class="gx-card gx-step" :class="{ 'gx-step--done': installed }">
           <div class="gx-step__head">
             <span class="gx-step__num" aria-hidden="true"><i v-if="installed" class="bi bi-check-lg"></i><template v-else>1</template></span>
@@ -699,7 +720,7 @@ export const SpotifyPage = {
         </li>
       </ol>
 
-      <section v-if="setup && !phoneSource && (setupDone ? showSetup : setup.release.installed)" class="gx-card gx-settings__section" aria-labelledby="gx-spotify-manage-title">
+      <section v-if="spotifySource && (setupDone ? showSetup : setup.release.installed)" class="gx-card gx-settings__section" aria-labelledby="gx-spotify-manage-title">
         <div class="gx-section__header"><i class="bi bi-hdd-stack" aria-hidden="true"></i><span id="gx-spotify-manage-title" class="gx-section__title">Storage &amp; Account</span></div>
         <div class="gx-row">
           <div class="gx-row__info">
