@@ -280,3 +280,23 @@ def test_phone_page_never_shows_the_spotify_speaker(tmp_path, monkeypatch):
   sup.tick()
   assert sup.player is not None and 'soloist' not in sup.player.argv[0]
   assert sup.status()['outputWaiting'] == ''
+
+
+def test_phone_screen_source_shows_the_phone_song_and_sends_its_buttons_to_projectiond(tmp_path, monkeypatch):
+  layout = Layout(tmp_path / 'soloist')
+  ready_layout(layout, monkeypatch)
+  monkeypatch.setattr(supervisor, '_kill_group', lambda _p: None)
+  monkeypatch.setattr(supervisor, 'projection_audio_requested', lambda path=None: False)
+  supervisor.preferences.save(supervisor.preferences.Preferences(source='projection', output='test'), layout)
+  sup, _ = make_supervisor(layout, [])
+  sup.tick()
+  song = {'title': 'Song', 'artist': 'Band', 'status': 'paused', 'device': 'Android Auto'}
+  sup.projection_status = type('Reader', (), {'read': lambda self: {'nowPlaying': song}})()
+  found = sup.status()['nowPlaying']
+  assert (found['source'], found['title'], found['device']) == ('projection', 'Song', 'Android Auto')
+  sent = []
+  from openpilot.starpilot.system.phone_projection import ipc
+  monkeypatch.setattr(ipc, 'send_media', sent.append)
+  assert sup.handle({'command': 'control', 'action': 'next'}) == {'ok': True}
+  assert not sup.handle({'command': 'control', 'action': 'shuffle', 'args': {'enabled': True}})['ok']
+  assert sent == ['next']

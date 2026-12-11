@@ -34,6 +34,32 @@ class Context:
   stop: threading.Event = field(default_factory=threading.Event)
 
 
+class NowPlayingState:
+  """What the projected phone says is playing, merged from its partial updates; read by projectiond's status."""
+
+  def __init__(self, clock: Callable[[], float] = time.time):  # noqa: TID251 epoch-ms anchors, like Spotify's
+    self.clock = clock
+    self.lock = threading.Lock()
+    self.value: dict = {}
+
+  def update(self, **fields) -> None:
+    """title, artist, album, durationMs, status ('playing', 'paused' or ''), elapsedMs; None leaves a field as it was."""
+    with self.lock:
+      if fields.get("title") is not None and fields["title"] != self.value.get("title"):
+        self.value = {"status": self.value.get("status", "")}  # a new song: drop the old one's artist, album and times
+      self.value.update({key: value for key, value in fields.items() if value is not None})
+      if fields.get("elapsedMs") is not None or fields.get("status") is not None:
+        self.value["at"] = int(self.clock() * 1000)
+
+  def clear(self) -> None:
+    with self.lock:
+      self.value = {}
+
+  def raw(self, device: str) -> dict | None:
+    with self.lock:
+      return {**self.value, "device": device} if self.value.get("title") else None
+
+
 @dataclass(frozen=True)
 class Hotspot:
   ssid: str

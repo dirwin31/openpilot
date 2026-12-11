@@ -1,4 +1,4 @@
-"""One small now-playing snapshot for the car screen, from Spotify or from a phone's Bluetooth player."""
+"""One small now-playing snapshot for the car screen, from Spotify, a phone's Bluetooth player or the phone screen."""
 from __future__ import annotations
 
 import json
@@ -60,6 +60,20 @@ def from_phone(props: dict | None, now_ms: int | None = None, device: str = '') 
   duration = _whole(track.get('Duration'))
   return snapshot('phone', status or '', track.get('Title'), track.get('Artist'), track.get('Album'),
                   duration if duration else None, anchor, device=device)
+
+
+def from_projection(raw: dict | None) -> dict | None:
+  """What projectiond reports for the phone screen (CarPlay or Android Auto): title, artist, album, durationMs,
+  status, elapsedMs with the epoch ms it was reported at, and the device to name."""
+  if not isinstance(raw, dict):
+    return None
+  status = raw.get('status')
+  elapsed, at = _whole(raw.get('elapsedMs')), raw.get('at')
+  anchor = None
+  if elapsed is not None and type(at) is int and at > 0:
+    anchor = {'ms': elapsed, 'at': at, 'speed': 1.0 if status == 'playing' else 0.0}
+  return snapshot('projection', status if isinstance(status, str) else '', raw.get('title'), raw.get('artist'),
+                  raw.get('album'), _whole(raw.get('durationMs')) or None, anchor, device=raw.get('device'))
 
 
 def elapsed_ms(now_playing: dict, now_ms: float | None = None) -> int:
