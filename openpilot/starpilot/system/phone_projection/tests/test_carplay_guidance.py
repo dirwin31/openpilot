@@ -130,7 +130,7 @@ def test_tunnel_link_carries_iap2_both_ways():
 
 def test_runner_carries_tunnel_guidance_to_navigation_and_ends_it_with_the_session(tmp_path):
   from openpilot.starpilot.system.phone_projection.carplay_runner import CarPlayRunner
-  from openpilot.starpilot.system.phone_projection.runtime import TouchTracker
+  from openpilot.starpilot.system.phone_projection.runtime import NowPlayingState, TouchTracker
 
   class Audio:
     def request(self, wanted):
@@ -144,6 +144,7 @@ def test_runner_carries_tunnel_guidance_to_navigation_and_ends_it_with_the_sessi
   runner.trace = GuidanceLog("iPhone", directory=tmp_path / "logs")
   runner.ctx = type("Ctx", (), {"audio": Audio(), "log": staticmethod(lambda m: None)})()
   runner.tunnel = runner.guidance = None
+  runner.track = NowPlayingState()
   runner.guidance_factory = lambda: g.CarPlayGuidance(publisher=publisher, log=lambda m: None, timer=Timer)
   runner.control = (None, None, None)  # identification never starts: the phone below sends only route updates
 

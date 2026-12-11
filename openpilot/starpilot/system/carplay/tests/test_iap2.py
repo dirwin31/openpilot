@@ -9,7 +9,7 @@ import datetime
 from openpilot.starpilot.system.carplay.iap2.control import (Identification, WirelessEndpoint, identification_information,
                                                              rejected_messages, start_session, wifi_configuration)
 from openpilot.starpilot.system.carplay.iap2.link import TUNNEL_CONFIG, LinkEngine, WIRELESS_CONFIG
-from openpilot.starpilot.system.carplay.iap2.wire import Body, CsmFramer, Frame, parse_params, read_string
+from openpilot.starpilot.system.carplay.iap2.wire import Body, CsmFramer, Frame, encode_param, parse_params, read_string
 from openpilot.starpilot.system.carplay.mfi import MfiIdentity
 
 
@@ -123,3 +123,23 @@ def test_mfi_identity_signs_raw_p256(tmp_path):
   assert len(raw) == 64
   der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
   key.public_key().verify(der, digest, ec.ECDSA(Prehashed(hashes.SHA256())))
+
+
+
+def test_now_playing_update_reads_the_iphones_song_from_a_real_frame():
+  from openpilot.starpilot.system.carplay.iap2.now_playing import parse_update
+  item = bytes.fromhex("001000015761697420666f72204d65000008000400033359000a0006416c62756d000009000c42616e6400")
+  playback = bytes.fromhex("000500000100080001000015b3")
+  payload = encode_param(0, item) + encode_param(1, playback)
+  assert parse_update(payload) == {"title": "Wait for Me", "durationMs": 209753, "album": "Album", "artist": "Band",
+                                   "status": "playing", "elapsedMs": 5555}
+  nothing = bytes.fromhex("0005000100000800040000000000050006000005000c00")  # what the iPhone sends with nothing playing
+  assert parse_update(encode_param(0, nothing)) == {"title": "", "durationMs": None, "album": "", "artist": ""}
+  assert parse_update(b"\x00\x01") == {}
+
+
+def test_media_keys_are_the_indexes_of_their_usages_in_the_media_descriptor():
+  from openpilot.starpilot.system.carplay.airplay.info import MEDIA, MEDIA_KEYS
+  usages = [MEDIA[i + 1] | MEDIA[i + 2] << 8 for i in range(len(MEDIA) - 2) if MEDIA[i] == 0x0A]
+  names = {0xB0: "play", 0xB1: "pause", 0xCD: "play_pause", 0xB5: "next", 0xB6: "previous"}
+  assert {names[u]: i for i, u in enumerate(usages) if u in names} == MEDIA_KEYS
