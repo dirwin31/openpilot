@@ -65,6 +65,10 @@ TELEPHONY = bytes([0x05, 0x0B, 0x09, 0x07, 0xA1, 0x01, 0x15, 0x00, 0x25, 0x11, 0
                    0x05, 0x07, 0x09, 0x2A, 0x75, 0x08, 0x95, 0x01, 0x81, 0x00, 0xC0])
 
 
+# Report values for MEDIA: the index of the usage in its descriptor's list (0 releases the key).
+MEDIA_KEYS = {"play": 1, "pause": 2, "play_pause": 3, "next": 4, "previous": 5}
+
+
 def hid_device(uid: int, name: str, descriptor: bytes) -> dict:
   return {"hidProductID": 1, "hidVendorID": 2, "hidCountryCode": 0, "uuid": format(uid, "x"), "name": name,
           "displayUUID": MAIN_UUID, "hidDescriptor": descriptor}
