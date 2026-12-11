@@ -305,10 +305,8 @@ MAP_SLIDE_RATE = 0.4           # m/s: and no faster sideways, so it glides rathe
 MAP_SLIDE_JUMP = 1.5           # m: a target this far from the last one (another road or lane) lifts that cap
 MAP_SLIDE_CATCH_UP = 3.0       # s: for this long
 MAP_SLIDE_X = 5.0              # m ahead: where the map's road is slid under the model's
-SLAB_LANE_PROB = 0.5           # an outer lane line the model is this sure of bounds the car's map-colored road
-SLAB_MARGIN = 0.3              # m: that road reaches this far past its outer lane lines
+SLAB_MARGIN = 0.3              # m: the car's map-colored road reaches this far past its ego lane lines
 MAP_LANE_ROOM, MAP_LANE_KEEP_ROOM = 0.75, 0.45  # lane widths of room before the edge: to add a map lane, to keep it
-SLAB_LANE_KEEP = 0.25          # and keeps an outer line it took in until the model is less sure of it than this
 SLAB_EASE = 0.3                # its sides move this share of the way to each new model frame's
 GPU_MAP_ALIGN_RATE = 0.3      # per frame: the GPU map's road catches up with the car within a few frames
 MAP_NEAR, MAP_NEAR_STEP = 80.0, 20.0  # m: segments considered when lining the map up, and how often they're re-picked
@@ -1397,7 +1395,6 @@ class BirdsEyeRenderer(Widget):
     self._map_lane_count = 0  # this frame's map segments near the car, car frame before alignment
     self._map_lock_at = -math.inf
     self._map_slide_at = -math.inf     # when _map_alignment last ran (the slide's time step)
-    self._slab_outer = (False, False)  # outer lane lines the highlighted road takes in (_steady_lane_pair)
     self._slab_sides: list | None = None
     self._map_lane_shown = (0, 0)      # extra map lane lines shown left and right (_map_lane_lines)
     self._map_slide_target = 0.0       # the lateral it last slid toward
@@ -2235,8 +2232,8 @@ class BirdsEyeRenderer(Widget):
 
   def _road_pair(self, scene, fill=(ROAD, 215)) -> list:
     """Return the edges or outer lanes bounding the model road fill. With the fill off (StarPort), still the edges
-    while the map shows (fill is then OWN_ROAD, _own_road_fill), out to the lane lines (_lane_pair): the road the car
-    is on, highlighted, so the car and its lanes stand on road rather than on the map's fixed-width ribbon alone."""
+    while the map shows (fill is then OWN_ROAD, _own_road_fill), out to the ego lane's lines (_lane_pair): the lane
+    the car is in, highlighted, so the car and its lanes stand on road rather than on the map's fixed-width ribbon alone."""
     if not self.road_fill:
       return self._steady_lane_pair(scene) if fill != (ROAD, 215) else []
     if len(scene.edges) == 2:
@@ -2245,34 +2242,24 @@ class BirdsEyeRenderer(Widget):
     return [(scene.lanes[0], lanes[0]), (scene.lanes[3], lanes[3])] if len(scene.lanes) == 4 else []
 
   @staticmethod
-  def _lane_pair(scene, outer=None) -> list:
-    """The map-colored road under the car where the fill is otherwise off: out to the outermost lane lines the model
-    is sure of (SLAB_LANE_PROB), SLAB_MARGIN beyond them and never past its road edges, so only the lanes are colored
-    and not the shoulders and gores the edges take in. Without the ego lane's own lines, the edges."""
-    lanes, probs = scene.lanes, scene.lane_probs
+  def _lane_pair(scene) -> list:
+    """The map-colored road under the car where the fill is otherwise off: the ego lane only, SLAB_MARGIN past its
+    two lines and never past the road edges. Always the ego lane, however sure the model is of its lines or the
+    outer ones, so the highlight never jumps out to a neighbouring lane or the edges and back. Without the model's
+    lane lines at all, nothing."""
+    lanes = scene.lanes
+    if len(lanes) != 4:
+      return []
     ystds = BirdsEyeRenderer._ystds(scene.lane_ystds, 4)
-    edges = scene.edges if len(scene.edges) == 2 else None
-    if len(lanes) != 4 or len(probs) < 4 or min(probs[1], probs[2]) < SLAB_LANE_PROB:
-      return list(zip(edges, BirdsEyeRenderer._ystds(scene.edge_ystds, 2), strict=True)) if edges is not None else []
-    if outer is None:
-      outer = (probs[0] >= SLAB_LANE_PROB, probs[3] >= SLAB_LANE_PROB)
-    left = 0 if outer[0] else 1
-    right = 3 if outer[1] else 2
-    a, b = lanes[left] - SLAB_MARGIN, lanes[right] + SLAB_MARGIN
-    if edges is not None:
-      a, b = np.fmax(a, edges[0]), np.fmin(b, edges[1])
-    return [(a, ystds[left]), (b, ystds[right])]
+    a, b = lanes[1] - SLAB_MARGIN, lanes[2] + SLAB_MARGIN
+    if len(scene.edges) == 2:
+      a, b = np.fmax(a, scene.edges[0]), np.fmin(b, scene.edges[1])
+    return [(a, ystds[1]), (b, ystds[2])]
 
   def _steady_lane_pair(self, scene) -> list:
-    """_lane_pair held steady from one model frame to the next: an outer lane line once taken in stays in until the
-    model's confidence in it drops below SLAB_LANE_KEEP (not as soon as it dips under SLAB_LANE_PROB), and the sides
-    ease toward each new frame's (SLAB_EASE), so the highlighted road glides wider or narrower instead of jumping
-    as the model's outer lines and edges flicker."""
-    probs = scene.lane_probs
-    if len(probs) >= 4:
-      self._slab_outer = tuple(bool(p >= SLAB_LANE_PROB or (was and p >= SLAB_LANE_KEEP))
-                               for p, was in zip((probs[0], probs[3]), self._slab_outer, strict=True))
-    pair = self._lane_pair(scene, self._slab_outer)
+    """_lane_pair held steady from one model frame to the next: its sides ease toward each new frame's (SLAB_EASE),
+    so the highlighted lane glides with the model's lines instead of shaking with them."""
+    pair = self._lane_pair(scene)
     if len(pair) != 2:
       self._slab_sides = None
       return pair
