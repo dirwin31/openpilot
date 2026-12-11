@@ -483,7 +483,7 @@ export const SpotifyPage = {
 
       <section v-if="setup" class="gx-card gx-settings__section" aria-labelledby="gx-music-source-title">
         <div class="gx-section__header"><i class="bi bi-broadcast" aria-hidden="true"></i><span id="gx-music-source-title" class="gx-section__title">Music Source</span></div>
-        <div class="gx-row">
+        <div class="gx-row gx-row--stack">
           <div class="gx-row__info">
             <span class="gx-row__label">Play music from</span>
             <span class="gx-row__desc">{{ sourceDesc }}</span>
@@ -494,7 +494,7 @@ export const SpotifyPage = {
             <option value="projection">CarPlay / Android Auto over Wi-Fi</option>
           </select>
         </div>
-        <div v-if="projectionSource || setupDone && spotifySource && !showSetup" class="gx-row">
+        <div v-if="projectionSource || setupDone && spotifySource && !showSetup" class="gx-row gx-row--stack">
           <div class="gx-row__info">
             <span class="gx-row__label">Send audio to</span>
             <span class="gx-row__desc">Your car speakers through StarPort, or a paired Bluetooth car stereo or speaker that supports music.</span>
@@ -514,8 +514,8 @@ export const SpotifyPage = {
             <span class="gx-row__label"><i class="bi bi-phone" aria-hidden="true"></i> Phone screen</span>
             <span class="gx-row__desc">Audio from wireless CarPlay or Android Auto comes over the phone screen’s Wi-Fi link, not Bluetooth. Turn on the phone screen to use it.</span>
             <span class="gx-row__desc" role="status">{{ statusText }}</span>
+            <div class="gx-row__links"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/phone-screen')"><i class="bi bi-phone" aria-hidden="true"></i> Phone Screen</button></div>
           </div>
-          <button type="button" class="gx-btn gx-btn--tonal" @click="go('/phone-screen')"><i class="bi bi-phone" aria-hidden="true"></i> Phone Screen</button>
         </div>
         <template v-if="phoneSource">
           <div class="gx-row">
