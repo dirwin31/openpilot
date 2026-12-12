@@ -62,6 +62,52 @@ def test_invalid_refresh_is_never_published(change):
   assert worker.stop.is_set() == (change == "failed")
 
 
+def test_skip_writeback_when_road_scene_is_about_to_expire(monkeypatch):
+  worker, camera = setup_phone()
+  camera.client.timestamp_eof = 2
+  now = worker.hold_until - 1_000_000
+  monkeypatch.setattr(rp, "time", SimpleNamespace(monotonic_ns=lambda: now))
+  worker._refresh(camera.client, now)
+  worker.compositor.refresh_phone.assert_not_called()
+  worker.producer.publish.assert_not_called()
+  assert worker.snapshot is None and worker.missed == 1
+
+
+@pytest.mark.parametrize("change", ["none", "replaced", "stopped", "expired", "demand"])
+def test_early_writeback_waits_and_rechecks_scene_before_publishing(monkeypatch, change):
+  worker, camera = setup_phone()
+  camera.client.timestamp_eof = 2
+  target = worker.target()
+  now = target - rp.WRITEBACK_LEAD_NS
+  monkeypatch.setattr(rp, "time", SimpleNamespace(monotonic_ns=lambda: now))
+
+  def wait(delay):
+    nonlocal now
+    worker.compositor.refresh_phone.assert_called_once()
+    worker.producer.publish.assert_not_called()
+    assert delay == rp.WRITEBACK_LEAD_NS / 1e9
+    now = target
+    if change == "replaced":
+      worker.snapshot = object()
+    elif change == "stopped":
+      worker.stop.set()
+    elif change == "expired":
+      now = worker.hold_until
+    elif change == "demand":
+      worker.producer.pending_request.return_value = None
+
+  monkeypatch.setattr(worker.condition, "wait", wait)
+  with worker.condition:
+    worker._refresh(camera.client, now, present_at=target)
+  if change == "none":
+    worker.producer.publish.assert_called_once_with(worker.request, b"picture", target, FORMAT_NV12, advance=False)
+    assert worker.readback._last == b"picture"
+  else:
+    worker.producer.publish.assert_not_called()
+    assert worker.last_phone == 1 and worker.last_extra == 0
+    assert not hasattr(worker.readback, "_last")
+
+
 def test_stream_change_and_software_fallback_discard_the_old_layers():
   worker, camera = setup_phone()
   camera.stream_type = 0
@@ -119,3 +165,36 @@ def test_slow_render_can_refresh_after_submission_but_never_indefinitely():
     start = worker.last_full
     worker.retain(camera, 21, start, start + 105_000_000)
     assert worker.expires < worker.target()
+
+
+def test_independent_cabin_update_keeps_road_and_phone_when_no_new_phone():
+  worker, camera = setup_phone()
+  worker.compositor.cabin_index = 2
+  stream = Mock()
+  drawn = SimpleNamespace(**vars(camera.frame), frame_id=11)
+  late = SimpleNamespace(**vars(camera.frame), frame_id=12)
+  stream.poll.return_value = late
+  worker.cabin = Mock()
+  worker.latch_cabin(stream, (drawn.frame_id, rp.geometry(drawn)))
+  worker.compositor.replace_video.assert_called_once_with(worker.compositor.layers, 2, late)
+  frame = SimpleNamespace(**vars(camera.frame), frame_id=13)
+  worker.cabin.poll.return_value = frame
+  worker.compositor.refresh_videos.return_value = b'updated'
+  worker._refresh(camera.client, time.monotonic_ns())
+  worker._refresh(camera.client, time.monotonic_ns())
+  worker.compositor.refresh_videos.assert_called_once_with(worker.snapshot, {2: frame})
+  worker.producer.publish.assert_called_once()
+  assert worker.stats()['driver_refresh_frames'] == 1
+
+
+def test_cabin_reconfiguration_drops_retained_scene():
+  worker, camera = setup_phone()
+  worker.cabin = Mock()
+  worker.cabin_index = 2
+  worker.cabin_shape = rp.geometry(camera.frame)
+  frame = SimpleNamespace(**vars(camera.frame), frame_id=25)
+  frame.height += 2
+  worker.cabin.poll.return_value = frame
+  worker._refresh(camera.client, time.monotonic_ns())
+  assert worker.snapshot is None
+  worker.producer.publish.assert_not_called()
