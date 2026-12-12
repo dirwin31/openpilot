@@ -15,8 +15,8 @@ from openpilot.starpilot.ui.onroad_stopped_timer import timer_size
 from openpilot.starpilot.ui.onroad_torque_geometry import maximum_footprint
 from openpilot.starpilot.ui.onroad_customization import (SPEED_LAYOUT_V7, migrate_speed_layout, migrate_large_sign_layout,
                                                         migrate_confirmation_layout)
-from openpilot.starpilot.ui.large_speed_geometry import (CRUISE_OPACITY_RANGE, cruise_size, migrate_legacy_cruise,
-                                                         sources_extent, valid_cruise_scale)
+from openpilot.starpilot.ui.large_speed_geometry import (CRUISE_OPACITY_RANGE, CRUISE_SCALE_RANGE, cruise_scale, cruise_size,
+                                                         migrate_legacy_cruise, scaled_dim, sources_extent, valid_cruise_scale)
 
 MAX_BYTES = 16384
 DOCUMENT_KEY = 'projection'
@@ -82,9 +82,9 @@ def layout_metadata_for_viewport(viewport):
   for widget in widgets.values():
     for field in ('bounds', 'anchorShift', 'expandable', 'rotateToggle', 'horizonHome'):
       widget.pop(field, None)
-  widgets['current_speed'].update(label='Current speed', width=580, height=300)
+  widgets['current_speed'].update(label='Speed and MAX', width=580, height=300)
   widgets['current_speed']['default'].update(x=640 + (width - 1860) / 2, y=30)
-  widgets['cruise_limits'].update(label='Cruise and speed limit')
+  widgets['cruise_limits'].update(label='Speed limit')
   widgets['cruise_limits']['default'].update(x=88, y=75)
   widgets[MODE_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets[CLOCK_WIDGET]['default']['x'] += (width - 1860) / 2
@@ -161,7 +161,8 @@ def layout_metadata_for_viewport(viewport):
 DISPLAY_DEFAULTS = {'blindSpotBorder': False, 'signalBorder': False, 'blindSpotCamera': False,
                     'hidePersonalityAlerts': False, 'wheelPedalFeedback': False,
                     'leadIndicator': False, 'leadInfo': 'Off', 'speedSources': False,
-                    'speedSourcesCard': False, 'speedAlign': 'left', 'showMaxSpeed': True, 'mapNorthUp': False}
+                    'speedSourcesCard': False, 'speedAlign': 'left', 'showMaxSpeed': True, 'hideCurrentSpeed': False,
+                    'mapNorthUp': False}
 # Lead info shown below the lead line, in LeadInfoMode order.
 LEAD_INFO_CHOICES = ('Off', 'Distance', 'Speed', 'Relative speed')
 
@@ -214,6 +215,9 @@ def now_playing_size(placement):
 def placement_size(key, widget, placement):
   if key == 'cruise_limits':
     return cruise_size(placement)
+  if key == 'current_speed':
+    s = cruise_scale(placement)
+    return scaled_dim(widget['width'], s), scaled_dim(widget['height'], s)
   if key == NOW_PLAYING_WIDGET:
     return now_playing_size(placement)
   if key == SIGNAL_WIDGET:
@@ -294,6 +298,9 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
         placement['opacity'] = CRUISE_OPACITY_RANGE[2]
       if placement.get('size') in ('horizontal', 'vertical') or any(field not in placement for field in ('scale', 'opacity')):
         migrate_legacy_cruise(placement)
+    if key == 'current_speed' and type(placement) is dict:
+      placement.setdefault('scale', CRUISE_SCALE_RANGE[2])
+      placement.setdefault('opacity', CRUISE_OPACITY_RANGE[2])
     if key in CARD_WIDGETS and type(placement) is dict:
       placement.setdefault('opacity', CARD_WIDGETS[key][2])
     if key == NOW_PLAYING_WIDGET and type(placement) is dict:
@@ -319,7 +326,7 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
               ({'display'} if key in DISPLAY_WIDGETS else set()) |
               ({'opacity', 'background'} if key in ACTION_WIDGETS else set()) |
               ({'opacity'} if key in CARD_WIDGETS else set()) |
-              ({'opacity', 'scale'} if key == 'cruise_limits' else set()) |
+              ({'opacity', 'scale'} if key in ('cruise_limits', 'current_speed') else set()) |
               ({'collapse', 'size'} if key == NOW_PLAYING_WIDGET else set()) |
               ({'size', 'scale', 'bluetooth', 'wifiName'} if key == SIGNAL_WIDGET else set()) |
               (UNIDEN_DISPLAY_FIELDS if key == UNIDEN_WIDGET else set()) |
@@ -336,10 +343,10 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
     if key in ACTION_WIDGETS and (type(placement['opacity']) is not int or not 0 <= placement['opacity'] <= 100 or
                                   type(placement['background']) is not bool):
       raise ValueError('Invalid action widget appearance')
-    if key == 'cruise_limits' and (type(placement['opacity']) is not int or not 0 <= placement['opacity'] <= 100):
-      raise ValueError('Invalid cruise card opacity')
-    if key == 'cruise_limits' and not valid_cruise_scale(placement):
-      raise ValueError('Invalid cruise scale')
+    if key in ('cruise_limits', 'current_speed') and (type(placement['opacity']) is not int or not 0 <= placement['opacity'] <= 100):
+      raise ValueError('Invalid speed card opacity')
+    if key in ('cruise_limits', 'current_speed') and not valid_cruise_scale(placement):
+      raise ValueError('Invalid speed scale')
     if key in CARD_WIDGETS and (type(placement['opacity']) is not int or
                                 not CARD_WIDGETS[key][0] <= placement['opacity'] <= CARD_WIDGETS[key][1]):
       raise ValueError('Invalid card opacity')
@@ -508,7 +515,7 @@ def projection_customization(document, base_customization):
   for key, placement in document['widgets'].items():
     dx, dy = shifts.get(key, (0, 0))
     result['layouts']['large'][key] = {**placement, 'x': placement['x'] - dx, 'y': placement['y'] - dy}
-  for key in ('speedSources', 'speedSourcesCard', 'speedAlign', 'showMaxSpeed', 'mapNorthUp'):
+  for key in ('speedSources', 'speedSourcesCard', 'speedAlign', 'showMaxSpeed', 'hideCurrentSpeed', 'mapNorthUp'):
     if key in document:
       result[key] = document[key]
   return result

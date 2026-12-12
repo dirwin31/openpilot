@@ -62,9 +62,11 @@ assert.equal(vm.quickSelectBlocked, true)
 vm.state.draft = structuredClone(data.document)
 assert.equal(vm.state.draft.centerSpeedDisplay ?? false, false)
 assert.equal(vm.state.draft.hideCurrentSpeed ?? false, false)
-assert.match(OnroadLayoutPage.template, /!projection && state.profile === 'large'" :row="switchRow\('Hide Current speed'/)
+assert.doesNotMatch(OnroadLayoutPage.template, /Hide Current speed/)
+assert.match(OnroadLayoutPage.template, /v-if="selectedWidget\.kind === 'current_speed'" class="gx-layout__favorite-display"/)
 const layoutsBeforeHide = JSON.parse(JSON.stringify(vm.layout))
-vm.setBigDisplayPreference('hideCurrentSpeed', true)
+vm.state.selected = 'current_speed'
+vm.setSpeedDisplay('max')
 assert.equal(vm.state.draft.hideCurrentSpeed, true)
 assert.deepEqual(vm.layout, layoutsBeforeHide)
 assert.equal(validDocument(vm.state.draft, data.metadata), true)
@@ -72,7 +74,7 @@ assert.equal(validDocument({ ...vm.state.draft, hideCurrentSpeed: 1 }, data.meta
 vm.undo()
 assert.equal(vm.state.draft.hideCurrentSpeed ?? false, false)
 vm.state.profile = 'compact'
-vm.setBigDisplayPreference('hideCurrentSpeed', true)
+vm.setSpeedDisplay('max')
 assert.equal(vm.state.draft.hideCurrentSpeed ?? false, false)
 vm.state.profile = 'large'
 const savedLayouts = JSON.parse(JSON.stringify(vm.state.draft.layouts))

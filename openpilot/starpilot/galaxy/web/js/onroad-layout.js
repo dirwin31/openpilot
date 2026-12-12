@@ -613,6 +613,11 @@ export const OnroadLayoutPage = {
     stockChanged() { return !!this.state.draft && JSON.stringify(this.state.draft) !== JSON.stringify(this.state.data.defaults) },
     canUndo() { return this.state.history.undo.length > 0 },
     canRedo() { return this.state.history.redo.length > 0 },
+    speedDisplayChoices() { return [{ id: "speed", label: "Current speed" }, { id: "both", label: "Both" }, { id: "max", label: "Set speed" }] },
+    speedDisplay() {
+      const max = this.state.draft?.showMaxSpeed !== false
+      return this.state.draft?.hideCurrentSpeed === true ? (max ? "max" : null) : max ? "both" : "speed"
+    },
     pendingLeave() { return typeof this.state.discard === "function" || ["back", "device", "projection"].includes(this.state.discard) },
     inlineLeavePrompt() { return (this.pendingLeave || this.state.discard === "reload") && this.state.leavePresentation !== "modal" },
     modalLeavePrompt() { return this.pendingLeave && this.state.leavePresentation === "modal" },
@@ -1388,14 +1393,14 @@ export const OnroadLayoutPage = {
       showDraftChange()
     },
     setBigDisplayPreference(key, value) {
-      if (!['reduceMotion', 'centerSpeedDisplay', 'hideCurrentSpeed'].includes(key)) return
+      if (!['reduceMotion', 'centerSpeedDisplay'].includes(key)) return
       if (this.state.profile !== 'large' || !this.editable || this.projection || this.state.drag || this.state.layerDrag || typeof value !== 'boolean') return
       const before = clone(this.state.draft)
       this.state.draft[key] = value
       if (key === 'centerSpeedDisplay') {
         const widget = this.profile.widgets.current_speed
-        const centered = this.profile.bounds.x + (this.profile.bounds.width - widget.width) / 2
         const speed = this.layout.current_speed
+        const centered = this.profile.bounds.x + (this.profile.bounds.width - widgetSize(widget, speed)[0]) / 2
         speed.x = value ? centered : widget.default.x
       }
       this.recordChange(before)
@@ -1421,10 +1426,12 @@ export const OnroadLayoutPage = {
       this.recordChange(before)
       this.state.notice = ""
     },
-    setShowMaxSpeed(event) {
-      if (!this.editable || this.state.drag || this.state.layerDrag || this.selectedWidget?.kind !== (this.projection ? "cruise_limits" : "current_speed")) return
+    setSpeedDisplay(choice) {
+      if (!this.editable || this.state.drag || this.state.layerDrag || this.selectedWidget?.kind !== "current_speed" ||
+        !this.speedDisplayChoices.some(item => item.id === choice)) return
       const before = clone(this.state.draft)
-      this.state.draft.showMaxSpeed = event.target.checked
+      this.state.draft.showMaxSpeed = choice !== "speed"
+      this.state.draft.hideCurrentSpeed = choice === "max"
       this.recordChange(before)
       this.state.notice = ""
       showDraftChange()

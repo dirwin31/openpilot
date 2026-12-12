@@ -126,10 +126,10 @@ for _profile in PROFILES:
   _owner = 'cruise_limits' if _profile == 'large' else 'speed_limit'
   PROFILES[_profile]['widgets'][_owner]['confirmation'] = confirmation_footprint(_profile)
 
-_cruise = PROFILES['large']['widgets']['cruise_limits']
-_cruise['default'] = {**_cruise['default'], 'scale': CRUISE_SCALE_RANGE[2], 'opacity': CRUISE_OPACITY_RANGE[2]}
-_cruise['scale'] = dict(zip(('min', 'max', 'default'), CRUISE_SCALE_RANGE, strict=True))
-_cruise['opacity'] = dict(zip(('min', 'max', 'default'), CRUISE_OPACITY_RANGE, strict=True))
+for _speed in (PROFILES['large']['widgets']['cruise_limits'], PROFILES['large']['widgets']['current_speed']):
+  _speed['default'] = {**_speed['default'], 'scale': CRUISE_SCALE_RANGE[2], 'opacity': CRUISE_OPACITY_RANGE[2]}
+  _speed['scale'] = dict(zip(('min', 'max', 'default'), CRUISE_SCALE_RANGE, strict=True))
+  _speed['opacity'] = dict(zip(('min', 'max', 'default'), CRUISE_OPACITY_RANGE, strict=True))
 
 SPEED_LAYOUT_V7 = {
   'large': {'cruise_limits': (320, 210, 88, 75)},
@@ -775,6 +775,8 @@ def validate_document(value):
         if placement.get('size') in ('horizontal', 'vertical') or any(field not in placement for field in ('scale', 'opacity')):
           placement = layout[key] = dict(placement)
           migrate_legacy_cruise(placement)
+      if profile == 'large' and key == 'current_speed' and type(placement) is dict and any(field not in placement for field in ('scale', 'opacity')):
+        placement = layout[key] = {'scale': CRUISE_SCALE_RANGE[2], 'opacity': CRUISE_OPACITY_RANGE[2], **placement}
       if (key == JETLINK_WIDGET and type(placement) is dict and type(placement.get('y')) in (int, float) and
           math.isfinite(placement['y']) and
           bounds['y'] + bounds['height'] - JETLINK_SIZE[1] < placement['y'] <= bounds['y'] + bounds['height'] - 84):
@@ -812,7 +814,7 @@ def validate_document(value):
         raise ValueError("Invalid widget style")
       if key == SIGNAL_WIDGET and not valid_signal_scale(placement):
         raise ValueError("Invalid widget scale")
-      if key == "cruise_limits" and not valid_cruise_scale(placement):
+      if key in ("cruise_limits", "current_speed") and profile == 'large' and not valid_cruise_scale(placement):
         raise ValueError("Invalid widget scale")
       if key == SIGNAL_WIDGET and type(placement["bluetooth"]) is not bool:
         raise ValueError("Invalid widget bluetooth setting")
@@ -846,6 +848,7 @@ def validate_document(value):
                      size if key in WIDGET_SIZES else placement[extent] if widget.get("box") else
                      signal_size(placement)[0 if axis == 'x' else 1] if key == SIGNAL_WIDGET else
                      cruise_size(placement)[0 if axis == 'x' else 1] if key == "cruise_limits" else
+                     scaled_dim(widget[extent], cruise_scale(placement)) if key == "current_speed" and profile == 'large' else
                      widget["sizes"][str(placement["size"])][0 if axis == 'x' else 1] if widget.get("sizes") else widget[extent])
         if old_gauge:
           dimension = CEM_GAUGE_FRAME[0 if axis == 'x' else 1]
@@ -1025,6 +1028,9 @@ def widget_size(document, profile, widget):
   position = placement(document, profile, widget)
   if widget == "cruise_limits":
     return cruise_size(position, document)
+  if widget == "current_speed" and str(profile) == "large":
+    s = cruise_scale(position)
+    return scaled_dim(default["width"], s), scaled_dim(default["height"], s)
   if widget == UNIDEN_WIDGET and type(position.get("scale")) is int:
     return scaled_size(default["width"], default["height"], position["scale"])
   if default.get("box"):
