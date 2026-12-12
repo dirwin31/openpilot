@@ -1,5 +1,6 @@
 import ctypes
 import struct
+from concurrent.futures import ThreadPoolExecutor
 
 from dataclasses import astuple
 from typing import cast
@@ -183,3 +184,155 @@ def test_checking_writeback_does_not_consume_the_fence():
     os.close(writer)
     if engine._fence >= 0:
       os.close(reader)
+
+
+def _compositor(rgb=(4, 5, 6), scalers=(1, 2, 3)):
+  from unittest.mock import Mock
+  engine = Mock(width=64, height=32, rgb_planes=list(rgb), video_planes=list(scalers), scalers=list(scalers))
+  engine.buffer.return_value.array.side_effect = lambda shape: np.zeros(shape, dtype=np.uint8)
+  engine.framebuffer.side_effect = iter(range(100, 150))
+  engine.buffer.return_value.map = bytearray(64 * 32 * 4)
+  return de.Compositor(engine, 2, 4, 60, 24)
+
+
+def test_road_plane_can_be_prepared_during_retained_writeback():
+  comp = _compositor()
+  rect = de.Rect(0, 0, 8, 8)
+  placement = de.VideoPlacement(rect, rect, False)
+  blob = de.csc_blob(np.eye(3), (0, 0, 0))
+  with ThreadPoolExecutor(max_workers=1) as pool, comp.lock:
+    assert pool.submit(comp.video, _Frame(1), placement, blob).result(timeout=2)
+  assert len(comp.layers) == 1
+
+
+def test_transparent_map_keeps_earlier_pixels_under_it_and_later_hud_on_top():
+  comp = _compositor()
+  bottom_up = np.arange(32, dtype=np.uint8).reshape(2, 4, 4)
+  expected = bottom_up[::-1].copy()
+  picture = np.full_like(bottom_up, 100)
+  assert comp.overlay('nav_map', picture, de.Rect(5, 6, 4, 2), bottom_up, immutable=True)
+  assert not bottom_up.any()
+  assert np.array_equal(comp.scratch(('under', 'nav_map'), 4, 2)[1], expected)
+  assert np.array_equal(comp.scratch('nav_map', 4, 2)[1], picture)
+  assert comp.compose(np.zeros((24, 60, 4), np.uint8))
+  under, panel, hud = comp.engine.write.call_args.args[1]
+  assert under.target == panel.target == de.Rect(7, 10, 4, 2)
+  assert [under.plane, panel.plane, hud.plane] == [5, 4, 6]
+
+
+def test_plane_pressure_never_clears_software_pixels_or_steals_the_camera():
+  comp = _compositor(rgb=(4, 5), scalers=(1,))
+  pixels = np.ones((8, 8, 4), np.uint8)
+  under = pixels.copy()
+  target = de.Rect(0, 0, 8, 8)
+  assert not comp.overlay('pip_left', pixels, target, under)
+  assert not comp.layers and np.array_equal(under, pixels)
+  assert comp.overlay('ground', pixels, target, under, opaque=True)
+  assert not under.any()
+  blob = de.csc_blob(np.eye(3), (0, 0, 0))
+  assert comp.video(_Frame(3), de.VideoPlacement(target, target, False), blob)
+  assert [layer.plane for layer in comp.layers] == [4, 1]
+
+
+def test_album_scaling_resets_video_conversion_and_decimation():
+  comp = _compositor()
+  source = np.ones((40, 80, 4), np.uint8)
+  target = de.Rect(0, 0, 32, 16)
+  assert comp.overlay('album', source, target, np.zeros((16, 32, 4), np.uint8))
+  art, = comp.layers
+  assert art.plane == 1 and comp.video_count == 0
+  props = {k: v for _, _, k, v in de.DisplayEngine._layer(comp.engine, art, 0)}
+  assert props['csc_v1'] == props['h_decimate'] == props['v_decimate'] == 0
+  assert props['SRC_W'] == 80 << 16 and props['CRTC_W'] == 32
+  cabin = de.Layer(1, 5, de.Rect(0, 0, 1344, 760), de.Rect(0, 0, 240, 136), csc=123)
+  props = {k: v for _, _, k, v in de.DisplayEngine._layer(comp.engine, cabin, 0)}
+  assert props['h_decimate'] == props['v_decimate'] == 1 and props['csc_v1'] == 123
+
+
+def test_double_buffered_overlays_and_retirement_after_successful_writeback():
+  comp = _compositor()
+  target = de.Rect(0, 0, 8, 8)
+  picture = np.full((8, 8, 4), 20, np.uint8)
+  assert comp.overlay('clock', picture, target, np.zeros_like(picture), immutable=True)
+  previous, old = comp.scratch('clock', 8, 8)
+  comp.retain()
+  comp.begin()
+  assert comp.overlay('clock', picture + 5, target, np.zeros_like(picture), immutable=True)
+  assert comp.layers[0].framebuffer != previous and np.array_equal(old, picture)
+  comp.begin()
+  comp.scratch('clock', 16, 16)
+  comp.engine.discard.assert_not_called()
+  assert comp.compose(np.zeros((24, 60, 4), np.uint8))
+  assert comp.finish() is not None
+  comp.engine.discard.assert_called_once()
+
+
+def test_retained_video_replacements_do_not_undo_the_previous_update():
+  comp = _compositor()
+  target = de.Rect(0, 0, 8, 8)
+  comp.layers = [de.Layer(i, 20 + i, target, target, csc=1) for i in (1, 2, 3)]
+  assert comp.compose(np.zeros((24, 60, 4), np.uint8))
+  scene = comp.retain()
+  assert comp.refresh_videos(scene, {2: _Frame(3)}) is not None
+  cabin = scene[0][2]
+  assert comp.refresh_phone(scene, _Frame(4)) is not None
+  phone, road, same_cabin, _ = comp.engine.write.call_args.args[1]
+  assert phone.framebuffer != 21 and road.framebuffer == 22 and same_cabin == cabin
+  assert cabin.framebuffer != 23
+
+
+def test_rejected_overlay_disables_extras_without_losing_the_video_pipeline():
+  comp = _compositor()
+  picture = np.zeros((8, 8, 4), np.uint8)
+  assert comp.overlay('clock', picture, de.Rect(0, 0, 8, 8), picture)
+  comp.engine.write.return_value = False
+  assert not comp.compose(np.zeros((24, 60, 4), np.uint8))
+  comp.begin()
+  assert not comp.overlay('clock', picture, de.Rect(0, 0, 8, 8), picture)
+  assert comp.video(_Frame(1), de.VideoPlacement(de.Rect(0, 0, 8, 8), de.Rect(0, 0, 8, 8), False), de.csc_blob(np.eye(3), (0, 0, 0)))
+
+
+def test_all_camera_planes_and_two_blind_spots_share_one_backdrop(monkeypatch):
+  from unittest.mock import Mock
+  comp = _compositor(rgb=(4, 5, 6, 7))
+  comp.camera_pending = False
+  road = de.Rect(0, 0, 60, 24)
+  comp.layers = [de.Layer(i, 20 + i, road, road, csc=1) for i in (1, 2, 3)]
+  screen = np.zeros((24, 60, 4), np.uint8)
+  screen[8:16, 4:56] = [22, 11, 9, 120]
+  earlier = screen.copy()
+  readback = de.ComposedReadback(comp, Mock(_screen=screen), Mock())
+  monkeypatch.setattr(readback, '_on_screen', lambda: True)
+  comp.pip_targets = {'pip_left': de.Rect(4, 8, 8, 8), 'pip_right': de.Rect(48, 8, 8, 8)}
+  picture = np.full((8, 8, 4), 100, np.uint8)
+  assert not readback.shade(0, 0, 60, [1])
+  assert not readback.overlay('nav_map', picture, (4, 8, 8, 8))
+  assert np.array_equal(earlier, screen)
+  assert readback.overlay('pip_left', picture, (4, 8, 8, 8))
+  screen[8:16, 5] = [255, 0, 0, 255]
+  assert readback.overlay('pip_right', picture, (48, 8, 8, 8))
+  assert not comp.pip_targets
+  assert comp.compose(screen)
+  layers = comp.engine.write.call_args.args[1]
+  assert len(layers) == len({layer.plane for layer in layers}) == 7
+  assert layers[3].target == de.Rect(6, 12, 52, 8)
+  assert np.array_equal(comp.scratch(('under', 'pip_left'), 52, 8)[1], earlier[::-1][8:16, 4:56])
+  assert layers[4].target == de.Rect(6, 12, 8, 8)
+  assert layers[5].target == de.Rect(50, 12, 8, 8)
+  assert tuple(comp._ui_content[9, 5]) == (255, 0, 0, 255)
+  assert layers[-1].framebuffer == comp._ui_fb
+  comp.begin()
+  assert not comp.promoted and not comp.pip_targets
+
+
+def test_reservation_leaves_spare_planes_usable_and_resets_each_frame():
+  comp = _compositor()
+  comp.camera_pending = False
+  comp.pip_targets['pip_right'] = de.Rect(0, 0, 8, 8)
+  picture = np.full((8, 8, 4), 100, np.uint8)
+  under = picture.copy()
+  assert comp.overlay('nav_map', picture, de.Rect(0, 0, 8, 8), under)
+  assert not comp.overlay('clock', picture, de.Rect(0, 0, 8, 8), picture.copy())
+  comp.begin()
+  assert not comp.pip_targets
+  assert comp.overlay('clock', picture, de.Rect(0, 0, 8, 8), picture.copy())

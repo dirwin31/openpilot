@@ -254,6 +254,10 @@ class _ObjectProperties(C.Structure):
   _fields_ = [("count_props", C.c_uint32), ("props", C.POINTER(C.c_uint32)), ("prop_values", C.POINTER(C.c_uint64))]
 
 
+class _PropertyBlob(C.Structure):
+  _fields_ = [("id", C.c_uint32), ("length", C.c_uint32), ("data", C.c_void_p)]
+
+
 class _Property(C.Structure):
   _fields_ = [("id", C.c_uint32), ("flags", C.c_uint32), ("name", C.c_char * 32)]
 
@@ -262,10 +266,10 @@ def _libdrm():
   lib = C.CDLL("libdrm.so.2", use_errno=True)
   for name, restype in (("drmModeGetResources", _Resources), ("drmModeGetConnector", _Connector), ("drmModeGetEncoder", _Encoder),
                         ("drmModeGetPlaneResources", _PlaneResources), ("drmModeGetPlane", _Plane),
-                        ("drmModeObjectGetProperties", _ObjectProperties), ("drmModeGetProperty", _Property)):
+                        ("drmModeObjectGetProperties", _ObjectProperties), ("drmModeGetProperty", _Property),
+                        ("drmModeGetPropertyBlob", _PropertyBlob)):
     getattr(lib, name).restype = C.POINTER(restype)
   lib.drmModeAtomicAlloc.restype = C.c_void_p
-  lib.drmModeAtomicAddProperty.argtypes = [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint64]
   lib.drmModeAtomicCommit.argtypes = [C.c_int, C.c_void_p, C.c_uint32, C.c_void_p]
   lib.drmModeAtomicFree.argtypes = [C.c_void_p]
   return lib
@@ -325,6 +329,9 @@ class DisplayEngine:
   def __init__(self, width: int, height: int):
     self.width, self.height = width, height
     self._lib = _libdrm()
+    # Keep the GIL for in-memory property appends, release it for the commit and fence.
+    append = C.PYFUNCTYPE(C.c_int, C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint64)
+    self._add_property = append(("drmModeAtomicAddProperty", self._lib))
     self._closers: list = []
     self._props: dict[tuple[int, str], int] = {}
     self._fence, self._active = -1, False
@@ -333,6 +340,7 @@ class DisplayEngine:
     self._socket = self._master = self._fd = self._ion = None
     self.video_planes: list[int] = []
     self.rgb_planes: list[int] = []
+    self.scalers: list[int] = []
     self._lock = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
       fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -356,6 +364,27 @@ class DisplayEngine:
     except BaseException:
       self.close()
       raise
+
+  def _shared_plane(self, plane: int) -> bool:
+    lib, fd = self._lib, self._fd
+    props = lib.drmModeObjectGetProperties(fd, plane, _OBJ_PLANE)
+    try:
+      for i in range(props.contents.count_props):
+        prop = lib.drmModeGetProperty(fd, props.contents.props[i])
+        try:
+          if prop.contents.name != b'capabilities':
+            continue
+          blob = lib.drmModeGetPropertyBlob(fd, int(props.contents.prop_values[i]))
+          if blob:
+            try:
+              return b'primary_smart_plane_id=' in C.string_at(blob.contents.data, blob.contents.length)
+            finally:
+              lib.drmModeFreePropertyBlob(blob)
+        finally:
+          lib.drmModeFreeProperty(prop)
+    finally:
+      lib.drmModeFreeObjectProperties(props)
+    return False
 
   def _discover(self) -> None:
     lib, fd = self._lib, self._fd
@@ -381,8 +410,15 @@ class DisplayEngine:
       plane = lib.drmModeGetPlane(fd, planes.planes[i]).contents
       if not plane.possible_crtcs & (1 << self._crtc_index) or plane.crtc_id not in (0, self.crtc) or plane.fb_id:
         continue
+      if self._shared_plane(plane.id):
+        continue
       formats = {plane.formats[j] for j in range(plane.count_formats)}
-      (self.video_planes if NV12 in formats else self.rgb_planes).append(plane.id)
+      if NV12 in formats:
+        self.video_planes.append(plane.id)
+        if AB24 in formats:
+          self.scalers.append(plane.id)
+      elif AB24 in formats:
+        self.rgb_planes.append(plane.id)
     if not self.video_planes or not self.rgb_planes:
       raise RuntimeError("no free display planes")
     blob = C.c_uint32()
@@ -408,6 +444,11 @@ class DisplayEngine:
     self._closers.append(buffer.close)
     return buffer
 
+  def discard(self, buffer: IonBuffer, framebuffer: int, handle: int) -> None:
+    self.release(framebuffer, handle)
+    self._closers.remove(buffer.close)
+    buffer.close()
+
   def handle(self, dmabuf: int) -> int:
     handle = C.c_uint32()
     if self._lib.drmPrimeFDToHandle(self._fd, dmabuf, C.byref(handle)):
@@ -416,7 +457,8 @@ class DisplayEngine:
 
   def release(self, framebuffer: int, handle: int) -> None:
     """Drop a framebuffer, and the buffer's handle unless it is 0 (another framebuffer of the buffer still uses it)."""
-    self._lib.drmModeRmFB(self._fd, framebuffer)
+    if framebuffer:
+      self._lib.drmModeRmFB(self._fd, framebuffer)
     if handle and self._fd is not None:
       fcntl.ioctl(self._fd, _GEM_CLOSE, bytearray(struct.pack("II", handle, 0)))
 
@@ -442,7 +484,7 @@ class DisplayEngine:
     request = self._lib.drmModeAtomicAlloc()
     try:
       for obj, kind, name, value in items:
-        self._lib.drmModeAtomicAddProperty(request, obj, self._prop(obj, kind, name), value)
+        self._add_property(request, obj, self._prop(obj, kind, name), value)
       deadline = time.monotonic() + FENCE_TIMEOUT_MS / 1000
       while True:
         if self._lib.drmModeAtomicCommit(self._master, request, flags, None) == 0:
@@ -459,7 +501,7 @@ class DisplayEngine:
   def _off(self, plane: int) -> list:
     items = [(plane, _OBJ_PLANE, "FB_ID", 0), (plane, _OBJ_PLANE, "CRTC_ID", 0)]
     if plane in self.video_planes:
-      items.append((plane, _OBJ_PLANE, "csc_v1", 0))
+      items.extend((plane, _OBJ_PLANE, name, 0) for name in ("csc_v1", "h_decimate", "v_decimate"))
     return items
 
   def _layer(self, layer: Layer, zpos: int) -> list:
@@ -472,8 +514,10 @@ class DisplayEngine:
              (plane, _OBJ_PLANE, "CRTC_W", int(target.width)), (plane, _OBJ_PLANE, "CRTC_H", int(target.height)),
              (plane, _OBJ_PLANE, "zpos", zpos), (plane, _OBJ_PLANE, "blend_op", layer.blend),
              (plane, _OBJ_PLANE, "rotation", layer.rotation)]
-    if layer.csc:
+    if plane in self.video_planes:
       items.append((plane, _OBJ_PLANE, "csc_v1", layer.csc))
+      for name, ratio in (("h_decimate", source.width / target.width), ("v_decimate", source.height / target.height)):
+        items.append((plane, _OBJ_PLANE, name, max(0, math.ceil(math.log2(ratio / 4)))))
     return items
 
   def write(self, output: int, layers: list[Layer]) -> bool:
@@ -568,35 +612,39 @@ class VideoBuffers:
 
   def __init__(self, engine: DisplayEngine, clock=time.monotonic):
     self.engine, self.clock = engine, clock
+    self._lock = threading.Lock()
     self._frames: dict[tuple, tuple[int, float]] = {}  # least recently used first
 
   def framebuffer(self, frame) -> int:
     # The handle names the buffer itself; fd numbers can come back for new buffers after a reconnect.
-    handle = self.engine.handle(frame.fd)
-    key = (handle, frame.width, frame.height, frame.stride, frame.uv_offset)
-    entry = self._frames.pop(key, None)
-    framebuffer = entry[0] if entry is not None else \
-        self.engine.framebuffer(handle, frame.width, frame.height, NV12, [frame.stride, frame.stride], [0, frame.uv_offset])
-    self._frames[key] = (framebuffer, self.clock())
-    return framebuffer
+    with self._lock:
+      handle = self.engine.handle(frame.fd)
+      key = (handle, frame.width, frame.height, frame.stride, frame.uv_offset)
+      entry = self._frames.pop(key, None)
+      framebuffer = entry[0] if entry is not None else \
+          self.engine.framebuffer(handle, frame.width, frame.height, NV12, [frame.stride, frame.stride], [0, frame.uv_offset])
+      self._frames[key] = (framebuffer, self.clock())
+      return framebuffer
 
   def evict(self, shown: set[int]) -> None:
     """Let go of buffers past the limit or idle, never one on a plane: removing a framebuffer the display engine
     shows turns its plane, and with it the pipeline, off."""
-    now = self.clock()
-    handles = {key[0] for key, (framebuffer, _) in self._frames.items() if framebuffer in shown}
-    for key, (framebuffer, used) in list(self._frames.items()):
-      if len(self._frames) <= MAX_VIDEO_BUFFERS and now - used <= IDLE_BUFFER_S:
-        break  # least recently used first: the rest are newer
-      if framebuffer in shown:
-        continue
-      del self._frames[key]
-      self.engine.release(framebuffer, 0 if key[0] in handles or any(k[0] == key[0] for k in self._frames) else key[0])
+    with self._lock:
+      now = self.clock()
+      handles = {key[0] for key, (framebuffer, _) in self._frames.items() if framebuffer in shown}
+      for key, (framebuffer, used) in list(self._frames.items()):
+        if len(self._frames) <= MAX_VIDEO_BUFFERS and now - used <= IDLE_BUFFER_S:
+          break  # least recently used first: the rest are newer
+        if framebuffer in shown:
+          continue
+        del self._frames[key]
+        self.engine.release(framebuffer, 0 if key[0] in handles or any(k[0] == key[0] for k in self._frames) else key[0])
 
   def close(self) -> None:
-    for (handle, *_), (framebuffer, _) in self._frames.items():
-      self.engine.release(framebuffer, handle)
-    self._frames.clear()
+    with self._lock:
+      for (handle, *_), (framebuffer, _) in self._frames.items():
+        self.engine.release(framebuffer, handle)
+      self._frames.clear()
 
 
 class Compositor:
@@ -626,6 +674,12 @@ class Compositor:
     self._shades: dict[tuple, tuple[int, np.ndarray]] = {}
     self._scratch: dict = {}
     self._retired: list = []
+    self._uploaded: dict = {}
+    self.promoted: set[str] = set()
+    self.pip_targets: dict[str, Rect] = {}
+    self.cabin_index: int | None = None
+    self.overlays = True
+    self.camera_pending = True
     self.layers: list[Layer] = []
     self._blobs: dict[int, C.Array] = {}  # each video plane's conversion, alive until its next commit
     self._conversions: dict[tuple, tuple[float, C.Array]] = {}
@@ -638,6 +692,10 @@ class Compositor:
 
   def begin(self) -> None:
     self.layers = []
+    self.promoted.clear()
+    self.pip_targets.clear()
+    self.cabin_index = None
+    self.camera_pending = True
 
   @property
   def video_count(self) -> int:
@@ -655,16 +713,16 @@ class Compositor:
 
   def video(self, frame, placement: VideoPlacement, csc: C.Array) -> bool:
     """A frame on a video plane under the UI, False when every video plane is taken."""
-    if self.video_count >= len(self.engine.video_planes):
+    used = {layer.plane for layer in self.layers}
+    plane = next((p for p in self.engine.video_planes if p not in used), None)
+    if plane is None:
       return False
     source, target = even_source(placement, frame.width, frame.height, self.engine.width - self.left, self.engine.height - self.top,
                                  -self.left, -self.top)
     if source.width < 2 or source.height < 2:
       return True
-    plane = self.engine.video_planes[self.video_count]
     self.last_target = target
-    with self.lock:
-      framebuffer = self._videos.framebuffer(frame)
+    framebuffer = self._videos.framebuffer(frame)
     self.layers.append(Layer(plane, framebuffer, source,
                              Rect(target.x + self.left, target.y + self.top, target.width, target.height),
                              _ROTATE_0 | (_REFLECT_X if placement.mirror else 0), _BLEND_OPAQUE, C.addressof(csc)))
@@ -689,20 +747,80 @@ class Compositor:
     cached = self._scratch.get(key)
     if cached is None or cached[1].shape[:2] != (height, width):
       if cached is not None:
-        self._retired.append(cached)  # it may still be on a plane until the next commit
+        self._retired.append((cached[2], cached[0], cached[3]))
+        del self._scratch[key]
+        self._uploaded.pop(key, None)
       buffer = self.engine.buffer(width * height * 4, cached=False)
-      cached = (self.engine.framebuffer(self.engine.handle(buffer.fd), width, height, AB24, [width * 4], [0]),
-                buffer.array((height, width, 4)))
+      handle = self.engine.handle(buffer.fd)
+      try:
+        fb = self.engine.framebuffer(handle, width, height, AB24, [width * 4], [0])
+      except (OSError, RuntimeError):
+        self.engine.discard(buffer, 0, handle)
+        raise
+      cached = (fb, buffer.array((height, width, 4)), buffer, handle)
       self._scratch[key] = cached
-    return cached
+    return cached[0], cached[1]
+
+  def free_graphics(self) -> tuple[list[int], list[int]]:
+    used = {layer.plane for layer in self.layers}
+    rgb = [p for p in self.engine.rgb_planes[:-1] if p not in used]
+    scalers = [p for p in self.engine.scalers if p not in used]
+    if self.camera_pending and scalers:
+      scalers.pop()
+    return rgb, scalers
+
+  def reserved(self) -> int:
+    return len(self.pip_targets) + int(bool(self.pip_targets))
+
+  def overlay(self, key: str, picture: np.ndarray, target: Rect, under: np.ndarray, *, immutable=False, opaque=False,
+              backdrop: Rect | None = None) -> bool:
+    import cv2
+    if not self.overlays or key in self.promoted:
+      return False
+    h, w = picture.shape[:2]
+    scaled = (w, h) != (target.width, target.height)
+    rgb, scalers = self.free_graphics()
+    available = rgb + scalers
+    reserve = 0 if key in self.pip_targets else self.reserved()
+    if len(available) <= reserve or (scaled and not scalers):
+      return False
+    plane = scalers[0] if scaled else available[0]
+    available.remove(plane)
+    preserve = not opaque and cv2.norm(under, cv2.NORM_INF) != 0
+    if preserve and len(available) <= reserve:
+      return False
+    dest = replace(target, x=target.x + self.left, y=target.y + self.top)
+    layers = []
+    try:
+      if preserve:
+        height, width = under.shape[:2]
+        fb, prior = self.scratch(('under', key), width, height)
+        cv2.flip(under, 0, dst=prior)
+        area = backdrop or target
+        behind = Rect(area.x + self.left, area.y + self.top, width, height)
+        layers.append(Layer(available[0], fb, Rect(0, 0, width, height), behind))
+      fb, pixels = self.scratch(key, w, h)
+      slot = (self._scratch_bank, key)
+      if not immutable or self._uploaded.get(slot) is not picture:
+        pixels[:] = picture
+        self._uploaded[slot] = picture if immutable else None
+    except (OSError, RuntimeError, ValueError):
+      return False
+    layers.append(Layer(plane, fb, Rect(0, 0, w, h), dest))
+    self.layers.extend(layers)
+    self.promoted.add(key)
+    if preserve or opaque:
+      under[:] = 0
+    return True
 
   def shade(self, framebuffer: int, source: Rect, pixels: Rect) -> bool:
     """A premultiplied picture (part of a shade, a layer of the UI) as a plane over the video and under the UI,
     False when no plane is left for it."""
-    used = sum(1 for layer in self.layers if not layer.csc)
-    if used >= len(self.engine.rgb_planes) - 1:  # one stays for the UI
+    used = {layer.plane for layer in self.layers}
+    plane = next((p for p in self.engine.rgb_planes[:-1] if p not in used), None)
+    if plane is None:
       return False
-    self.layers.append(Layer(self.engine.rgb_planes[used], framebuffer, source,
+    self.layers.append(Layer(plane, framebuffer, source,
                              Rect(pixels.x + self.left, pixels.y + self.top, pixels.width, pixels.height)))
     return True
 
@@ -710,25 +828,38 @@ class Compositor:
     """Copy the UI (Raylib's screen buffer, bottom row first) into its layer and start the frame."""
     import cv2
     cv2.flip(screen, 0, dst=self._ui_content)
-    shades = sum(1 for layer in self.layers if not layer.csc)
-    ui = Layer(self.engine.rgb_planes[shades], self._ui_fb, Rect(0, 0, self.engine.width, self.engine.height),
+    ui = Layer(self.engine.rgb_planes[-1], self._ui_fb, Rect(0, 0, self.engine.width, self.engine.height),
                Rect(0, 0, self.engine.width, self.engine.height))
     self._ui_layer = ui
-    return self._write(self.layers, ui)
+    ok = self._write(self.layers, ui)
+    if not ok and self.promoted:
+      self.overlays = False
+    return ok
 
   def replace_phone(self, frame) -> None:
-    self.layers[0] = replace(self.layers[0], framebuffer=self._videos.framebuffer(frame))
+    self.replace_video(self.layers, 0, frame)
+
+  def replace_video(self, layers, index, frame):
+    if not layers[index].csc:
+      raise ValueError("Cannot replace a graphics layer with video")
+    layers[index] = replace(layers[index], framebuffer=self._videos.framebuffer(frame))
 
   def retain(self):
     self._scratch_bank ^= 1
-    return tuple(self.layers), self._ui_layer, tuple(self._blobs.values())
+    return list(self.layers), self._ui_layer, tuple(self._blobs.values())
 
   def refresh_phone(self, retained, frame) -> memoryview | None:
+    return self.refresh_videos(retained, {0: frame})
+
+  def refresh_videos(self, retained, replacements) -> memoryview | None:
     layers, ui, _blobs = retained
-    phone = replace(layers[0], framebuffer=self._videos.framebuffer(frame))
-    if not self._write([phone, *layers[1:]], ui, evict=False):
+    updated = list(layers)
+    for index, frame in replacements.items():
+      self.replace_video(updated, index, frame)
+    if not self._write(updated, ui, evict=False):
       return None
-    return self.finish()
+    layers[:] = updated
+    return self.finish(refresh=True)
 
   def _write(self, layers: list[Layer], ui: Layer, *, evict: bool = True) -> bool:
     buffer, output = self._outputs[self._next]
@@ -745,7 +876,7 @@ class Compositor:
     self.engine.wait()
     self._videos.close()
 
-  def finish(self) -> memoryview | None:
+  def finish(self, *, refresh=False) -> memoryview | None:
     """The finished NV12 frame, or None when the engine did not finish it."""
     buffer, self._written = self._written, None
     if buffer is None or not self.engine.wait():
@@ -753,6 +884,12 @@ class Compositor:
       return None
     if buffer.map is None:
       return None
+    if not refresh and self._retired:
+      shown = {layer.framebuffer for layer in self.layers}
+      for retired in self._retired.copy():
+        if retired[1] not in shown:
+          self.engine.discard(*retired)
+          self._retired.remove(retired)
     buffer.invalidate()
     self.failures = 0
     return memoryview(buffer.map)[:self.frame_bytes]
@@ -823,10 +960,10 @@ class ComposedReadback:
 
   def clear(self) -> None:
     """Start a frame: an empty layer list and a transparent UI, or opaque black once drawing on the CPU."""
+    self.compositor.begin()
     if self.broken:
       self._screen[:] = (0, 0, 0, 255)
       return
-    self.compositor.begin()
     self._screen[:] = 0
 
   def _on_screen(self) -> bool:
@@ -872,6 +1009,30 @@ class ComposedReadback:
     self._erase(placement.pixels, self.compositor.last_target)
     return True
 
+  def overlay(self, key, picture, position, *, immutable=False, opaque=False) -> bool:
+    if not self._on_screen():
+      return False
+    x, y, w, h = position
+    height, width = self._screen.shape[:2]
+    if x < 0 or y < 0 or x + w > width or y + h > height or min(w, h, *picture.shape[:2]) < 2:
+      return False
+    self.rl.rl_draw_render_batch_active()
+    target = Rect(*position)
+    pending = self.compositor.pip_targets
+    area = target
+    if key in pending and len(pending) > 1:
+      # Both bubbles can share the same layer of earlier drawing.
+      left = min(x, *(p.x for p in pending.values()))
+      top = min(y, *(p.y for p in pending.values()))
+      right = max(x + w, *(p.x + p.width for p in pending.values()))
+      bottom = max(y + h, *(p.y + p.height for p in pending.values()))
+      area = Rect(left, top, right - left, bottom - top)
+    x, y, w, h = map(int, (area.x, area.y, area.width, area.height))
+    under = self._screen[height - y - h:height - y, x:x + w]
+    ok = self.compositor.overlay(key, picture, target, under, immutable=immutable, opaque=opaque, backdrop=area)
+    pending.pop(key, None)
+    return ok
+
   def shade(self, x: int, y: int, width: int, bands) -> bool:
     """The top shade (bands of (top, height, upper color, lower color) below y): a plane of its own over the video it
     darkens and what was drawn over the video before it, blended into the UI by the CPU only where no video lies under
@@ -879,6 +1040,10 @@ class ComposedReadback:
     from openpilot.starpilot.ui.render_target import modelview_transform
     if not bands or not self._on_screen():
       return False
+    if self.compositor.pip_targets:
+      rgb, scalers = self.compositor.free_graphics()
+      if len(rgb) < 2 or len(rgb) + len(scalers) < self.compositor.reserved() + 2:
+        return False
     scale_x, scale_y, offset_x, offset_y = modelview_transform()
     if scale_x <= 0 or scale_y <= 0:
       return False
