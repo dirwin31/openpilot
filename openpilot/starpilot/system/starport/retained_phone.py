@@ -1,4 +1,4 @@
-"""Refresh the phone plane during a car UI draw, using the last completed hardware layers."""
+"""Refresh phone and cabin video while the road camera and model draw together."""
 from __future__ import annotations
 
 import threading
@@ -6,6 +6,7 @@ import time
 
 from openpilot.starpilot.system.starport.frame_source import FORMAT_NV12
 
+WRITEBACK_LEAD_NS = 7_000_000
 MAX_HOLD_NS = 100_000_000
 MAX_SCENE_AGE_NS = 180_000_000
 
@@ -31,6 +32,9 @@ class RetainedPhone:
     self.period = 50_000_000
     self.hold_until = 0
     self.snapshot = self.stream = self.layout = None
+    self.cabin = self.cabin_index = self.cabin_shape = None
+    self.cabin_id = -1
+    self.cabin_updates = 0
     self.stop = threading.Event()
     self.extra = self.unique = self.missed = 0
     self.thread = threading.Thread(target=self._run, name="phone-plane", daemon=True)
@@ -82,17 +86,37 @@ class RetainedPhone:
         return None
     return camera.client.timestamp_eof
 
+  def latch_cabin(self, stream, drawn):
+    self.cabin_index = None
+    if self.cabin is None:
+      return
+    index = self.compositor.cabin_index
+    if index is None or drawn is None or self.readback.broken or self.stop.is_set():
+      self.cabin.set_active(False)
+      return
+    frame_id, shape = drawn
+    frame = stream.poll(time.monotonic())
+    if frame is None or geometry(frame) != shape or frame.fd < 0:
+      return
+    if frame.frame_id != frame_id:
+      try:
+        self.compositor.replace_video(self.compositor.layers, index, frame)
+      except (OSError, RuntimeError, ValueError):
+        self.missed += 1
+        return
+    self.cabin_index, self.cabin_shape, self.cabin_id = index, shape, frame.frame_id
+
   def retain(self, camera, timestamp, captured, submitted, *, rendered=False):
     elapsed = submitted - self.last_full
     if 0 < elapsed < MAX_SCENE_AGE_NS:
       self.period = (self.period * 3 + elapsed) // 4
     self.last_full = submitted
     self.due = max(self.due, submitted) + self.interval
-    if not timestamp or self.readback.broken or self.readback.misses or self.stop.is_set():
+    if (not timestamp and self.cabin_index is None) or self.readback.broken or self.readback.misses or self.stop.is_set():
       return
-    self.unique += timestamp != self.last_phone
-    self.last_phone = timestamp
-    self.stream = camera.stream_type
+    self.unique += bool(timestamp and timestamp != self.last_phone)
+    self.last_phone = timestamp or 0
+    self.stream = camera.stream_type if timestamp else None
     self.snapshot = self.compositor.retain()
     # A slow bird's-eye draw can consume the entire camera hold budget before submission.
     self.hold_until = min(captured + MAX_SCENE_AGE_NS, submitted + MAX_HOLD_NS) if rendered else captured + MAX_HOLD_NS
@@ -101,31 +125,67 @@ class RetainedPhone:
 
   def stats(self):
     counts = {"phone_only_frames": self.extra, "unique_phone_frames": self.unique, "phone_refresh_misses": self.missed}
+    if self.cabin is not None:
+      counts["driver_refresh_frames"] = self.cabin_updates
+      self.cabin_updates = 0
     self.extra = self.unique = self.missed = 0
     return counts
 
-  def _refresh(self, client, now):
-    frame = client.recv(timeout_ms=0)
-    if frame is None or client.timestamp_eof <= self.last_phone:
+  def _refresh(self, client, now, *, present_at=None):
+    updates = {}
+    if self.stream is not None:
+      frame = client.recv(timeout_ms=0)
+      if frame is not None and client.timestamp_eof > self.last_phone:
+        if frame.fd < 0 or geometry(frame) != self.layout:
+          self.pause()
+          return
+        updates[0] = frame
+    if self.cabin_index is not None and self.cabin is not None:
+      self.cabin.set_active(True)
+      cabin = self.cabin.poll(time.monotonic())
+      self.cabin.release_retired()
+      if cabin is not None and cabin.frame_id > self.cabin_id:
+        if cabin.fd < 0 or geometry(cabin) != self.cabin_shape:
+          self.pause()
+          return
+        updates[self.cabin_index] = cabin
+    if not updates:
       return
-    if frame.fd < 0 or geometry(frame) != self.layout or self.producer.pending_request() != self.request:
+    if self.producer.pending_request() != self.request:
       self.pause()
       return
-    pixels = self.compositor.refresh_phone(self.snapshot, frame)
+    if time.monotonic_ns() + WRITEBACK_LEAD_NS // 2 >= self.hold_until:
+      self.pause()
+      self.missed += 1
+      return
+    snapshot = self.snapshot
+    pixels = (self.compositor.refresh_phone(snapshot, updates[0]) if self.cabin_index is None else
+              self.compositor.refresh_videos(snapshot, updates))
     if pixels is None:
       self.stop.set()
       self.missed += 1
       return
-    self.readback._last = pixels
+    if present_at is not None:
+      while (delay := present_at - time.monotonic_ns()) > 0:
+        self.condition.wait(delay / 1e9)
+        if self.snapshot is not snapshot or self.stop.is_set():
+          return
+      now = max(now, present_at)
     if time.monotonic_ns() >= self.hold_until or self.producer.pending_request() != self.request:
       self.pause()
       self.missed += 1
       return
     if self.producer.publish(self.request, pixels, now, FORMAT_NV12, advance=False):
+      self.readback._last = pixels
       self.last_extra = now
-      self.extra += 1
-      self.unique += 1
-      self.last_phone = client.timestamp_eof
+      if self.cabin_index in updates:
+        self.cabin_updates += 1
+        self.cabin_id = updates[self.cabin_index].frame_id
+      else:
+        self.extra += 1
+      if self.stream is not None and 0 in updates:
+        self.unique += 1
+        self.last_phone = client.timestamp_eof
       self.due = max(self.due, now) + self.interval
     else:
       self.missed += 1
@@ -140,19 +200,20 @@ class RetainedPhone:
         while not self.stop.is_set():
           now = time.monotonic_ns()
           target = self.target()
+          start = target - min(WRITEBACK_LEAD_NS, self.interval // 4)
           if self.snapshot is None or now >= self.expires or target >= self.expires:
             self.condition.wait()
-          elif now < target:
-            self.condition.wait((target - now) / 1e9)
-          elif client is None or stream != self.stream or not client.is_connected():
+          elif now < start:
+            self.condition.wait((start - now) / 1e9)
+          elif self.stream is not None and (client is None or stream != self.stream or not client.is_connected()):
             stream = self.stream
             client = phone_client(stream)
             if not client.connect(False):
               self.pause()
           else:
-            self._refresh(client, now)
-            if self.due - self.interval // 4 <= now:
-              self.condition.wait(0.004)
+            self._refresh(client, now, present_at=target)
+            if self.snapshot is not None and self.target() == target:
+              self.condition.wait(0.002)
     except (OSError, RuntimeError, ValueError) as error:
       print(f"Phone plane refresh disabled: {error}", flush=True)
       self.stop.set()
