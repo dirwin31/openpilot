@@ -1719,7 +1719,11 @@ class BirdsEyeRenderer(Widget):
     self._turn_position = None
     self._advance_maneuver()
     # The software ground pass covers everything below the far edge with _ground_plane: the panel is filled above it only.
-    self._background(rect, None if self.gpu_render else bem.far_edge_y(rect, self.config))
+    background = getattr(self, 'projection_background', None)
+    field = bem.far_edge_y(rect, self.config) if not self.gpu_render else None
+    composed = field is not None and not self.panel and background is not None and background(rect, field, BACKGROUND, GROUND)
+    if not composed:
+      self._background(rect, field)
     clip.begin_scissor_mode(rect.x, rect.y, rect.width, rect.height)
     _raw.rlDisableBackfaceCulling()
     try:
@@ -1733,7 +1737,8 @@ class BirdsEyeRenderer(Widget):
       # The ground stops at the far edge (bem.far_edge_y): map tiles reaching past x_max stay out of the band above.
       field = bem.far_edge_y(rect, self.config)
       clip.begin_scissor_mode(rect.x, field, rect.width, rect.y + rect.height - field)
-      self._ground_plane(rect, field)
+      if not composed:
+        self._ground_plane(rect, field)
       saved = _begin_ground(view)
       ground: list = []
       run = _run if saved is not None else ground.extend

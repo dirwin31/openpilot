@@ -331,6 +331,10 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       from openpilot.starpilot.system.starport.retained_ui import RetainedUI
       layers = RetainedUI(composed, layout)
       layout.onroad.projection_layers = layers
+      if layout.pip is not None:
+        layout.pip.projection_sink = layers.picture
+      if layout.now_playing_feed is not None:
+        layout.onroad.now_playing.projection_cover = layers.cover
       composed.asynchronous = phone is None and bool(request.flags & FLAG_ASYNC_READBACK)
     refresh = None
     if composed is not None and phone is not None and request.interval_us < 50_000 and os.getenv("STARPORT_RETAIN_PHONE", "1") == "1":
@@ -583,6 +587,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       if report is not None:
         if layers:
           report["reused_widgets"] = layers.stats()
+          report["dpu_layers"] = layers.plane_stats()
         if refresh:
           with guard:
             report.update(refresh.stats())
