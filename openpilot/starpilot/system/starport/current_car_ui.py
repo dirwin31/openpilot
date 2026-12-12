@@ -331,15 +331,26 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       from openpilot.starpilot.system.starport.retained_ui import RetainedUI
       layers = RetainedUI(composed, layout)
       layout.onroad.projection_layers = layers
+      if os.getenv("STARPORT_DRIVER_PIP") == "1":
+        from openpilot.starpilot.ui.pip_sidecam import PiPStream
+        layers.cabin = PiPStream()
+        resources.callback(layers.cabin.close)
       if layout.pip is not None:
         layout.pip.projection_sink = layers.picture
       if layout.now_playing_feed is not None:
         layout.onroad.now_playing.projection_cover = layers.cover
       composed.asynchronous = phone is None and bool(request.flags & FLAG_ASYNC_READBACK)
     refresh = None
-    if composed is not None and phone is not None and request.interval_us < 50_000 and os.getenv("STARPORT_RETAIN_PHONE", "1") == "1":
+    cabin = layers.cabin if layers else None
+    if (composed is not None and (phone is not None or cabin is not None) and request.interval_us < 50_000 and
+        os.getenv("STARPORT_RETAIN_PHONE", "1") == "1"):
       from openpilot.starpilot.system.starport.retained_phone import RetainedPhone
+      composed.asynchronous = False
       refresh = RetainedPhone(composed, producer, request)
+      if cabin is not None:
+        from openpilot.starpilot.ui.pip_sidecam import PiPStream
+        refresh.cabin = PiPStream()
+        resources.callback(refresh.cabin.close)
       guard = refresh.condition
       resources.callback(refresh.close)
       refresh.start()
@@ -566,6 +577,8 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       with guard:
         if refresh:
           timestamp = refresh.latch(phone_camera)
+          if cabin is not None and layers is not None:
+            refresh.latch_cabin(cabin, layers.cabin_frame)
           rendered = ui_state.started and layout.camera_stream is None and layout.birds_eye_display() == 'full'
           submission = time.monotonic_ns()
         readback.start(regions)
