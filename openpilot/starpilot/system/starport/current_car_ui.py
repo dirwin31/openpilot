@@ -10,7 +10,7 @@ and it can be read back without stalling the renderer.
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import gc
 import json
 import math
@@ -220,10 +220,16 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     layout_split = car_layout(geometry, phone_split.side) if phone_split else None
     watcher = ProjectionLayoutWatcher(canvas, source=source, legacy_birds_eye=render_layer,
                                       display_seed=split_display_seed if phone_split else comma_display_seed, split=layout_split)
+    guard = nullcontext()
+
+    def streaming():
+      with guard:
+        return producer.recently_sent()
+
     layout = ProjectionOnroad(viewport=layout_split.viewport if layout_split else canvas, customization=watcher.load(),
                               certificate_days=certificate_days_left(), layout_watcher=watcher, render_layer=render_layer,
                               reconnect_notice=reconnect_notice.take(),
-                              streaming=producer.recently_sent)
+                              streaming=streaming)
     stream_content = "render" if layout.render_layer else "camera"
     resources.callback(layout.close)
     watcher.start()
@@ -320,13 +326,26 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       readback = create_readback(FrameReadback, frame_bytes(request.width, request.height, pixel_format),
                                  asynchronous=bool(request.flags & FLAG_ASYNC_READBACK))
     resources.callback(lambda: readback.close())
+    layers = None
+    if composed is not None and os.getenv("STARPORT_RETAIN_UI", "1") == "1":
+      from openpilot.starpilot.system.starport.retained_ui import RetainedUI
+      layers = RetainedUI(composed, layout)
+      layout.onroad.projection_layers = layers
+      composed.asynchronous = phone is None and bool(request.flags & FLAG_ASYNC_READBACK)
+    refresh = None
+    if composed is not None and phone is not None and request.interval_us < 50_000 and os.getenv("STARPORT_RETAIN_PHONE", "1") == "1":
+      from openpilot.starpilot.system.starport.retained_phone import RetainedPhone
+      refresh = RetainedPhone(composed, producer, request)
+      guard = refresh.condition
+      resources.callback(refresh.close)
+      refresh.start()
     rgba_regions = [(output.id, request.width, request.height, 0)] if output is not None else []
     if software:
       rgba_regions = [(content.id, geometry.width, geometry.height, 0)]
     pixel_format_name = 'nv12' if converter is not None else 'rgba'
     pipeline = f"{pixel_format_name}, {'async' if readback.asynchronous else 'sync'} readback"
     if composed is not None:
-      pipeline = "nv12 from the display engine over the software renderer's UI, sync readback"
+      pipeline = f"nv12 from the display engine over the software renderer's UI, {'async' if readback.asynchronous else 'sync'} readback"
     elif software:
       pipeline = f"rgba from the software renderer ({readback.converter} color order), sync readback"
     from openpilot.starpilot.system.starport.gpu_kit import extension_for
@@ -358,7 +377,9 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     setup_dot = ((TOUCH_SETUP_DOT[0] * geometry.width - left) / geometry.scale,
                  (TOUCH_SETUP_DOT[1] * geometry.height - top) / geometry.scale)
 
-    def publish_readback() -> None:
+    rendered = False
+
+    def publish_readback() -> bool:
       """Hand the frame read back last to starportd.
 
       A failed asynchronous wait drops only that frame; repeated failures switch
@@ -377,16 +398,20 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
           if async_failures >= ASYNC_READBACK_FAILURES:
             readback.fall_back_to_sync()
             print(f"car view pipeline: {pixel_format_name}, sync readback (async failed {async_failures} times in a row)", flush=True)
-          return
+          return False
         summary.add("readback_wait", time.monotonic() - waited)
         async_failures = 0
+        if refresh and not rendered and not refresh.fresh(captured_ns):
+          summary.drop()
+          return False
         if not producer.publish(request, pixels, in_flight_ns, pixel_format, advance=False):
           summary.drop()
-          return
+          return False
         if pipeline_summary is not None and sampler is not None:
-          report = pipeline_summary.published(in_flight_ns, submitted_ns, time.monotonic_ns(), in_flight_camera)
+          report = pipeline_summary.published(captured_ns if refresh else in_flight_ns, submitted_ns, time.monotonic_ns(), in_flight_camera)
           if report is not None:
             sampler.summary = {**(sampler.summary or {}), **report}
+        return True
       finally:
         readback.release()
 
@@ -408,7 +433,10 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       if phone_split and now - target_touched > 5.0:
         target_touched = now  # keeps the phone size alive while the car shows its own screens too
         projection_ipc.touch_target()
-      pending = producer.pending_request(now)
+      with guard:
+        pending = producer.pending_request(now)
+        if refresh and pending != request:
+          refresh.pause()
       if pending is None:
         touch.drain()
         layout.cancel_touch()
@@ -450,6 +478,8 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
           continue
         captured_ns = time.monotonic_ns()
         now = captured_ns / 1e9
+      if composed is not None and composed.pending and composed.ready():
+        publish_readback()
       if sampler is not None:
         sampler.rendering = True
       frame_began = time.monotonic()
@@ -462,7 +492,11 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       if sampler is not None:
         sampler.onroad = ui_state.started
       phase = time.monotonic()
+      if layers:
+        layers.begin(ui_state.started, now)
       layout.prepare()  # offscreen passes (the map) must not run inside the content target
+      if composed is not None and composed.pending:
+        publish_readback()
       if retained.ENABLED:
         retained.prepare(content)  # widget caches asked for last frame, drawn where the frame will blit them
       summary.add("prepare", time.monotonic() - phase)
@@ -475,6 +509,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         # A frame still on the GPU when the next camera frame arrived is waited for here.
         publish_readback()
       phase = time.monotonic()
+      phone_camera = None
       rl.begin_texture_mode(content)
       if software:
         readback.target()
@@ -486,9 +521,11 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
           rl.cpu.rect(0, 0, geometry.width, geometry.height, rl.BLACK, rl.BLACK, rl.BLACK, rl.BLACK)
         else:
           rl.clear_background(rl.BLACK)
-        if phone_split:
+        if phone_split and phone is not None:
           phone.refresh()
-          phone.render(phone_split.phone.inside_border(30 * geometry.scale, phone_split.side == 'left'))  # the backmost layer
+          phone.render(phone_split.phone.inside_border(30 * geometry.scale, phone_split.side == 'left'))
+          if refresh:
+            phone_camera = refresh.phone_layer(phone.camera)
         rl.rl_push_matrix()
         try:
           rl.rl_translatef(left, top, 0)
@@ -522,18 +559,33 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
                               content_left=request.content_left, content_top=request.content_top)
       regions = converter.convert(content.texture) if converter is not None else rgba_regions
       producer.advance(request, captured_ns)
-      readback.start(regions)
-      summary.add("submit", time.monotonic() - phase)
-      in_flight_ns = captured_ns
-      if pipeline_summary is not None:
-        submitted_ns = time.monotonic_ns()
-        camera = layout.camera
-        in_flight_camera = ((int(layout.camera_stream), camera.client.frame_id, camera.client.timestamp_eof)
-                            if layout.camera_stream is not None and camera.frame is not None else None)
-      if not readback.asynchronous:
-        publish_readback()
-      report = summary.frame_done(frame_began, time.monotonic(), camera_paced=camera_paced)
+      with guard:
+        if refresh:
+          timestamp = refresh.latch(phone_camera)
+          rendered = ui_state.started and layout.camera_stream is None and layout.birds_eye_display() == 'full'
+          submission = time.monotonic_ns()
+        readback.start(regions)
+        summary.add("submit", time.monotonic() - phase)
+        in_flight_ns = refresh.presentation_time(captured_ns, submission) if refresh else captured_ns
+        if pipeline_summary is not None:
+          submitted_ns = time.monotonic_ns()
+          camera = layout.camera
+          in_flight_camera = ((int(layout.camera_stream), camera.client.frame_id, camera.client.timestamp_eof)
+                              if layout.camera_stream is not None and camera.frame is not None else None)
+        if not readback.asynchronous:
+          published = publish_readback()
+          if refresh and published:
+            refresh.retain(phone_camera, timestamp, captured_ns, submission, rendered=rendered)
+      done = time.monotonic()
+      if layers:
+        layers.finish(done - frame_began)
+      report = summary.frame_done(frame_began, done, camera_paced=camera_paced)
       if report is not None:
+        if layers:
+          report["reused_widgets"] = layers.stats()
+        if refresh:
+          with guard:
+            report.update(refresh.stats())
         print(json.dumps(report), flush=True)  # car_ui.log: one line per window, copied off with the other logs
         if sampler is not None:
           sampler.summary = {**(sampler.summary or {}), **report}

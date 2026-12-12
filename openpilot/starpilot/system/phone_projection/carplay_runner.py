@@ -271,7 +271,7 @@ class CarPlayRunner:
       self.session = session
       if self.trace is None:
         self.trace = self.trace_factory(self.phone)
-    self.ctx.audio.request(self.ctx.settings().audio == "music")
+    self.ctx.audio.request(not session.in_call and self.ctx.settings().audio == "music")
     self._set("active", f"{self.phone or 'iPhone'} connected")
     self.ctx.phone_joined(self.address, str(getattr(session, "peer", "") or ""))
 
@@ -375,6 +375,13 @@ class CarPlayRunner:
       guidance.close()
     if trace is not None:
       trace.close("CarPlay disconnected")
+
+  def on_call(self, session, active: bool) -> None:
+    with self.lock:
+      if session is not self.session:
+        return
+      self.ctx.audio.request(not active and self.ctx.settings().audio == "music")
+      self.ctx.log("carplay: audio released for call" if active else "carplay: call ended")
 
   def on_command(self, kind: str, params) -> None:
     trace = self.trace
