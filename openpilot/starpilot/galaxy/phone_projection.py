@@ -61,18 +61,13 @@ def snapshot(reader: StatusReader | None = None, root=projection_settings.ROOT, 
 
 
 def _sync_music_source(audio: str, music_layout=None) -> None:
-  """Phone audio on the music output makes the phone screen the music source, and keeping it on the phone ends that,
-  so the Music Source page stays true. Left on another source, the Bluetooth relay holds the phone's A2DP link and the
-  iPhone sends its music there instead of over CarPlay."""
+  """Match the music source to the phone's audio route."""
   from openpilot.starpilot.soloist import preferences
-  try:
-    current = preferences.load(music_layout)
-    if audio == 'music' and current.source != 'projection':
-      preferences.save(replace(current, source='projection'), music_layout)
-    elif audio == 'phone' and current.source == 'projection':
-      preferences.save(replace(current, source='spotify'), music_layout)
-  except (OSError, ValueError):
-    pass
+  current = preferences.load(music_layout)
+  if audio == 'music' and current.source != 'projection':
+    preferences.save(replace(current, source='projection'), music_layout)
+  elif audio == 'phone' and current.source == 'projection':
+    preferences.save(replace(current, source='spotify'), music_layout)
 
 
 def save(payload, root=projection_settings.ROOT, *, offroad=False, on_side=None, paired=None, music_layout=None) -> dict:
@@ -123,9 +118,9 @@ def save(payload, root=projection_settings.ROOT, *, offroad=False, on_side=None,
   if not changes:
     raise ValueError("Nothing to change.")
   moved_side = "side" in changes and changes["side"] != projection_settings.load(root).side
-  projection_settings.update(root, **changes)
+  saved = projection_settings.update(root, **changes)
   if "audio" in changes:
-    _sync_music_source(changes["audio"], music_layout)
+    _sync_music_source(saved.audio, music_layout)
   if moved_side and on_side is not None:
     on_side(changes["side"])
   if "enabled" in changes:

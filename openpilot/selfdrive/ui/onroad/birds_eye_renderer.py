@@ -188,7 +188,7 @@ class _Gpu3d:
     self.unload_vbo(col)
 
 
-_gpu3d: _Gpu3d | None | bool = None  # None: not tried yet; False: unavailable
+_gpu3d: _Gpu3d | bool | None = None  # None: not tried yet; False: unavailable
 
 
 def _gpu() -> _Gpu3d | None:
@@ -205,7 +205,7 @@ def _gpu() -> _Gpu3d | None:
 
 GPU_RENDER = False  # prototype: True draws through birds_eye_gpu (one shader, a few draw calls a frame) where the GL context allows
 
-_gpu_pass_state: beg.GpuPass | None | bool = None  # None: not tried yet; False: unavailable
+_gpu_pass_state: beg.GpuPass | bool | None = None  # None: not tried yet; False: unavailable
 
 
 def _gpu_pass() -> beg.GpuPass | None:
@@ -251,9 +251,7 @@ NAV_LANES_RANGE = (15.0, 55.0)
 NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2.2, 'uturn': -2.8,
              'slightleft': -0.6, 'left': -1.35, 'sharpleft': -2.2}  # rad, right-positive
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
-# The map's roads, by class (motorway, major, street, link, minor), styled like a navigation app at night: every
-# road one quiet grey, told apart by its width alone. The software renderer highlights the ego lane
-# (OWN_ROAD, _own_road_fill) above the ground roads and beneath any overpass.
+# Road widths distinguish classes, with the ego lane highlighted below overpasses.
 MAP_ROAD = (46, 51, 62)
 MAP_FILL = dict.fromkeys(range(5), MAP_ROAD)
 OWN_ROAD = (70, 77, 93)
@@ -661,8 +659,7 @@ def _map_cells_off_thread(anchor) -> MapCells:
 
 
 def map_key_rgb(key: int) -> tuple[int, int, int]:
-  """The color of a map layer key (birds_eye_worker.line_keys): ground fills by class, faint tunnels,
-  bridge decks a little lighter per level over a dark shadowed edge."""
+  """Choose a road color by class, tunnel or bridge level."""
   level, rest = divmod(key, MAP_DECK_KEY)
   if rest >= MAP_TUNNEL_KEY:
     return MAP_TUNNEL.get(rest - MAP_TUNNEL_KEY, MAP_TUNNEL[4])
@@ -698,8 +695,7 @@ class MapMesh(NamedTuple):
 
 
 def _map_mesh(anchor) -> MapMesh:
-  """Every road and bridge shadow of a tile joined into one strip for the GPU pass.
-  Built on the tile reader's thread; drawn in one call wherever the tile is."""
+  """Join roads and bridge shadows into one GPU strip per tile."""
   from openpilot.starpilot.ui.birds_eye_map import WIDTHS
   parts: dict[int, list] = {}
   for road_class, line, flags, layer in _map_lines(anchor):
@@ -1739,7 +1735,14 @@ class BirdsEyeRenderer(Widget):
       clip.begin_scissor_mode(rect.x, field, rect.width, rect.y + rect.height - field)
       self._ground_plane(rect, field)
       saved = _begin_ground(view)
-      run = _run if saved is not None else (lambda ops: _run_ground(ops, view))
+      ground: list = []
+      run = _run if saved is not None else ground.extend
+
+      def flush_ground():
+        if ground:
+          _run_ground(ground, view)
+          ground.clear()
+
       try:
         route = self._map(scene, view.x_max, tiles=True, ground=view if saved is None else None)
         road = None
@@ -1748,6 +1751,7 @@ class BirdsEyeRenderer(Widget):
           road = self._road_draw(scene, reference)
           run(road.road)
         if self._map_decks is not None:  # overpasses cross over the car's road, under its lane lines and path
+          flush_ground()
           self._map_decks.flush()
           self._map_decks = None
         if road is not None:
@@ -1757,6 +1761,7 @@ class BirdsEyeRenderer(Widget):
           path = self._path_draw(scene, reference)
           run(path.strips)
           if path.quads:
+            flush_ground()
             with _software_ground(view) if saved is None else nullcontext():
               _emit(path.quads)
           run(path.curve_edge)
@@ -1765,6 +1770,7 @@ class BirdsEyeRenderer(Widget):
         run(self._lead_previews(scene, leads))
         run(self._shadows([pose for _, pose in leads]))
         self._ego_ground(run)
+        flush_ground()
       finally:
         _end_ground(saved)
         clip.begin_scissor_mode(rect.x, rect.y, rect.width, rect.height)
@@ -3145,8 +3151,7 @@ class BirdsEyeRenderer(Widget):
     return (gpu, drawn) if drawn else None
 
   def _map_tiles(self, placed, lateral: float, turn: float, x_max: float, ground: bem.ViewParams | None = None) -> None:
-    """The road network as asphalt ribbons. Each tile's strips
-    were built once off the render thread; a frame only picks the cells in view and sets one matrix per tile."""
+    """Draw the visible cells of each road tile."""
     from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
     a = int(MAP_ALPHA * self.opacity * self._map_vis)
     if self._map_colours[0] != a:
@@ -3444,7 +3449,7 @@ class BirdsEyeRenderer(Widget):
 
   def _ego_ground(self, run=_run) -> None:
     """The ego's shadow and front tyres, drawn on the road during the ground pass (meters)."""
-    run(self._shadows([(EGO_FRONT - EGO_LENGTH / 2, 0.0, 0.0)]))
+    run(self._cached('ego_shadow', self.opacity, lambda: self._shadows([(EGO_FRONT - EGO_LENGTH / 2, 0.0, 0.0)])))
     run(self._front_tyres(self.scene.steering_deg))
 
   def _front_tyres(self, steering_deg: float) -> list:

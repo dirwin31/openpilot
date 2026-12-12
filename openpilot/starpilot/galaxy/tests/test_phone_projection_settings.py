@@ -220,3 +220,15 @@ def test_paired_phones_show_before_the_service_lists_them(tmp_path):
   assert len(phone_projection.snapshot(Reader(listed), root=tmp_path, paired=lambda: devices)["phones"]) == 1
   assert phone_projection.snapshot(Reader({}), root=tmp_path, paired=lambda: (_ for _ in ()).throw(OSError("bluetooth down")))["phones"] == []
   assert phone_projection.save({"side": "left"}, root=tmp_path, paired=lambda: devices)["phones"][0]["name"] == "moto g"
+
+
+def test_audio_route_reports_music_source_write_failure(tmp_path, monkeypatch):
+  from openpilot.starpilot.soloist import preferences
+  from openpilot.starpilot.soloist.paths import Layout
+
+  def fail(*_args):
+    raise OSError("source write failed")
+
+  monkeypatch.setattr(preferences, "save", fail)
+  with pytest.raises(OSError, match="source write failed"):
+    phone_projection.save({"audio": "music"}, root=tmp_path / "pp", music_layout=Layout(tmp_path / "soloist"))
