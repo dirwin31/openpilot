@@ -69,8 +69,7 @@ def ribbon(points: np.ndarray, half: float) -> tuple[np.ndarray, np.ndarray]:
 
 
 def line_keys(road_class: int, flags: int = 0, layer: int = 0) -> tuple[int, int | None, float, float]:
-  """(fill key, edge key or None, width scale, edge width in m). Ground roads and tunnels use a single fill.
-  A bridge is drawn at its deck level (at least 1) with a shadow."""
+  """Return the fill and shadow keys, width scale and shadow width in meters."""
   if flags & TUNNEL:
     return MAP_TUNNEL_KEY + road_class, None, MAP_TUNNEL_SCALE, 0.0
   if flags & BRIDGE:
@@ -80,8 +79,7 @@ def line_keys(road_class: int, flags: int = 0, layer: int = 0) -> tuple[int, int
 
 
 def key_order(key: int) -> tuple:
-  """Draw order of a layer key: tunnels, then ground fills, then each deck level's shadows and fills; within a
-  part, minor roads first so major ones end up on top."""
+  """Draw tunnels, ground roads and bridge decks in order, with major roads on top."""
   level, rest = divmod(key, MAP_DECK_KEY)
   if rest >= MAP_TUNNEL_KEY:
     return -1, 1, -(rest - MAP_TUNNEL_KEY)

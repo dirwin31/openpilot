@@ -23,7 +23,8 @@ import select
 import socket
 import struct
 import time
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 
@@ -286,6 +287,8 @@ class IonBuffer:
     self.address = C.addressof(C.c_char.from_buffer(self.map))
 
   def array(self, shape) -> np.ndarray:
+    if self.map is None:
+      raise RuntimeError("Display buffer is closed")
     return np.frombuffer(self.map, np.uint8, int(np.prod(shape))).reshape(shape)
 
   def invalidate(self) -> None:
@@ -392,7 +395,8 @@ class DisplayEngine:
     fits = [m for m in modes if m.hdisplay >= self.width and m.vdisplay >= self.height]
     if not fits:
       raise RuntimeError(f"no writeback mode fits {self.width}x{self.height}")
-    mode = _Mode.from_buffer_copy(min(fits, key=lambda m: (m.hdisplay * m.vdisplay, -m.vrefresh)))
+    chosen = min(fits, key=lambda m: (m.hdisplay * m.vdisplay, -m.vrefresh))
+    mode = _Mode.from_buffer_copy(chosen)
     mode.hdisplay, mode.vdisplay = self.width, self.height
     mode.name = f"{self.width}x{self.height}".encode()
     return mode
@@ -505,6 +509,13 @@ class DisplayEngine:
     self._fence, self._shown = fence.value, shown
     return True
 
+  def ready(self) -> bool:
+    if self._fence < 0:
+      return True
+    poller = select.poll()
+    poller.register(self._fence, select.POLLIN)
+    return bool(poller.poll(0))
+
   def wait(self, timeout_ms: int = FENCE_TIMEOUT_MS) -> bool:
     if self._fence < 0:
       return True
@@ -608,7 +619,10 @@ class Compositor:
       self._outputs.append((buffer, engine.framebuffer(engine.handle(buffer.fd), width, height, NV12, [width, width], [0, width * height])))
     self._next = 0
     self._written: IonBuffer | None = None
+    self.lock = threading.RLock()
     self._videos = VideoBuffers(engine)
+    self._scratch_bank = 0
+    self._ui_layer: Layer | None = None
     self._shades: dict[tuple, tuple[int, np.ndarray]] = {}
     self._scratch: dict = {}
     self._retired: list = []
@@ -649,7 +663,9 @@ class Compositor:
       return True
     plane = self.engine.video_planes[self.video_count]
     self.last_target = target
-    self.layers.append(Layer(plane, self._videos.framebuffer(frame), source,
+    with self.lock:
+      framebuffer = self._videos.framebuffer(frame)
+    self.layers.append(Layer(plane, framebuffer, source,
                              Rect(target.x + self.left, target.y + self.top, target.width, target.height),
                              _ROTATE_0 | (_REFLECT_X if placement.mirror else 0), _BLEND_OPAQUE, C.addressof(csc)))
     self._blobs[plane] = csc
@@ -669,6 +685,7 @@ class Compositor:
 
   def scratch(self, key, width: int, height: int) -> tuple[int, np.ndarray]:
     """A premultiplied (height, width, 4) picture the CPU fills every frame, and its framebuffer, kept per key."""
+    key = (self._scratch_bank, key)
     cached = self._scratch.get(key)
     if cached is None or cached[1].shape[:2] != (height, width):
       if cached is not None:
@@ -696,13 +713,32 @@ class Compositor:
     shades = sum(1 for layer in self.layers if not layer.csc)
     ui = Layer(self.engine.rgb_planes[shades], self._ui_fb, Rect(0, 0, self.engine.width, self.engine.height),
                Rect(0, 0, self.engine.width, self.engine.height))
+    self._ui_layer = ui
+    return self._write(self.layers, ui)
+
+  def replace_phone(self, frame) -> None:
+    self.layers[0] = replace(self.layers[0], framebuffer=self._videos.framebuffer(frame))
+
+  def retain(self):
+    self._scratch_bank ^= 1
+    return tuple(self.layers), self._ui_layer, tuple(self._blobs.values())
+
+  def refresh_phone(self, retained, frame) -> memoryview | None:
+    layers, ui, _blobs = retained
+    phone = replace(layers[0], framebuffer=self._videos.framebuffer(frame))
+    if not self._write([phone, *layers[1:]], ui, evict=False):
+      return None
+    return self.finish()
+
+  def _write(self, layers: list[Layer], ui: Layer, *, evict: bool = True) -> bool:
     buffer, output = self._outputs[self._next]
-    if not self.engine.write(output, [*self.layers, ui]):
+    if not self.engine.write(output, [*layers, ui]):
       self.failures += 1
       return False
     self._written = buffer
     self._next ^= 1
-    self._videos.evict({layer.framebuffer for layer in self.layers if layer.csc})
+    if evict:
+      self._videos.evict({layer.framebuffer for layer in layers if layer.csc})
     return True
 
   def close(self) -> None:
@@ -762,11 +798,7 @@ def rgba_to_nv12(rgba: np.ndarray, out: np.ndarray) -> None:
 
 
 class ComposedReadback:
-  """SoftwareReadback's interface for frames the display engine composes: the UI from Raylib's screen buffer, the
-  video and shade on planes, NV12 out. Synchronous, like the software readback it stands in for.
-
-  If the engine fails, the session carries on drawing everything on the CPU and converting it there, and the next
-  renderer starts on the CPU path (FAILED_PATH)."""
+  """Compose video and UI into NV12, falling back to software if the display engine fails."""
 
   asynchronous = False
   converter = "display engine"
@@ -922,7 +954,7 @@ class ComposedReadback:
       self._missed(f"compose failed ({os.strerror(error) if error else 'fence timeout'}) with {layers or 'the UI alone'}")
 
   def ready(self) -> bool:
-    return self.pending
+    return self.pending and (not self._composing or self.compositor.engine.ready())
 
   def gpu_finish(self) -> None:
     pass
@@ -959,6 +991,7 @@ class ComposedReadback:
     if self.broken:
       return
     self.broken = True
+    self.asynchronous = False
     print(f"display engine {reason}: this car view draws on the CPU, the next starts on the CPU path", flush=True)
     try:
       FAILED_PATH.write_text(reason)
@@ -970,9 +1003,12 @@ class ComposedReadback:
       pass
 
   def release(self) -> None:
+    if self.pending and self._composing and self.compositor._written is not None:
+      self.compositor.finish()
     self.pending = False
 
   def fall_back_to_sync(self) -> None:
+    self.asynchronous = False
     self.release()
 
   def close(self) -> None:

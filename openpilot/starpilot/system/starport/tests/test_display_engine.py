@@ -137,3 +137,49 @@ def test_even_source_shrinks_at_the_output_edge():
   placement = de.VideoPlacement(de.Rect(1.0, 0.0, 99.0, 100.0), de.Rect(0, 0, 99, 100), False)
   source, target = de.even_source(placement, 200, 200, 640, 480)
   assert source.x == 2.0 and source.width == 98.0 and target.x == 0.0
+
+
+def test_retained_phone_preserves_the_previous_ui_camera_and_color_blobs():
+  from unittest.mock import Mock
+  engine = Mock(width=64, height=32, rgb_planes=[4])
+  engine.buffer.return_value.array.side_effect = lambda shape: np.zeros(shape, dtype=np.uint8)
+  engine.framebuffer.side_effect = iter(range(100, 110))
+  compositor = de.Compositor(engine, 0, 0, 64, 32)
+  rect = de.Rect(0, 0, 32, 32)
+  blob = de.csc_blob(np.eye(3), (0, 0, 0))
+  phone = de.Layer(1, 5, rect, rect, csc=ctypes.addressof(blob))
+  road = de.Layer(2, 6, rect, rect, csc=ctypes.addressof(blob))
+  compositor.layers = [phone, road]
+  compositor._blobs[1] = blob
+  previous, _ = compositor.scratch("shade", 32, 32)
+  assert compositor.compose(np.zeros((32, 64, 4), dtype=np.uint8))
+  ui = engine.write.call_args.args[1][-1]
+  retained = compositor.retain()
+  compositor.begin()
+  compositor._blobs.clear()
+  current, _ = compositor.scratch("shade", 32, 32)
+  assert current != previous
+  engine.buffer.return_value.map = bytearray(compositor.frame_bytes)
+  assert compositor.refresh_phone(retained, _Frame(7)) is not None
+  updated, same_road, same_ui = engine.write.call_args.args[1]
+  assert updated.framebuffer != phone.framebuffer and updated.csc == phone.csc
+  assert same_road is road and same_ui is ui
+  assert retained[2] == (blob,)
+  assert not compositor.layers
+
+
+def test_checking_writeback_does_not_consume_the_fence():
+  import os
+  engine = object.__new__(de.DisplayEngine)
+  reader, writer = os.pipe()
+  try:
+    engine._fence = reader
+    assert not engine.ready()
+    os.write(writer, b"x")
+    assert engine.ready() and engine.ready()
+    assert engine.wait() and engine._fence == -1
+    assert engine.ready()
+  finally:
+    os.close(writer)
+    if engine._fence >= 0:
+      os.close(reader)

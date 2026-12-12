@@ -382,6 +382,17 @@ def test_road_of_a_stopped_or_earlier_model_is_dropped():
   assert not renderer.scene.valid, 'the model is from before this drive'
 
 
+def test_ego_shadow_is_reused_until_opacity_changes():
+  view, _ = _renderer_with_scene()
+  ops = []
+  view._ego_ground(ops.append)
+  view._ego_ground(ops.append)
+  assert ops[0] is ops[2]
+  view.opacity = 0.5
+  view._ego_ground(ops.append)
+  assert ops[0] is not ops[4]
+
+
 def test_front_tyres_turn_with_the_steering_wheel():
   view, _ = _renderer_with_scene()
   straight = view._front_tyres(0.0)

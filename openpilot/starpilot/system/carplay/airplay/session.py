@@ -30,7 +30,7 @@ def unsigned(value) -> int:
 
 
 def ntp_now() -> int:
-  t = time.time() + NTP_EPOCH
+  t = time.time() + NTP_EPOCH  # noqa: TID251 - NTP requires wall time
   return (int(t) << 32) | int((t % 1) * (1 << 32))
 
 
@@ -263,13 +263,10 @@ def rtp_summary(packet: bytes) -> str:
 
 
 def pcm_format(bits: int) -> tuple[int, int] | None:
-  for mask, fmt in PCM_FORMATS.items():
-    if bits & mask:
-      return fmt
-  return None
+  return PCM_FORMATS.get(bits)
 
 
-def open_audio_packet(key: bytes, packet: bytes) -> bytes | None:
+def open_audio_packet(key: bytes, packet: bytes, decoder=None) -> bytes | None:
   """Decrypt one realtime audio packet and return its PCM as little-endian 16-bit samples."""
   if len(packet) < RTP_HEADER + 16 + AUDIO_NONCE:
     return None
@@ -278,6 +275,8 @@ def open_audio_packet(key: bytes, packet: bytes) -> bytes | None:
     payload = open_(key, nonce, packet[RTP_HEADER:-AUDIO_NONCE], packet[4:RTP_HEADER])
   except Exception:
     return None
+  if decoder is not None:
+    return decoder.decode(payload)
   samples = array("h", payload[:len(payload) & ~1])
   samples.byteswap()  # the phone sends big-endian 16-bit samples
   return samples.tobytes()
@@ -286,13 +285,16 @@ def open_audio_packet(key: bytes, packet: bytes) -> bytes | None:
 class AudioStream:
   """Realtime audio (RTP over UDP, ChaCha20-Poly1305 per packet) with a control port that is drained and ignored."""
 
-  def __init__(self, key: bytes, host: str, audio_type: str, rate: int, channels: int, on_audio, log):
+  def __init__(self, key: bytes, host: str, audio_type: str, rate: int, channels: int, on_audio, log, decoder=None):
+    self.decoder = decoder
     self.key, self.audio_type, self.rate, self.channels, self.on_audio, self.log = key, audio_type, rate, channels, on_audio, log
     self.data = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     self.data.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
     self.data.bind((host, 0))
     self.control = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     self.control.bind((host, 0))
+    self.data.settimeout(0.5)
+    self.control.settimeout(0.5)
     self.port, self.control_port = self.data.getsockname()[1], self.control.getsockname()[1]
     self.closed = threading.Event()
     self.packets = self.failures = self.control_packets = 0
@@ -301,7 +303,7 @@ class AudioStream:
 
   def close(self) -> None:
     if not self.closed.is_set():
-      counts = f"{self.packets} packets, {self.failures} undecryptable, {self.control_packets} control packets"
+      counts = f"{self.packets} packets, {self.failures} invalid, {self.control_packets} control packets"
       self.log(f"carplay audio {self.audio_type}: closed after {counts}")
     self.closed.set()
     for sock in (self.data, self.control):
@@ -314,6 +316,8 @@ class AudioStream:
     while not self.closed.is_set():
       try:
         packet, sender = self.control.recvfrom(2048)
+      except TimeoutError:
+        continue
       except OSError:
         return
       self.control_packets += 1
@@ -324,15 +328,19 @@ class AudioStream:
     while not self.closed.is_set():
       try:
         packet, sender = self.data.recvfrom(4096)
+      except TimeoutError:
+        continue
       except OSError:
         return
       if self.packets + self.failures == 0:
         self.log(f"carplay audio {self.audio_type}: first data packet from {sender[0]}:{sender[1]} {rtp_summary(packet)}")
-      pcm = open_audio_packet(self.key, packet)
+      pcm = open_audio_packet(self.key, packet, self.decoder)
+      if self.closed.is_set():
+        return
       if pcm is None:
         self.failures += 1
         if self.failures == 1:
-          self.log(f"carplay audio {self.audio_type}: packet failed to decrypt")
+          self.log(f"carplay audio {self.audio_type}: packet failed to decrypt or decode")
         continue
       self.packets += 1
       if self.packets == 1:
@@ -397,6 +405,7 @@ class AirPlaySession:
     self.timing: Timing | None = None
     self.screen: ScreenStream | None = None
     self.iap_tunnel: IapTunnel | None = None
+    self.in_call = False
     self.audio: dict[tuple[int, str], AudioStream] = {}
     self.closed = threading.Event()
 
@@ -510,7 +519,7 @@ class AirPlaySession:
           if entry:
             result.append(entry)
       return 200, plistlib.dumps({"streams": result}, fmt=plistlib.FMT_BINARY), PLIST
-    self.log(f"airplay SETUP session name={body.get('name')!r} model={body.get('model')!r} "
+    self.log(f"airplay SETUP session name={body.get('name')!r} model={body.get('model')!r} " +
              f"features={body.get('features')}")
     self.log(f"airplay SETUP session {str(describe(body))[:1200]}")
     self.timing = Timing(self.host)
@@ -525,7 +534,22 @@ class AirPlaySession:
 
   def _setup_audio(self, kind: int, stream: dict) -> dict | None:
     audio_type = str(stream.get("audioType", "default"))
-    fmt = pcm_format(int(stream.get("audioFormat", 0) or 0))
+    if audio_type == "telephony":
+      self._call_state(True)
+      return None
+    if self.in_call or audio_type == "speechRecognition":
+      return None
+    bits = int(stream.get("audioFormat", 0) or 0)
+    fmt = pcm_format(bits)
+    decoder = None
+    if kind == 102 and audio_type == "media" and bits in (0x400000, 0x800000):
+      try:
+        from openpilot.starpilot.system.carplay.airplay.aac import AACDecoder, RATES
+        fmt = (RATES[bits], 2)
+        decoder = AACDecoder(fmt[0])
+      except (ImportError, OSError, AttributeError, RuntimeError) as error:
+        self.log(f"carplay AAC unavailable: {error}")
+        return None
     self.log(f"carplay audio {audio_type}: type={kind} format={stream.get('audioFormat')} keys={sorted(stream.keys())}")
     if fmt is None:
       self.log(f"carplay audio {audio_type}: unsupported format {stream.get('audioFormat')}")
@@ -536,12 +560,22 @@ class AirPlaySession:
     if previous:
       previous.close()
     label = f"alt-{audio_type}" if kind == 101 else audio_type  # main and alternate audio both use "default"
-    audio = AudioStream(key, self.host, label, *fmt, self._on_audio, self.log)
+    audio = AudioStream(key, self.host, label, *fmt, self._on_audio, self.log, decoder)
     self.audio[(kind, audio_type)] = audio
     self.log(f"carplay audio {audio_type}: setup type={kind} {fmt[0]} Hz x{fmt[1]}")
     return {"type": kind, "dataPort": audio.port, "controlPort": audio.control_port, "streamConnectionID": connection_id}
 
+  def _call_state(self, active: bool) -> None:
+    if self.cfg.disable_audio or active == self.in_call:
+      return
+    self.in_call = active
+    if active:
+      self._close_audio([])
+    self.sink.on_call(self, active)
+
   def _on_audio(self, audio_type: str, rate: int, channels: int, pcm: bytes) -> None:
+    if self.in_call or self.closed.is_set():
+      return
     handler = getattr(self.sink, "on_audio", None)
     if handler:
       handler(audio_type, rate, channels, pcm)
@@ -572,6 +606,12 @@ class AirPlaySession:
     except Exception:
       return
     self.log(f"airplay command {body.get('type')} {body.get('params', {})}")
+    params = body.get("params")
+    if body.get("type") == "modesChanged" and isinstance(params, dict):
+      for state in params.get("appStates") or ():
+        if isinstance(state, dict) and state.get("appStateID") == 2 and state.get("entity") in (0, 1, 2):
+          self._call_state(state["entity"] != 0)
+          break
     handler = getattr(self.sink, "on_command", None)
     if handler:
       handler(str(body.get("type", "")), body.get("params", {}))
@@ -616,7 +656,7 @@ class AirPlaySession:
         return False
       self.event_cseq += 1
       body = plistlib.dumps(command, fmt=plistlib.FMT_BINARY)
-      head = (f"POST /command RTSP/1.0\r\nContent-Type: {PLIST}\r\nContent-Length: {len(body)}\r\n"
+      head = (f"POST /command RTSP/1.0\r\nContent-Type: {PLIST}\r\nContent-Length: {len(body)}\r\n" +
               f"CSeq: {self.event_cseq}\r\n\r\n").encode()
       try:
         self.event_sock.sendall(self.event_cipher.encrypt(head + body))

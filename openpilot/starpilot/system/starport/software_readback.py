@@ -36,7 +36,10 @@ def _screen_buffer(width: int, height: int) -> np.ndarray | None:
   except ImportError:
     screen = None
   if screen is not None:  # Raylib post116 (AGNOS 20.8.3) hands out the buffer itself and no longer exports swGetColorBuffer
-    buffer = screen()
+    try:
+      buffer = screen()
+    except RuntimeError:
+      return None
     return buffer if buffer.shape == (height, width, 4) and buffer.dtype == np.uint8 else None
   try:
     from raylib_nb._backend import native
