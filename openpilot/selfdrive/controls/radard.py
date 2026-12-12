@@ -439,13 +439,14 @@ class RadarD:
     elif self.tesla_preap is not None:
       self.tesla_preap.update_tracks(sm, rr, self)
     else:
-      # Camera-listed vehicles are published for display; they pick leads only when opted in
-      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points
-                if self.camera_tracks or pt.trackId < CAMERA_TRACK_ID_BASE}
+      ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
       if self.ford_raw_radar:
         if self.ford_raw_lead:
           self._update_tracks(self.raw_tracks, {ids: rpt for ids, rpt in ar_pts.items() if ids >= RAW_RADAR_TRACK_ID_BASE})
         ar_pts = {ids: rpt for ids, rpt in ar_pts.items() if ids < RAW_RADAR_TRACK_ID_BASE}
+      # Camera-listed vehicles are published for display; they pick leads only when opted in
+      if not self.camera_tracks:
+        ar_pts = {ids: rpt for ids, rpt in ar_pts.items() if not CAMERA_TRACK_ID_BASE <= ids < RAW_RADAR_TRACK_ID_BASE}
       self._update_tracks(self.tracks, ar_pts)
 
     # *** publish radarState ***
