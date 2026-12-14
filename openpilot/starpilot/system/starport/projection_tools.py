@@ -115,9 +115,12 @@ def models_write(status: dict, key: str, value) -> tuple[str, dict]:
 # Spotify and phone music
 
 def music_rows(status: dict) -> list[dict]:
-  if not status.get("enabled"):
-    return [switch("enabled", "Spotify and phone music", False, reason="Finish setup in Galaxy first." if not status.get("keyPresent") else "")]
   prefs = status.get("preferences") or {}
+  guidance = []
+  if prefs.get("source") == "projection" and "guidanceLevel" in prefs:
+    guidance.append(slider("guidanceLevel", "Music during navigation and messages", prefs["guidanceLevel"], 0, 100, 5, "%"))
+  if not status.get("enabled"):
+    return guidance + [switch("enabled", "Spotify and phone music", False, reason="Finish setup in Galaxy first." if not status.get("keyPresent") else "")]
   phone = str(prefs.get("phoneName") or "")
   rows = [switch("enabled", "Spotify and phone music", True),
           select("source", "Music source", MUSIC_SOURCES.get(prefs.get("source"), "Spotify Connect"), list(MUSIC_SOURCES.values()),
@@ -125,6 +128,7 @@ def music_rows(status: dict) -> list[dict]:
                  reason=f"Phone relay plays {phone}." if phone else "Choose a phone for phone relay in Galaxy first."),
           switch("pullOnroad", "Start in the car", prefs.get("pullOnroad"), reason="Moves playback to the car when a drive starts."),
           slider("initialVolume", "Start volume", prefs.get("initialVolume", 60), 0, 100, 5, "%")]
+  rows.extend(guidance)
   if prefs.get("output") == "starport":
     rows += [switch("carAlerts", "Alerts on car speakers", prefs.get("carAlerts")),
              slider("alertVolume", "Alert volume", prefs.get("alertVolume", 60), 0, 100, 5, "%", available=bool(prefs.get("carAlerts"))),
@@ -148,7 +152,7 @@ def music_write(status: dict, key: str, value) -> tuple[str, dict]:
     return "/api/spotify/preferences", {"source": source}
   if key in ("pullOnroad", "carAlerts", "duckAlerts", "muteCommaAlerts"):
     return "/api/spotify/preferences", {key: _on(value)}
-  if key in ("initialVolume", "alertVolume", "duckLevel"):
+  if key in ("initialVolume", "alertVolume", "duckLevel", "guidanceLevel"):
     return "/api/spotify/preferences", {key: int(float(value))}
   raise ValueError("Unknown music setting")
 

@@ -194,3 +194,6 @@ assert.match(SpotifyPage.template, /aria-labelledby="gx-car-alerts-title"[\s\S]*
 assert.match(SpotifyPage.template, /<div class="gx-row gx-row--stack">[\s\S]*?aria-label="Car alert volume"/)
 assert.match(SpotifyPage.template, /<div v-if="setup\.preferences\.duckAlerts" class="gx-row gx-row--stack">[\s\S]*?aria-label="Music level during alerts"/)
 assert.match(SpotifyPage.template, /class="gx-btn gx-btn--tonal"[\s\S]*?Play test alert/)
+
+assert.equal(SpotifyPage.computed.guidanceLevelValue.call({ guidanceLevelDraft: null, setup: { preferences: { guidanceLevel: 0 } } }), 0)
+assert.match(SpotifyPage.template, /commitAlertPercent\('guidanceLevel', \$event\)/)
