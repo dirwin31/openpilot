@@ -26,6 +26,7 @@ from openpilot.starpilot.ui.controller_feature import SETUP_ACTION, SETUP_QUESTI
 from openpilot.starpilot.ui.vehicle_bool import VEHICLE_BOOL_KEYS, confirmation_question as vehicle_question
 from openpilot.starpilot.ui.conditional_feature import confirmation_question as conditional_question
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner, LABELS as APPEARANCE_LABELS
+from openpilot.starpilot.ui import streaming_blackout
 from openpilot.starpilot.ui.display_owner import AUTO_PREFIX as DISPLAY_AUTO_PREFIX, DisplayOwner, LABELS as DISPLAY_LABELS
 from openpilot.starpilot.ui.sounds_owner import SoundsOwner
 from openpilot.starpilot.ui.power_owner import PowerOwner, HOURS, VOLTS, POWER_KEYS, confirm_question as power_question
@@ -550,6 +551,8 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
   if key in DISPLAY_LABELS or key.startswith(DISPLAY_AUTO_PREFIX):
     value = request.value + (" " + row.unit if row.unit and request.value != "Auto" and not request.value.endswith(row.unit) else "")
     return f"Save {row.label.lower()} as {value}? This changes only the display."
+  if key == streaming_blackout.KEY:
+    return f"Set {row.label.lower()} to {request.value}? This changes only the comma's own screen."
   if key in APPEARANCE_LABELS:
     return f"Save {row.label} as {request.value}? This changes only the display."
   if key == VASM_RESET:
@@ -830,7 +833,8 @@ class SettingsGateway:
     if page == "localization":
       return self._localization_owner(ctx).snapshot(include_temperature=True)
     if page == "starport_options":
-      return self._device_settings_owner(ctx).snapshot(page)
+      state = self._device_settings_owner(ctx).snapshot(page)
+      return replace(state, rows=state.rows + (self._appearance_owner(ctx).streaming_screen_row(),)) if state.rows else state
     if page == "developer":
       state = self._appearance_owner(ctx).developer_snapshot()
       driving = self._device_settings_owner(ctx).snapshot("developer")
@@ -1145,6 +1149,8 @@ class SettingsGateway:
       return self._vasm_owner(ctx, live=True, session_valid=session_valid).apply(intent.request)
     if intent.page == "localization":
       return self._localization_owner(ctx, live=True, session_valid=session_valid).apply(intent.request)
+    if intent.page == "starport_options" and intent.request.key == streaming_blackout.KEY:
+      return self._appearance_owner(ctx, live=True, session_valid=session_valid).apply(intent.request)
     if intent.page == "starport_options":
       return self._device_settings_owner(ctx, live=True, session_valid=session_valid).apply(intent.request)
     from openpilot.starpilot.ui.preap_radar_feature import DEVICE_ONLY

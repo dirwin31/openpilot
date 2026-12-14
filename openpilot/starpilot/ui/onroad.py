@@ -247,7 +247,11 @@ class OnroadView:
       uniden.feed.set_enabled(uniden.runtime_active)
     if state.camera_available and self.camera_layer is None:
       raise ValueError("Camera observation requires a camera renderer")
-    if self.fonts.profile == Profile.LARGE:
+    if self.streaming_blackout_active(state):
+      self._alerts_only(state)
+      if uniden := getattr(self, "uniden", None):
+        uniden.render_border(state, state.viewport_width, 1080)
+    elif self.fonts.profile == Profile.LARGE:
       self._large(state)
       if uniden := getattr(self, "uniden", None):
         split = getattr(self, "split", None)
@@ -256,6 +260,48 @@ class OnroadView:
                                         self.projection_viewport or (state.viewport_width, 1080)))
     else:
       self._compact(state)
+
+  def streaming_blackout_active(self, state: OnroadState) -> bool:
+    """The comma's own screen is black with alerts only for this frame: the owner turned on "Black screen while
+    StarPort streams" and StarPort's drive view is reaching the car screen.
+
+    Never the projection, a layout or replay preview, or the reverse driver camera. A speed limit waiting for the
+    driver's answer brings the normal screen back while its prompt can show, since the prompt and its tap targets
+    belong to it. The lease is only read once the saved choice is on.
+    """
+    reader = getattr(self, "streaming_blackout", None)
+    return bool(reader is not None and self.projection_viewport is None and state.visual_preview is None and
+                not state.reverse_driver_camera and streaming_blackout.enabled(state.customization) and
+                not manual_slc_confirmation(self.fonts.profile, state) and reader())
+
+  def _alerts_only(self, state: OnroadState) -> None:
+    """A black screen with the alert layer: no camera receive or upload, model, HUD, widgets, borders, map or PiP.
+
+    The large screen also keeps an open Quick Select and its developer sidebar; render() adds the Uniden border.
+    The widgets' places take no taps.
+    """
+    if self.fonts.profile == Profile.LARGE:
+      width, height = state.viewport_width, 1080
+      rl.draw_rectangle_rec(rl.Rectangle(0, 0, width, height), rl.BLACK)
+      content = rl.Rectangle(30, 30, width - 60, height - 60)
+      clip.begin_scissor_mode(30, 30, int(content.width), int(content.height))
+      try:
+        if (quick_select := getattr(self, 'quick_select_layer', None)) is not None:
+          quick_select(content, state)
+        self.alert.render(content, state.alert)
+      finally:
+        clip.end_scissor_mode()
+      if state.appearance.show_developer_sidebar:
+        render_live_sidebar(self.fonts, rl.Rectangle(width, 0, SIDEBAR_WIDTH, height), state.developer_metrics)
+      return
+    rl.draw_rectangle(0, 0, 536, 240, rl.BLACK)
+    clip.begin_scissor_mode(0, 0, 476, 240)
+    try:
+      signals = state.border_signals
+      direction = (-1 if signals.left_blinker else 1 if signals.right_blinker else 0) if signals else 0
+      self.alert.render(rl.Rectangle(0, 0, 476, 240), state.alert, signal_direction=direction)
+    finally:
+      clip.end_scissor_mode()
 
   def _camera_replaced(self, camera_enabled: bool) -> bool:
     replaced = getattr(self, "camera_replaced", None)

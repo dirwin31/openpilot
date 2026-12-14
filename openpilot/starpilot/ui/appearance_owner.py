@@ -7,6 +7,7 @@ import math
 
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.ui import streaming_blackout
 from openpilot.starpilot.ui.onroad_customization import MAX_BYTES, PARAM_KEY, decode_document, default_document
 from openpilot.starpilot.ui.appearance_preferences import (CAMERA_LABELS, DEFAULTS, LEAD_INFO_LABELS, MAX_RAW_BYTES,
                                                           RETIRED_DISPLAY_KEYS, read_camera_view, read_lead_info, read_visibility)
@@ -136,7 +137,25 @@ class AppearanceOwner:
     return FeatureSettingsState("developer", "Developer", "Advanced display calibration for every vehicle.",
                                 (row,), self.parked())
 
+  def streaming_screen_row(self) -> FeatureRow:
+    raw, document = self._motion_source()
+    valid = document is not None
+    return FeatureRow(streaming_blackout.KEY, streaming_blackout.LABEL,
+                      streaming_blackout.mode(document) if valid else "Unavailable",
+                      source=raw, choices=streaming_blackout.CHOICES if valid else (), default_value=streaming_blackout.NORMAL,
+                      available=self.parked() and valid,
+                      reason=streaming_blackout.DESCRIPTION if valid else "Repair the saved driving-screen layout first.")
+
   def apply(self, request: FeatureSettingsRequest) -> bool:
+    if request.key == streaming_blackout.KEY:
+      raw, document = self._motion_source()
+      if document is None or request.expected != raw or request.value not in streaming_blackout.CHOICES:
+        return False
+      streaming_blackout.set_mode(document, request.value)
+      result = commit_exact(self.params, key=PARAM_KEY, max_bytes=MAX_BYTES,
+                            raw=json.dumps(document, separators=(',', ':')).encode(), expected=raw,
+                            authorized=self.parked, temp_prefix='.appearance-')
+      return result.committed and result.verified
     if request.key == "SpeedDisplayOffset":
       raw, document = self._motion_source()
       if document is None or request.expected != raw or type(request.value) is not str:

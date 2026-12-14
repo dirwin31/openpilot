@@ -724,6 +724,10 @@ class ProjectionOnroad:
   def render(self):
     ui = self.native.ui_state
     self.camera_stream = None
+    # A drawn frame is not yet a shown one: the lease follows frames the car's connection accepted in the last second.
+    lease, streaming = getattr(self, '_stream_lease', None), getattr(self, '_streaming', None)
+    if ui.started and lease is not None and streaming is not None and streaming():
+      lease.touch()  # at most one utime a second
     if ui.started:
       now_ns = time.monotonic_ns()
       timer_enabled = bool((self.customization or {}).get('widgets', {}).get('stopped_timer', {}).get('enabled', False))
