@@ -388,6 +388,8 @@ class CarPlayRunner:
     trace = self.trace
     if trace is not None:
       trace.event("airplay_command", type=kind, params=params)  # modesChanged shows when the phone runs turn-by-turn
+    if kind in ("duckAudio", "unduckAudio"):
+      self.ctx.audio.duck_audio(kind == "duckAudio")
     if kind == "modesChanged":
       speaking = phone_speaking(params)
       if speaking is not None and speaking != self.speaking:

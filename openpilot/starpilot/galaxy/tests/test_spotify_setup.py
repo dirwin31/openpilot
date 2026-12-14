@@ -331,3 +331,16 @@ def test_mute_comma_alerts_saves_while_driving_and_defaults_on_old_config(owner)
   del raw['mute_comma_alerts']
   layout.config.write_text(json.dumps(raw))
   assert preferences.load(layout).mute_comma_alerts is False
+
+
+def test_guidance_level_is_independent_of_driving_alerts(owner):
+  setup, state, layout, _ = owner
+  state['parked'] = False
+  assert setup.status(SESSION)['preferences']['guidanceLevel'] == 25
+  for level in (0, 40, 100):
+    status = setup.save_preferences(SESSION, {'guidanceLevel': level})
+    assert status['preferences']['guidanceLevel'] == preferences.load(layout).guidance_level == level
+    assert status['preferences']['duckLevel'] == 25
+  for bad in (-1, 101, False, '25'):
+    with pytest.raises(SetupRejected):
+      setup.save_preferences(SESSION, {'guidanceLevel': bad})

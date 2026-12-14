@@ -38,12 +38,15 @@ class Preferences:
   duck_level: int = field(default=25, compare=False)
   mute_comma_alerts: bool = field(default=False, compare=False)
 
+  guidance_level: int = field(default=25, compare=False)
+
   def public(self) -> dict:
     return {'deviceName': self.device_name, 'cacheMb': self.cache_mb, 'initialVolume': self.initial_volume,
             'output': self.output, 'outputAddress': self.output_address, 'outputName': self.output_name,
             'source': self.source, 'phoneAddress': self.phone_address, 'phoneName': self.phone_name,
             'pauseMute': self.pause_mute, 'skipMute': self.skip_mute, 'muteMax': MUTE_MAX,
             'pullOnroad': self.pull_onroad, 'carAlerts': self.car_alerts, 'alertVolume': self.alert_volume,
+            'guidanceLevel': self.guidance_level,
             'duckAlerts': self.duck_alerts, 'duckLevel': self.duck_level, 'muteCommaAlerts': self.mute_comma_alerts}
 
 
@@ -79,6 +82,8 @@ def validated(values: dict) -> Preferences:
   phone_name = prefs.phone_name.strip()[:80] if isinstance(prefs.phone_name, str) else ''
   if type(prefs.alert_volume) is not int or not 0 <= prefs.alert_volume <= 100:
     raise ValueError('Alert volume must be 0–100')
+  if type(prefs.guidance_level) is not int or not 0 <= prefs.guidance_level <= 100:
+    raise ValueError('Guidance music level must be 0–100')
   if type(prefs.duck_level) is not int or not 0 <= prefs.duck_level <= 100:
     raise ValueError('Duck level must be 0–100')
   if type(prefs.car_alerts) is not bool or type(prefs.duck_alerts) is not bool or type(prefs.mute_comma_alerts) is not bool:
@@ -88,7 +93,7 @@ def validated(values: dict) -> Preferences:
   return Preferences(name, prefs.cache_mb, prefs.initial_volume, prefs.output, address, output_name if address else '',
                      prefs.source, phone, phone_name if phone else '', _mute(prefs.pause_mute), _mute(prefs.skip_mute),
                      prefs.pull_onroad, prefs.car_alerts, prefs.alert_volume, prefs.duck_alerts, prefs.duck_level,
-                     prefs.mute_comma_alerts)
+                     prefs.mute_comma_alerts, prefs.guidance_level)
 
 
 def load(layout: Layout | None = None) -> Preferences:

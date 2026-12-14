@@ -266,7 +266,7 @@ export const SpotifyPage = {
     setup: null, busy: false, error: "", uploadProgress: null, now: Date.now(),
     installOpen: false, removeOpen: false, removeKeyOpen: false, resetOpen: false, showSetup: false, downloadStarted: false,
     archiveFile: null, archiveMagicError: "", archiveChecking: false, archiveSelection: 0, installAttempted: false, installBaseline: null,
-    keyValue: "", keyEditing: false, nameValue: "", pauseDraft: null, skipDraft: null, alertVolumeDraft: null, duckLevelDraft: null,
+    keyValue: "", keyEditing: false, nameValue: "", pauseDraft: null, skipDraft: null, alertVolumeDraft: null, guidanceLevelDraft: null, duckLevelDraft: null,
   }),
   mounted() {
     this.feed = new SpotifyFeed({ publish: (value) => Object.assign(this, value, { now: Date.now() }), unauthorized: this.unauthorized })
@@ -304,6 +304,7 @@ export const SpotifyPage = {
     pauseMuteLabel() { return muteLabel(this.pauseDraft ?? this.setup?.preferences.pauseMute) },
     skipMuteLabel() { return muteLabel(this.skipDraft ?? this.setup?.preferences.skipMute) },
     alertVolumeValue() { return this.alertVolumeDraft ?? this.setup?.preferences.alertVolume ?? 70 },
+    guidanceLevelValue() { return this.guidanceLevelDraft ?? this.setup?.preferences.guidanceLevel ?? 25 },
     duckLevelValue() { return this.duckLevelDraft ?? this.setup?.preferences.duckLevel ?? 25 },
     duckLevelLabel() { return duckLevelLabel(this.duckLevelValue) },
     duckAlertsDesc() {
@@ -483,6 +484,13 @@ export const SpotifyPage = {
             <span class="gx-row__desc" role="status">{{ statusText }}</span>
             <div class="gx-row__links"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/phone-screen')"><i class="bi bi-phone" aria-hidden="true"></i> Phone Screen</button></div>
           </div>
+        </div>
+        <div v-if="projectionSource && setup.preferences.guidanceLevel != null" class="gx-row gx-row--stack">
+          <label class="gx-slider-row"><span class="gx-row__label">Music during navigation and messages <span class="gx-row__value">{{ guidanceLevelValue }}%</span></span>
+            <input type="range" class="gx-slider" min="0" max="100" step="1" :value="guidanceLevelValue"
+              aria-label="Music during navigation and messages" :disabled="busy"
+              @input="guidanceLevelDraft = Number($event.target.value)" @change="commitAlertPercent('guidanceLevel', $event)" /></label>
+          <span class="gx-row__desc">Choose how much music stays audible during prompts. 100% keeps full volume. Your phone may pause music for Siri.</span>
         </div>
         <template v-if="phoneSource">
           <div class="gx-row">

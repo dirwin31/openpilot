@@ -72,7 +72,9 @@ class PulseStream:
     self.lib.pa_simple_write.restype = C.c_int
     self.lib.pa_simple_free.argtypes = [C.c_void_p]
     frame = 2 * channels
-    attr = BufferAttr(rate * frame // 2, rate * frame // 10, 0xFFFFFFFF, rate * frame // 50, 0xFFFFFFFF)
+    # Buffer Wi-Fi bursts on music only. Prompts and Siri need the shorter response time.
+    target_ms = 250 if name == "carplay-media" else 100
+    attr = BufferAttr(rate * frame // 2, rate * frame * target_ms // 1000, 0xFFFFFFFF, rate * frame // 50, 0xFFFFFFFF)
     error = C.c_int()
     self.stream = self.lib.pa_simple_new(f"unix:{server}".encode(), b"StarPilot phone projection", 1, sink.encode(),
                                          name.encode(), C.byref(SampleSpec(SAMPLE_S16LE, rate, channels)), None,
@@ -105,6 +107,7 @@ class StreamWriter:
     self.guidance_retry_at = 0.0
     self.guidance_failed = False
     self.route_checked = 0.0
+    self.gain = 1.0
     self.thread = threading.Thread(target=self._run, name=f"projection-audio-{name}", daemon=True)
     self.thread.start()
 
@@ -158,6 +161,20 @@ class StreamWriter:
     out.log(f"projection audio: {self.name} playing through the music output")
     return stream
 
+  def _music(self, pcm: bytes, rate: int, channels: int, now: float) -> bytes:
+    target = self.output.music_gain(now)
+    if not pcm or len(pcm) % (2 * channels) or target == self.gain == 1.0:
+      return pcm
+    import numpy as np
+    frames = np.frombuffer(pcm, dtype="<i2").reshape(-1, channels)
+    # Smooth changes across packets, with a quicker attack than release.
+    delta = target - self.gain
+    seconds = 0.04 if delta < 0 else 0.20
+    ramp = np.minimum(np.arange(1, len(frames) + 1) / (seconds * rate), abs(delta))
+    gains = self.gain + np.sign(delta) * ramp
+    self.gain = float(gains[-1])
+    return (frames * gains[:, None]).astype("<i2").tobytes()
+
   def _write(self, rate: int, channels: int, pcm: bytes) -> None:
     out = self.output
     now = time.monotonic()
@@ -183,6 +200,8 @@ class StreamWriter:
         out.log(f"projection audio: {self.name} unavailable: {error}")
         return
     try:
+      if self.name in ("carplay-media", "android-media"):
+        pcm = self._music(pcm, rate, channels, now)
       self.stream.write(pcm)
     except OSError as error:
       out.log(f"projection audio: {self.name} stopped: {error}")
@@ -199,6 +218,21 @@ class MusicOutput:
     self.writers: dict[str, StreamWriter] = {}
     self.lock = threading.Lock()
     self.wanted = False
+    self.duck_until = self.prompt_until = self.refresh_at = 0.0
+    self.level = 25
+
+  def duck_audio(self, active: bool) -> None:
+    # Recover if the phone disconnects or loses the matching unduck command.
+    self.duck_until = time.monotonic() + 30.0 if active else 0.0
+
+  def music_gain(self, now: float) -> float:
+    if now >= max(self.duck_until, self.prompt_until):
+      return 1.0
+    if now >= self.refresh_at:
+      from openpilot.starpilot.soloist import preferences
+      self.level = preferences.load().guidance_level
+      self.refresh_at = now + 1.0
+    return self.level / 100.0
 
   def request(self, wanted: bool) -> None:
     """Ask the music supervisor to keep its audio server running for the phone."""
@@ -218,6 +252,12 @@ class MusicOutput:
   def write(self, name: str, rate: int, channels: int, pcm: bytes) -> bool:
     if not self.wanted:
       return False
+    if is_guidance(name) and pcm and len(pcm) % 2 == 0:
+      # Android speech and short CarPlay notifications may have no duck command.
+      import numpy as np
+      samples = np.frombuffer(pcm, dtype="<i2")
+      if samples.max() > 16 or samples.min() < -16:
+        self.prompt_until = time.monotonic() + 0.25
     with self.lock:
       writer = self.writers.get(name)
       if writer is None:
@@ -232,6 +272,7 @@ class MusicOutput:
       writer.put(STOP)
 
   def stop_all(self) -> None:
+    self.duck_until = self.prompt_until = 0.0
     with self.lock:
       writers = list(self.writers.values())
     for writer in writers:

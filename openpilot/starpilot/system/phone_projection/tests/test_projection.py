@@ -702,3 +702,34 @@ def test_carplay_now_playing_frames_fill_the_card_and_its_buttons_press_media_ke
   runner.media("next")
   runner.media("seek")
   assert pressed == [4]
+
+
+def test_carplay_duck_commands_and_notification_music_level(monkeypatch, tmp_path):
+  from types import SimpleNamespace
+  from openpilot.starpilot.soloist import preferences
+  from openpilot.starpilot.system.phone_projection.audio import MusicOutput, StreamWriter
+  from openpilot.starpilot.system.phone_projection.carplay_runner import CarPlayRunner
+
+  monkeypatch.setattr(preferences, "load", lambda: preferences.Preferences(guidance_level=40))
+  output = MusicOutput(request_path=tmp_path / "request", socket_path=lambda: tmp_path / "absent")
+  runner = CarPlayRunner.__new__(CarPlayRunner)
+  runner.ctx, runner.trace = SimpleNamespace(audio=output), None
+  writer = StreamWriter.__new__(StreamWriter)
+  writer.output, writer.gain = output, 1.0
+  music = struct.pack("<hh", 8000, -8000) * 4800
+  runner.on_command("duckAudio", {"volume": -14})
+  now = time.monotonic()
+  quiet = writer._music(music, 48000, 2, now)
+  assert struct.unpack("<hh", quiet[-4:]) == (3200, -3200)
+  assert output.music_gain(now + 31) == 1.0
+  runner.on_command("unduckAudio", {})
+  assert writer._music(music * 2, 48000, 2, now)[-4:] == music[-4:]
+  output.request(True)
+  try:
+    output.write("carplay-alt-alert", 48000, 1, bytes(128))
+    assert output.music_gain(time.monotonic()) == 1.0
+    output.write("carplay-alt-alert", 48000, 1, music)
+    assert output.music_gain(time.monotonic()) == 0.4
+  finally:
+    output.close()
+  assert output.music_gain(time.monotonic()) == 1.0

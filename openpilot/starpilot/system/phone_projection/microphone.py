@@ -5,13 +5,13 @@ import threading
 from collections.abc import Callable
 
 SAMPLE_RATE = 16000
-SILENCE_SECONDS = 0.05  # micd publishes 50 ms blocks; this keeps the same pace when it is not running
+SILENCE_SECONDS = 0.10  # Allow jitter between 50 ms micd blocks before substituting silence.
 SILENCE = bytes(int(SAMPLE_RATE * SILENCE_SECONDS) * 2)
 
 
 def _micd_reader() -> Callable[[float], bytes | None]:
   """A reader that returns the next rawAudioData block, or None when none arrived in time."""
-  from cereal import messaging
+  from openpilot.cereal import messaging
   sock = messaging.sub_sock("rawAudioData", conflate=False, timeout=int(SILENCE_SECONDS * 1000))
 
   def read(_timeout: float) -> bytes | None:
