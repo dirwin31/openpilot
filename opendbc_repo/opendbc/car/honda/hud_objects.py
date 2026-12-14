@@ -6,8 +6,19 @@ from opendbc.can.parser import CANParser
 NUM_SLOTS = 10
 
 # ---- Receive: camera HUD_OBJECTS -> snapshot --------------------------------
-# Empty slot sentinel is max value of 1023, or 196.9 m after scaling
-LONG_DIST_CAP_M = 195.0
+# Scales of the 2022 Civic camera's own objects (LONG_DIST and LAT_DIST in the DBC): its distance is measured from the
+# front bumper and sits a constant ~1.75 m under the model lead's camera-frame distance from 40 to 200 m.
+LONG_DIST_SCALE, LONG_DIST_OFFSET = 0.1992, -13.85
+LAT_DIST_SCALE = 0.11
+EMPTY_LONG_RAW = 1023  # 10-bit max marks an empty slot
+EMPTY_LAT_RAW = 2047   # 12-bit signed max
+
+
+def _long_dist(raw: float) -> float:
+  return raw * LONG_DIST_SCALE + LONG_DIST_OFFSET
+
+
+LONG_DIST_CAP_M = _long_dist(EMPTY_LONG_RAW - 0.5)  # anything shorter is a vehicle
 
 
 @dataclass
@@ -75,17 +86,18 @@ INACTIVE = {
   "IS_LEAD_CAR": 0,
   "CAR_TYPE": -1,
   "ROTATION": -128,
-  "LONG_DIST": 196.9,    # raw 1023 = empty
-  "LAT_DIST": 204.7,     # max
+  "LONG_DIST": _long_dist(EMPTY_LONG_RAW),
+  "LAT_DIST": EMPTY_LAT_RAW * LAT_DIST_SCALE,
 }
 
 CAR_TYPE_CAR = 7
-LONG_DIST_MAX_M = 194.0  # keep an active lead below the 196.9 empty sentinel
-LAT_DIST_LIM_M = 204.7   # 12-bit signed @0.1 -> ±204.x m
+LONG_DIST_MAX_M = _long_dist(EMPTY_LONG_RAW - 1)  # keep an active lead below the empty sentinel
+LAT_DIST_LIM_M = (EMPTY_LAT_RAW - 1) * LAT_DIST_SCALE
+CAMERA_TO_FRONT_M = 1.52  # the model's lead distance is from the camera, the camera's objects from the front bumper
 
 # The dash renders LAT_DIST in the ego frame but under-scales it ~0.3x
 # So scale OP's lead yRel by LAT_SCALE to land the lead car marker on our lane
-LAT_SCALE = 0.35
+LAT_SCALE = 0.385  # tuned on the dash as 0.35 at 0.1 m per unit; the same raw values at 0.11 m per unit
 
 # Used when no rotation available from camera (OP disengaged)
 ROT_BAND_M = 1.5         # m of lateral offset per rotation step
@@ -179,8 +191,8 @@ LEAD_PROB_ON = 0.5   # modelV2 leadsV3 prob to treat a lead as present
 
 @dataclass
 class ModelLead:
-  """OP's lead from modelV2.leadsV3, in the model's device-frame convention (yRel +left) — same as the forwarded
-  camera objects and the dash's LAT_DIST, so the author packs it straight through."""
+  """OP's lead from modelV2.leadsV3 with yRel +left like radard's leads, the forwarded camera objects and the dash's
+  LAT_DIST, so the author packs it straight through."""
   status: bool
   dRel: float
   yRel: float   # +left
@@ -188,14 +200,14 @@ class ModelLead:
 
 
 def lead_from_model(model, v_ego):
-  """OP's lead from modelV2.leadsV3[0] for radarless cars (no radar lead). leadsV3 is device-frame (x +fwd, y +left)
-  with absolute v; we keep the model's +left convention (matches the dash's LAT_DIST and the forwarded camera objects)
-  and only make v relative (v - vEgo) for the smoother's feed-forward. Inactive when the lead is missing/below LEAD_PROB_ON."""
+  """OP's lead from modelV2.leadsV3[0] for radarless cars (no radar lead). leadsV3 is device-frame (x +fwd, y +right)
+  with absolute v; y is negated to +left as radard does (matches the dash's LAT_DIST and the forwarded camera objects)
+  and v made relative (v - vEgo) for the smoother's feed-forward. Inactive when the lead is missing/below LEAD_PROB_ON."""
   leads = model.leadsV3 if model is not None else ()
   if len(leads) == 0 or leads[0].prob < LEAD_PROB_ON or len(leads[0].x) == 0:
     return ModelLead(False, 0.0, 0.0, 0.0)
   lead = leads[0]
-  return ModelLead(True, float(lead.x[0]), float(lead.y[0]), float(lead.v[0]) - v_ego)
+  return ModelLead(True, float(lead.x[0]), -float(lead.y[0]), float(lead.v[0]) - v_ego)
 
 
 def create_hud_object(packer, bus, mux, track):
@@ -272,7 +284,7 @@ class HudObjectAuthor:
 
     slot = (mux - 1) % 16
     if slot == 0 and lead.status:
-      track = {"d_rel": d_rel, "y_rel": y_rel, "object_id": lead_id, "is_lead_car": 1,
+      track = {"d_rel": d_rel - CAMERA_TO_FRONT_M, "y_rel": y_rel, "object_id": lead_id, "is_lead_car": 1,
                "car_type": stock_lead.car_type if stock_lead is not None else CAR_TYPE_CAR,
                # disengaged -> no camera rotation; calculate one from the lead's lateral
                "rotation": stock_lead.rotation if stock_lead is not None else lead_rotation(y_rel / LAT_SCALE)}
