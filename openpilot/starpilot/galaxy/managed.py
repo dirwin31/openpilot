@@ -113,6 +113,8 @@ def main() -> None:
   server = make_server(port=8082, host='0.0.0.0')
   try:
     server.start_drive_history()
+    if os.environ.get('SP_HOST_RUNTIME') != '1':
+      server.start_bluetooth_pan()
     pairing = default_remote_pairing()
     remote_server = make_remote_server(server)
     try:

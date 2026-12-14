@@ -67,22 +67,70 @@ const before = sent.length
 assert.equal(await vm.send({ action: 'cellular', value: false }), false)
 assert.equal(sent.length, before)
 const companion = { protocol: 1, enabled: true, connected: true, active: true, bytes: 13212672 }
-globalThis.fetch = async url => ({ ok: true, json: async () => String(url).includes('companion') ? companion : value })
+globalThis.fetch = async url => ({ ok: true, json: async () => String(url).includes('companion') ? companion : String(url).includes('bluetooth/pan') ? null : value })
 await vm.refresh()
-const phoneDetail = () => NetworksPage.computed.phoneDetail.call(vm)
-assert.equal(phoneDetail(), "Active · 12.6 MB of the phone's mobile data today")
+const phoneDetail = () => NetworksPage.computed.phoneDetail.call({
+  ...vm,
+  panActive: NetworksPage.computed.panActive.call(vm),
+  panReady: NetworksPage.computed.panReady.call(vm),
+  panWaiting: NetworksPage.computed.panWaiting.call(vm),
+  panWaitingText: NetworksPage.computed.panWaitingText.call(vm),
+})
+assert.equal(phoneDetail(), "Active · Android companion · 12.6 MB of the phone's mobile data today")
 vm.phone = { ...companion, active: false }
-assert.match(phoneDetail(), /^Ready\./)
+assert.match(phoneDetail(), /^Ready · Android companion\./)
 vm.phone = { ...companion, connected: false }
 assert.equal(phoneDetail(), '')
+vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'active', connected: true, internetOk: true, carryingDefault: true, errorCode: null }
+assert.equal(phoneDetail(), 'Active · iPhone Bluetooth hotspot')
+vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'connected', connected: true, internetOk: true, carryingDefault: false, errorCode: null }
+assert.match(phoneDetail(), /^Ready · iPhone Bluetooth hotspot\./)
+vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'error', connected: false, internetOk: false, carryingDefault: false, errorCode: 'hotspot_unavailable' }
+assert.match(phoneDetail(), /^Waiting for hotspot/)
+vm.phone = companion
+assert.match(phoneDetail(), /^Active · Android companion · 12\.6 MB.*Waiting for hotspot/)
+vm.pan = null
 vm.busy = false
-globalThis.fetch = async url => String(url).includes('companion') ? { ok: false, status: 500, json: async () => ({ error: 'down' }) } : { ok: true, json: async () => value }
+globalThis.fetch = async url => String(url).includes('companion') || String(url).includes('bluetooth/pan')
+  ? { ok: false, status: 500, json: async () => ({ error: 'down' }) } : { ok: true, json: async () => value }
 await vm.refresh()
 assert.equal(vm.phone, null)
+assert.equal(vm.pan, null)
 assert.equal(vm.error, '')
 assert.ok(NetworksPage.template.includes('Internet from Android app'))
+assert.ok(NetworksPage.template.includes('Internet from iPhone hotspot'))
+assert.ok(NetworksPage.template.includes("panAction(isPanPeer(phone) ? 'disable' : 'enable'"))
 vm.stop()
 assert.equal(vm.phone, null)
+assert.equal(vm.pan, null)
 
 assert.equal(NetworksPage.components.ConnectionLogs, ConnectionLogs)
 assert.ok(NetworksPage.template.includes("<ConnectionLogs v-if=\"mode === 'local'\" panel"))
+
+// Bluetooth hotspot: one toggle per paired iPhone, and a plain answer when the comma can't do it.
+{
+  const page = instance()
+  Object.defineProperties(page, Object.fromEntries(['panPhones', 'panUnsupported'].map(key => [key, { get: () => NetworksPage.computed[key].call(page) }])))
+  page.active = true
+  const iphone = { address: 'C0:2C:5C:34:CB:DD', name: 'iPhone (204)' }
+  page.pan = { version: 1, enabled: false, address: '', state: 'disabled', parked: true, supported: false, phones: [iphone] }
+  assert.ok(NetworksPage.template.includes('aria-label="Bluetooth hotspot"'))
+  assert.deepEqual(page.panPhones, [iphone])
+  assert.equal(page.panStatusText(iphone), 'Not supported on this comma.')
+  page.pan = { ...page.pan, enabled: true, address: iphone.address, state: 'error', errorCode: 'unsupported' }
+  assert.match(page.panStatusText(iphone), /AGNOS update/)
+  assert.equal(NetworksPage.computed.panWaitingText.call(page), 'Bluetooth hotspot is not supported on this comma.')
+  const calls = []
+  globalThis.fetch = async (url, options) => {
+    calls.push([url, JSON.parse(options.body)])
+    return { ok: true, json: async () => ({ version: 1, enabled: false, address: '', state: 'disabled', parked: true, supported: true }) }
+  }
+  assert.equal(await page.panAction('disable'), true)
+  assert.deepEqual(calls, [['./api/bluetooth/pan', { operation: 'disable' }]])
+  // The hotspot reply carries no phone list; the page keeps the one it had.
+  assert.deepEqual(page.pan.phones, [iphone])
+  assert.equal(page.panStatusText(iphone).startsWith('Uses iPhone data'), true)
+  globalThis.fetch = async () => ({ ok: false, status: 409, json: async () => ({ error: 'refused', code: 'park_required' }) })
+  assert.equal(await page.panAction('enable', { address: iphone.address }), false)
+  assert.equal(page.panError, 'Park before turning on the Bluetooth hotspot.')
+}
