@@ -102,6 +102,55 @@ class TestProjectionOnroad(unittest.TestCase):
     owner.cancel.assert_called_once()
     self.assertEqual(owner.touch.call_count, 1)
 
+  def settings_view(self):
+    native, _ = self.dependencies()
+    drawer = Mock(is_open=False)
+    drawer.open_drawer.side_effect = lambda: setattr(drawer, 'is_open', True)
+    drawer.dismiss_onroad.side_effect = lambda: setattr(drawer, 'is_open', False)
+    native.settings = lambda *_a, **_k: drawer
+    car = SimpleNamespace(standstill=True)
+    native.display_message = lambda *_a, **_k: car
+    view = projection.ProjectionOnroad(dependencies=native, viewport=(2880, 1080))
+    self.addCleanup(view.close)
+    view.onroad.navigation_favorites = SimpleNamespace(settings_ready=True)
+    native.ui_state.started = True
+    return view, native, drawer, car
+
+  def test_settings_open_onroad_only_while_stopped(self):
+    view, _, drawer, car = self.settings_view()
+    car.standstill = False
+    view.prepare()
+    self.assertFalse(view._open_settings())
+    self.assertGreater(view.onroad.navigation_favorites.settings_hint_until, projection.time.monotonic())
+    self.assertFalse(view.onroad.navigation_favorites.settings_ready)
+    car.standstill = True
+    view.prepare()
+    self.assertTrue(view.onroad.navigation_favorites.settings_ready)
+    self.assertTrue(view._open_settings())
+    view.prepare()
+    drawer.prepare.assert_called()
+    view.handle_touches([SimpleNamespace(kind='down', x=.5, y=.5)])
+    drawer.touch.assert_called_once_with('down', 1440, 540)
+    car.standstill = False
+    view.prepare()
+    self.assertFalse(drawer.is_open)
+
+  def test_settings_close_on_alert_and_without_car_state(self):
+    view, native, drawer, _ = self.settings_view()
+    view.prepare()
+    view._open_settings()
+    view.render()
+    drawer.render.assert_called_once()
+    view._slc_input = None
+    view.onroad.render = lambda state: None
+    view._with_mode_notice = lambda state, _now: SimpleNamespace(alert=SimpleNamespace(size='small'))
+    view.render()
+    self.assertFalse(drawer.is_open)
+    view._open_settings()
+    native.display_message = lambda *_a, **_k: None
+    view.prepare()
+    self.assertFalse(drawer.is_open)
+
   def touch_view(self, display, size='big', track=None):
     """The card bottom-right on the 1860x1116 canvas, with Home, Work and Bookmark enabled."""
     from openpilot.starpilot.system.starport.projection_favorites import ProjectionFavorites

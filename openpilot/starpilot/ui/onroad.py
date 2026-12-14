@@ -189,6 +189,7 @@ class OnroadView:
     self.extra_overlays = extra_overlays
     self.driver_monitor_layer: OverlayLayer | None = None
     self.map_layer: OverlayLayer | None = None  # Android Auto map overlay, under the HUD widgets
+    self.birds_eye_layer: OverlayLayer | None = None  # Android Auto birds-eye panel, under the HUD widgets
     self.projection_exit_layer: ProjectionControlLayer | None = None
     # The native comma 3 / 3X screen sets this (an onroad_drive_render.DriveRenderLayer) for the road camera's birds-eye display.
     self.drive_render = None
@@ -249,7 +250,10 @@ class OnroadView:
     if self.fonts.profile == Profile.LARGE:
       self._large(state)
       if uniden := getattr(self, "uniden", None):
-        uniden.render_border(state, *(self.projection_viewport or (state.viewport_width, 1080)))
+        split = getattr(self, "split", None)
+        with self._whole_screen():
+          uniden.render_border(state, *((split.width, split.height) if split is not None else
+                                        self.projection_viewport or (state.viewport_width, 1080)))
     else:
       self._compact(state)
 
@@ -378,7 +382,7 @@ class OnroadView:
       self._weather_client = WeatherClient()
     render_weather(self.fonts, state, self._weather_client, center_shift)
 
-  def _ordered_widgets(self, content, state, *, driver_camera=False, stock_layer=None, only_widget=None, late_rail=None):
+  def _ordered_widgets(self, content, state, *, driver_camera=False, stock_layer=None, only_widget=None, late_rail=None, road_layer=None):
     profile = str(self.fonts.profile)
     large = profile == "large"
     width = self.projection_viewport[0] if self.projection_viewport else state.viewport_width
@@ -389,13 +393,18 @@ class OnroadView:
     if pip is not None and (large or not driver_camera and state.appearance.camera_view != CameraViewChoice.NONE):
       pip(content, state, submit=submit)
     if large:
+      if road_layer:
+        submit('road_camera', road_layer)
       submit('following_distance', lambda: self.personality.render(state))
       if "nav_map" in state.customization["layouts"]["large"] and state.alert.size != AlertSize.FULL:
         if map_layer := getattr(self, "map_layer", None):
           submit("nav_map", lambda: map_layer(content, state))
+      if "birds_eye" in state.customization["layouts"]["large"] and state.alert.size != AlertSize.FULL:
+        if birds_eye_layer := getattr(self, "birds_eye_layer", None):
+          submit("birds_eye", lambda: birds_eye_layer(content, state))
       if "nav_card" in state.customization["layouts"]["large"]:
         submit("nav_card", lambda: self.navigation.render(state))
-      for key in ("nav_home", "nav_work", "bookmark"):
+      for key in ("nav_home", "nav_work", "bookmark", "settings"):
         if key in state.customization["layouts"]["large"]:
           submit(key, lambda key=key: self.navigation_favorites.render(key, state))
       if "now_playing" in state.customization["layouts"]["large"]:
@@ -477,25 +486,55 @@ class OnroadView:
     state = self._boost_state(state, state)
     width, height = self.projection_viewport or (state.viewport_width, 1080)
     right_shift = width - 1860
-    frame = rl.Rectangle(0, 0, width, height)
     content = rl.Rectangle(30, 30, width - 60, height - 60)
-    stroke = (30 * state.customization.get("borderWidth", 100) + 50) // 100
-    road = content if stroke == 30 else rl.Rectangle(stroke, stroke, width - 2 * stroke, height - 2 * stroke)
+    stroke = border_stroke(state.customization)
+    split = getattr(self, "split", None)
+    left, full_width = (-split.x, split.width) if split is not None else (0, width)
+    # Widgets may sit anywhere on the screen; the camera stays in this view's own part of it.
+    inner = content if stroke == 30 and split is None else rl.Rectangle(left + stroke, stroke, full_width - 2 * stroke, height - 2 * stroke)
+    road = inner if split is None else _intersection(inner, rl.Rectangle(0, 0, width, height))
     # Current CameraView's no-frame placeholder stays at the disengaged blue.
     color = rl.Color(18, 40, 57, 255)
     edge = displayed_edge_color(state)
-    rl.draw_rectangle_rec(road, color)
-    clip.begin_scissor_mode(stroke, stroke, int(road.width), int(road.height))
+    camera_enabled = state.customization.get('layouts', {}).get('large', {}).get('road_camera', {}).get('enabled', True)
+    replaced = self._camera_replaced(camera_enabled)
+    if not replaced:
+      rl.draw_rectangle_rec(road, color)
+    clip.begin_scissor_mode(inner.x, inner.y, int(inner.width), int(inner.height))
+    def draw_camera():
+      if not camera_enabled:
+        return
+      if split is not None:
+        clip.begin_scissor_mode(road.x, road.y, road.width, road.height)
+      try:
+        if self.drive_render_active(state):
+          self.drive_render.render(road, state)
+        elif self.camera_layer is not None and state.camera_available:
+          self.camera_layer(road, state)
+        elif self.background_layer is not None:
+          self.background_layer(road, state)
+        if not replaced:
+          draw_top_scrim(road)
+        if state.horizon_layout:
+          feather = road.height * .46
+          horizon.draw_art('bottom-feather.png', rl.Rectangle(road.x, road.y + road.height - feather, road.width, feather))
+        if self.extra_overlays is not None:
+          self.extra_overlays(content, state)
+      finally:
+        if split is not None:
+          clip.begin_scissor_mode(inner.x, inner.y, int(inner.width), int(inner.height))
     try:
       ordered = bool(state.customization.get("widgetOrder", {}).get("large"))
       if ordered:
-        self._ordered_widgets(content, state)
-        if self.extra_overlays is not None:
-          self.extra_overlays(content, state)
+        self._ordered_widgets(content, state, road_layer=draw_camera)
       else:
+        draw_camera()
         map_layer = getattr(self, "map_layer", None)
         if map_layer is not None and state.alert.size != AlertSize.FULL:
           map_layer(content, state)
+        birds_eye_layer = getattr(self, "birds_eye_layer", None)
+        if birds_eye_layer is not None and state.alert.size != AlertSize.FULL:
+          birds_eye_layer(content, state)
         if state.alert.size != AlertSize.FULL:
           if placement(state.customization, "large", "cruise_limits")["enabled"]:
             self.unified_speed.render(content, state)
@@ -524,7 +563,7 @@ class OnroadView:
       elif not ordered or "nav_card" not in state.customization["layouts"]["large"]:
         self.navigation.render(state)
       if not ordered:
-        for key in ("nav_home", "nav_work", "bookmark"):
+        for key in ("nav_home", "nav_work", "bookmark", "settings"):
           self.navigation_favorites.render(key, state)
         if now_playing := getattr(self, "now_playing", None):
           now_playing.render(state)
@@ -565,6 +604,27 @@ class OnroadView:
       self.fonts.draw(label, FontRole.SEMI_BOLD, 29, 1390 + right_shift, 56,
                       curve_color)
     self._traffic_badge(state, 56 + 45 * int(label is not None))
+    with self._whole_screen():
+      self._large_border(state, full_width, height, stroke, edge)
+    self._preview_badge(state)
+
+  @contextmanager
+  def _whole_screen(self):
+    """Coordinates of the whole screen while a phone shares it, for the border around both parts."""
+    split = getattr(self, "split", None)
+    if split is None:
+      yield
+      return
+    rl.rl_push_matrix()
+    rl.rl_translatef(-split.x, 0, 0)
+    try:
+      yield
+    finally:
+      rl.rl_pop_matrix()
+
+  def _large_border(self, state, width, height, stroke, edge):
+    frame = rl.Rectangle(0, 0, width, height)
+    road = rl.Rectangle(stroke, stroke, width - 2 * stroke, height - 2 * stroke)
     curvature = active_curve_curvature(state)
     if curvature is None and not state.alert.critical and state.alert.size == AlertSize.NONE:
       render_glow(road, state, border_width=stroke, time_s=state.observed_ns / 1e9 if state.observed_ns else rl.get_time(),

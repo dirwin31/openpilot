@@ -570,6 +570,7 @@ EOF
              -v "${HOST_CACHE_DIR}/build-ion-marker:/dev/ion:ro")
   fi
   "${engine}" run --rm --platform linux/arm64 --user "${DOCKER_RUN_USER}" \
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/work \
     "${mounts[@]}" -w /work "${IMAGE_NAME}" bash -lc "${cmd}"
 
   echo "==> larch64 scons completed in $(( $(date +%s) - started_at ))s"

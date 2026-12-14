@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -390,9 +390,10 @@ class MapInput:
 class TileReader:
   """Road tiles from disk, decoded on a worker thread; the render thread only reads the cache."""
 
-  def __init__(self, root: Path | None = None, clock: Callable[[], float] = time.monotonic):
+  def __init__(self, root: Path | None = None, clock: Callable[[], float] = time.monotonic, cache: int = TILE_CACHE):
     from openpilot.starpilot.navigation.offline_roads import TileStore
     self.store = TileStore(root)
+    self.cache = cache
     self.clock = clock
     self._lock = threading.Condition()
     self._tiles: OrderedDict[TileKey, RoadTile] = OrderedDict()
@@ -447,7 +448,7 @@ class TileReader:
             self._missing.pop(key, None)
             self._tiles[key] = tile
             self._tiles.move_to_end(key)
-            while len(self._tiles) > max(TILE_CACHE, len(self._wanted)):
+            while len(self._tiles) > max(self.cache, len(self._wanted)):
               self._tiles.popitem(last=False)
             self.generation += 1
       elif job is not None:
@@ -524,6 +525,7 @@ class MapOverlay:
     self._guidance: rl.RenderTexture | None = None
     self._route_layers: list[tuple[rl.Color, np.ndarray]] = []
     self._guidance_key = None
+    self._base_pixels_key = self._guidance_pixels_key = None
     self._guidance_at: tuple[float, float] | None = None
     self._widget_size: tuple[int, int] | None = None
     self._software = bool(getattr(getattr(rl, 'cpu', None), 'software', False))
@@ -643,6 +645,7 @@ class MapOverlay:
     if route is self._route_key:
       return                                                   # MapFeed hands back the same tuple until the route changes
     if route != self._route_key:
+      self._guidance_pixels_key = None
       self._guidance_key = None
       self._snap_index = None
       self._route_world = np.array([world_xy(lat, lon) for lat, lon in route], np.float64) if len(route) >= 2 else None
@@ -740,6 +743,7 @@ class MapOverlay:
 
   def _ensure_targets(self, width: int, height: int, side: int) -> bool:
     if self._widget_size != (width, height):
+      self._base_pixels_key = self._guidance_pixels_key = None
       if self._widget is not None:
         rl.unload_render_texture(self._widget)
       if self._guidance is not None:
@@ -765,6 +769,9 @@ class MapOverlay:
     return True
 
   def _draw_canvas(self, geometry: CanvasGeometry) -> None:
+    self._base_pixels_key = None  # raster uploads can redraw the same canvas in place
+    if geometry.request is not self._canvas_request:
+      self._guidance_pixels_key = None
     side = geometry.request.side
     if self._canvas is None or self._canvas.texture.width != side:
       if self._canvas is not None:
@@ -899,8 +906,19 @@ class MapOverlay:
       rl.end_texture_mode()
 
   def _compose(self, width: int, height: int) -> None:
-    self._compose_layer(width, height, False)
-    self._compose_layer(width, height, True)
+    # Each target retains its pixels. With no route the supersampled target
+    # contains only the fixed-position puck and compass, even as roads scroll.
+    visible = self._canvas is not None and self._canvas_request is not None and self._world is not None
+    pose = (self._world, self._latitude, self._m_per_px, self._bearing) if visible else ()
+    base = (width, height, pose)
+    if base != self._base_pixels_key:
+      self._compose_layer(width, height, False)
+      self._base_pixels_key = base
+    guidance = (width, height, visible, self.status if visible else None, self._bearing if visible else None,
+                pose if self._route_world is not None else ())
+    if guidance != self._guidance_pixels_key:
+      self._compose_layer(width, height, True)
+      self._guidance_pixels_key = guidance
 
   # ---- public
 
@@ -1168,6 +1186,42 @@ def fix_hold_seconds(source: str) -> float:
   return (PHONE_MAX_AGE_NS if source == "phone" else GPS_MAX_AGE_NS) / 1e9
 
 
+class MeasuredClock:
+  """When a comma receiver's fix was measured, on the monotonic clock.
+
+  A fix's envelope is stamped when it is published, which varies by about +-50 ms around the measurement: at highway
+  speed that is a metre or more of dead reckoning, so the map jumped forward or back at every fix. The fix's own UTC
+  stamp is moved onto the monotonic clock by the shortest publish delay seen lately, which follows clock drift and
+  steps within WINDOW_NS. A fix without a usable UTC stamp keeps its envelope."""
+
+  WINDOW_NS = 5_000_000_000
+  MAX_LAG_NS = 1_000_000_000
+
+  def __init__(self):
+    self._offsets: dict[str, deque] = {}
+    self._last: dict[str, tuple[int, int]] = {}   # source -> (envelope, measured) of the latest fix
+
+  def stamp(self, source: str, envelope_ns: int, unix_ms) -> int:
+    last = self._last.get(source)
+    if last is not None and last[0] == envelope_ns:
+      return last[1]  # the same fix read again keeps its stamp
+    try:
+      unix_ns = int(float(unix_ms) * 1e6)
+    except (TypeError, ValueError, OverflowError):
+      unix_ns = 0
+    measured = envelope_ns
+    if unix_ns > 0:
+      offsets = self._offsets.setdefault(source, deque())
+      offsets.append((envelope_ns, envelope_ns - unix_ns))
+      while offsets and envelope_ns - offsets[0][0] > self.WINDOW_NS:
+        offsets.popleft()
+      candidate = unix_ns + min(offset for _, offset in offsets)
+      if envelope_ns - self.MAX_LAG_NS <= candidate <= envelope_ns:
+        measured = candidate
+    self._last[source] = (envelope_ns, measured)
+    return measured
+
+
 class MapFeed:
   """The same GPS choice as navigation (either receiver, then the car's own), and the active route."""
 
@@ -1187,8 +1241,10 @@ class MapFeed:
     self._maneuver_m: float | None = None
     self._road = ''
     self._road_at = -math.inf
+    self._lanes = 0
     self._acquisition = acquisition if acquisition is not None else GpsAcquisition()
     self._acquisition_polled = -math.inf
+    self._measured = MeasuredClock()
 
   def read(self, navigation_sm=None, *, navigation_requested=None, destination=None) -> MapInput:
     from openpilot.starpilot.gps.source import bearing, select_source
@@ -1199,6 +1255,8 @@ class MapFeed:
     selected = chosen[1] if chosen is not None else None
     if selected is not None:
       stamp, gps = selected
+      if chosen[0] == "comma":
+        stamp = self._measured.stamp(str(getattr(gps, "source", "")), stamp, getattr(gps, "unixTimestampMillis", 0))
       speed = float(getattr(gps, "speed", float("nan")))
       if -85 < gps.latitude < 85:
         # The fix's own timestamp, so dead reckoning starts from when it was measured.
@@ -1269,8 +1327,28 @@ class MapFeed:
     if self.sm.updated.get("mapdOut", False):
       out = self.sm["mapdOut"]
       self._road = (out.roadName or out.wayName) if self.sm.valid["mapdOut"] else ''
+      self._lanes = lanes_each_way(out) if self.sm.valid["mapdOut"] else 0
       self._road_at = now
     return self._road if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else ''
+
+  def road_name(self, now: float | None = None) -> str:
+    """The road mapd has the car on as of the last read(), '' when unknown or stale."""
+    now = time.monotonic() if now is None else now
+    return self._road if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else ''
+
+  def lanes(self, now: float | None = None) -> int:
+    """Lanes in the car's direction on the road mapd has the car on (OpenStreetMap's lanes tag), 0 when unknown."""
+    now = time.monotonic() if now is None else now
+    return self._lanes if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else 0
+
+
+def lanes_each_way(out) -> int:
+  """mapdOut's lane count for one direction: a one-way road's lanes are all the car's; a two-way road's are split
+  (a centre turn lane in an odd count goes to neither side). 0 when the road has no lanes tag."""
+  lanes = int(getattr(out, 'lanes', 0) or 0)
+  if not getattr(out, 'tileLoaded', True):
+    return 0
+  return lanes if getattr(out, 'oneWay', False) else lanes // 2
 
 
 

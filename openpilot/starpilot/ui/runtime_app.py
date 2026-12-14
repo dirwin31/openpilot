@@ -215,6 +215,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
           finally:
             rl.rl_pop_matrix()
         self.view.onroad.extra_overlays = gpu_layer
+        # The road camera's birds-eye display; nothing is built until a frame needs it.
+        from openpilot.starpilot.ui.onroad_drive_render import DriveRenderLayer
+        self.view.onroad.drive_render = DriveRenderLayer(self.fonts, ui_state)
     except Exception:
       self.fonts.close()
       raise
@@ -1878,6 +1881,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       self.bluetooth_source.close()
     self.pip_warning.close()
     self.pip_renderer.close()
+    if (layer := getattr(getattr(self.view, "onroad", None), "drive_render", None)) is not None:
+      layer.close()
     if self.model_source is not None:
       self.model_source.close()
       self.model_source = None

@@ -76,6 +76,7 @@ def native_dependencies():
   from openpilot.selfdrive.ui.onroad.augmented_road_view import AugmentedRoadView, BORDER_COLORS
   from openpilot.selfdrive.ui.onroad.cameraview import CameraView
   from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer
+  from openpilot.selfdrive.ui.onroad.birds_eye_renderer import BirdsEyeRenderer, BitmapText
   from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
   from openpilot.starpilot.ui.onroad import OnroadView
   from openpilot.starpilot.ui.onroad_customization import CAMERA_WIDGETS, placement, widget_size
@@ -257,6 +258,12 @@ class ProjectionOnroad:
           self.pip_warning = native.pip_warning()
           self._resources.callback(self.pip_warning.close)
         self.onroad.pip_layer = self._pip_layer
+      self.birds_eye = None
+      # A tap on the car screen switches panel/full for this connection only; the saved layout is
+      # Galaxy-owned and only written while parked, so the projection never writes it.
+      self._birds_eye_display = None
+      self._birds_eye_press = None
+      self._ensure_birds_eye()
       self.map = None
       self.map_feed = None
       self._map_lease = MapLeaseWriter()
@@ -319,6 +326,66 @@ class ProjectionOnroad:
     if placed is None:
       return None
     return getattr(self, '_birds_eye_display', None) or placed.get('display', 'overlay')
+
+  def _ensure_birds_eye(self):
+    """Build the birds-eye renderer the first time a layout turns it on; it stays for the connection."""
+    native = self.native
+    placed = (self.customization or {}).get('widgets', {}).get('birds_eye')
+    wanted = self.render_layer or (placed is not None and placed.get('enabled') is True)
+    if self.birds_eye is not None or not wanted or getattr(native, 'birds_eye', None) is None:
+      return
+    ui = native.ui_state
+    text = native.birds_eye_text(self.fonts) if getattr(native, 'birds_eye_text', None) is not None else None
+    self.birds_eye = native.birds_eye(text=text, source=lambda: (ui.sm, ui.started_frame))
+    self.birds_eye.road_fill = False
+    from openpilot.starpilot.ui.birds_eye_map import new_underlay
+    underlay = new_underlay()
+    if underlay is not None:
+      self.birds_eye.map_underlay = underlay
+      self._resources.callback(underlay.close)
+    model_renderer = getattr(self.camera, 'model_renderer', None)
+    self._resources.callback(self.birds_eye.close)
+    self.birds_eye.long_control = bool(getattr(model_renderer, '_longitudinal_control', True))
+    self.onroad.birds_eye_layer = self._birds_eye_layer
+    self.onroad.camera_replaced = lambda: self.birds_eye_display() == 'full'
+
+  def _draw_birds_eye(self, rect, state, *, panel, opacity=1.0, parent_clip=None):
+    view = self.birds_eye
+    if view is None:
+      return
+    view.panel = panel
+    view.opacity = opacity
+    view.speed_limit_sign = panel
+    view.parent_clip = parent_clip
+    view.metric = bool(getattr(self.native.ui_state, 'is_metric', True))
+    view.navigation = getattr(state, 'navigation', None)
+    # The camera's model renderer follows carParams as they arrive; the view follows it every frame.
+    model_renderer = getattr(getattr(self, 'camera', None), 'model_renderer', None)
+    if model_renderer is not None:
+      view.long_control = bool(getattr(model_renderer, '_longitudinal_control', True))
+    try:
+      # In full display the camera does not draw, so its model renderer never sees a new carParams.
+      sm = self.native.ui_state.sm
+      if sm.seen['carParams']:
+        view.long_control = bool(sm['carParams'].openpilotLongitudinalControl)
+    except (AttributeError, KeyError, TypeError):
+      pass
+    customization = getattr(state, 'customization', None) or {}
+    view.road_style = customization.get('roadColors', {}).get('large', {})
+    layers = getattr(self.onroad, 'projection_layers', None)
+    if layers is not None:
+      view.projection_background = layers.background
+    view.render(rect)
+
+  def _birds_eye_layer(self, rect, state):
+    """Overlay panel, above the camera and below the HUD widgets; full mode draws in the camera layer instead."""
+    placed = self._birds_eye_placement()
+    if placed is None or self.birds_eye_display() != 'overlay':
+      return
+    rl = self.native.rl
+    self._draw_birds_eye(rl.Rectangle(placed['x'], placed['y'], placed['width'], placed['height']), state,
+                         panel=True, opacity=placed['opacity'] / 100.0, parent_clip=rect)
+
   def _birds_eye_rect(self):
     display = self.birds_eye_display()
     if display == 'full':
@@ -327,6 +394,7 @@ class ProjectionOnroad:
       placed = self._birds_eye_placement()
       return placed['x'], placed['y'], placed['width'], placed['height']
     return None
+
   def _birds_eye_touch(self, kind, x, y) -> bool:
     """A tap on the birds-eye view switches panel/full; True while it owns the touch."""
     if self.render_layer:
@@ -355,9 +423,17 @@ class ProjectionOnroad:
       self._birds_eye_press = None
       self._birds_eye_display = 'overlay' if self.birds_eye_display() == 'full' else 'full'
     return True
+
   def _camera_layer(self, rect, state):
+    if self.birds_eye_display() == 'full':
+      # The birds-eye view replaces the camera; no camera frame is drawn, so none is paced.
+      layers = getattr(self.onroad, 'projection_layers', None)
+      if layers is not None:
+        layers.camera_skipped()
+      self._draw_birds_eye(rect, state, panel=False, parent_clip=rect)
+      self.camera_stream = None
+      return
     from openpilot.starpilot.ui.path_markers import path_markers
-    # The car screen's own lead choices; without them the markers stay off rather than following the comma.
     self.camera.render_camera_model_layer(rect, camera_view=state.appearance.camera_view,
                                           reverse_driver=state.reverse_driver_camera,
                                           road_style=state.customization['roadColors']['large'], markers=path_markers(state))
@@ -411,6 +487,9 @@ class ProjectionOnroad:
     if invalidate is not None:
       invalidate()
     self._ensure_map()
+    self.render_layer = _road_birds_eye(customization)
+    self._birds_eye_display = None  # a newly saved layout's display choice wins over an earlier tap
+    self._ensure_birds_eye()
 
   def _own_appearance(self, appearance):
     if self.customization is None:
@@ -775,6 +854,7 @@ class ProjectionOnroad:
     if getattr(self.onroad, 'uniden', None):
       self.onroad.uniden.touch('cancel', 0, 0, None)
     self.exit.cancel()
+    self._birds_eye_press = None
     if self.now_playing_touch is not None:
       self.now_playing_touch.cancel()
     if self._slc_input is not None:
