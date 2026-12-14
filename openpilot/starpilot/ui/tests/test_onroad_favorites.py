@@ -384,7 +384,7 @@ class TestOnroadFavorites(unittest.TestCase):
     session.snapshot = Mock(return_value=NS(onroad=state))
     session._favorite_authority = Mock(return_value=True)
     session._bookmark_authority = Mock(return_value=True)
-    native = NS(CP=NS(carFingerprint='car', flags=0, pcmCruise=True), has_longitudinal_control=True, started_frame=42, personality=1,
+    native = NS(CP=NS(carFingerprint='car', flags=0, pcmCruise=True), has_longitudinal_control=True, started=False, started_frame=42, personality=1,
                 sm={"deviceState": NS(startedMonoTime=42)}, params=NS(get_bool=lambda key: False))
     flags = {'enabled': True, 'paused': False}
     self.enterContext(patch.object(phone_settings, 'enabled', lambda: flags['enabled']))
