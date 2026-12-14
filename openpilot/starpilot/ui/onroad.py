@@ -9,6 +9,8 @@ LICENSE, while the application owns all state and action transport.
 from collections.abc import Callable
 from dataclasses import replace
 from functools import cached_property
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import time
@@ -19,9 +21,10 @@ from typing import Protocol
 from openpilot.starpilot.ui.raylib import rl
 
 from openpilot.starpilot.ui.onroad_rear_fog import render_rear_fog
-from openpilot.starpilot.ui import clip
+from openpilot.starpilot.ui import clip, drive_render, streaming_blackout
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, MODE_WIDGET, NAV_CHIP_WIDGET, RAIL_WIDGETS, STOPPED_TIMER_WIDGET, placement, rgba,
+from openpilot.starpilot.ui.onroad_customization import (CLOCK_WIDGET, border_stroke, MODE_WIDGET, NAV_CHIP_WIDGET, RAIL_WIDGETS,
+                                                         STOPPED_TIMER_WIDGET, placement, rgba,
                                                          widget_order, widget_size)
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
 
@@ -93,6 +96,19 @@ def driving_mode_description(state: OnroadState) -> str:
 def clock_text(now: datetime | None = None, use_24_hour: bool = False) -> str:
   value = now or datetime.now().astimezone()
   return value.strftime('%H:%M') if use_24_hour else value.strftime('%I:%M %p').lstrip('0')
+
+
+@dataclass(frozen=True)
+class PhoneSplit:
+  """A phone screen behind part of the screen: this view is the comma part, x units from the left of the whole screen."""
+  x: float
+  width: float
+  height: float
+
+
+def _intersection(a: rl.Rectangle, b: rl.Rectangle) -> rl.Rectangle:
+  x, y = max(a.x, b.x), max(a.y, b.y)
+  return rl.Rectangle(x, y, max(0, min(a.x + a.width, b.x + b.width) - x), max(0, min(a.y + a.height, b.y + b.height) - y))
 
 
 def axis_status_color(state: OnroadState, *, initial_gas: bool = False, initial_steering: bool = False) -> rl.Color:
@@ -174,6 +190,14 @@ class OnroadView:
     self.driver_monitor_layer: OverlayLayer | None = None
     self.map_layer: OverlayLayer | None = None  # Android Auto map overlay, under the HUD widgets
     self.projection_exit_layer: ProjectionControlLayer | None = None
+    # The native comma 3 / 3X screen sets this (an onroad_drive_render.DriveRenderLayer) for the road camera's birds-eye display.
+    self.drive_render = None
+    # Set by the car view: True while its full birds-eye view replaces the camera, which needs no placeholder fill or sky shade.
+    self.camera_replaced: Callable[[], bool] | None = None
+    # The comma's own screen sets this (a projection_stream_lease.StreamLeaseReader): True while StarPort's drive
+    # view is reaching the car screen. With "Black screen while StarPort streams" on, this screen then draws black.
+    self.streaming_blackout: Callable[[], bool] | None = None
+    self.split: PhoneSplit | None = None  # set by the host while a phone screen shares the screen
     self.pip_layer = pip_layer
     self.stock_confidence_layer: OverlayLayer | None = None
     self.stock_confidence_reset: Callable[[], None] | None = None
@@ -228,6 +252,26 @@ class OnroadView:
         uniden.render_border(state, *(self.projection_viewport or (state.viewport_width, 1080)))
     else:
       self._compact(state)
+
+  def _camera_replaced(self, camera_enabled: bool) -> bool:
+    replaced = getattr(self, "camera_replaced", None)
+    return bool(camera_enabled and replaced is not None and replaced())
+
+  def drive_render_active(self, state: OnroadState) -> bool:
+    """The comma's own large screen draws the birds-eye view in the camera's place for this frame.
+
+    Never while StarPort streams (the car screen draws it then), the projection, a layout or replay preview, or the
+    reverse driver camera; a render that cannot be built leaves the camera in place.
+    """
+    layer = getattr(self, "drive_render", None)
+    if layer is not None and not drive_render.chosen(state.customization):
+      layer.close()
+      return False
+    if not (layer is not None and self.fonts.profile == Profile.LARGE and self.projection_viewport is None and
+            state.visual_preview is None and not state.reverse_driver_camera):
+      return False
+    streaming = getattr(self, "streaming_blackout", None)
+    return not (streaming is not None and streaming()) and layer.ready()
 
   def _slc_actions(self, state: OnroadState) -> None:
     sign = self.unified_speed.sign if self.fonts.profile == Profile.LARGE else self.compact_hud._speed_limit_widget

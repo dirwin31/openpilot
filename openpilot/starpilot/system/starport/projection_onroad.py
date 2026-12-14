@@ -1,5 +1,6 @@
 """Large onroad projection with navigation and drive-bookmark actions."""
 
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
@@ -10,6 +11,8 @@ from openpilot.starpilot.system.starport.identity import EXPIRY_WARNING_DAYS
 from openpilot.starpilot.system.starport.projection_exit import ProjectionExit
 from openpilot.starpilot.system.starport.projection_geometry import FALLBACK_VIEWPORT
 from openpilot.starpilot.system.starport.projection_map_lease import MapLeaseWriter
+from openpilot.starpilot.system.starport.projection_notifications import ProjectionNotificationFeed, ToastPainter, toast_visible
+from openpilot.starpilot.system.starport.projection_stream_lease import StreamLeaseWriter
 
 CERTIFICATE_NOTICE_NS = 10_000_000_000  # how long the expiry heads-up stays at the start of a drive
 BOOKMARK_NOTICE_NS = 2_000_000_000  # how long "Bookmark Saved" stays after the drive is bookmarked
@@ -155,13 +158,18 @@ def native_dependencies():
                          alert=OnroadAlert, alert_size=AlertSize, map_overlay=live_overlay, map_feed=MapFeed,
                          favorites=ProjectionFavorites, standby_logo=standby_logo, now_playing_feed=ProjectionNowPlayingFeed,
                          now_playing_control=music_control, jetlink_feed=JetlinkStatusFeed, gpu_inputs=gpu_inputs)
+def _road_birds_eye(customization, default=False) -> bool:
+  camera = (customization or {}).get('widgets', {}).get('road_camera')
+  return camera.get('display') == 'birds_eye' if camera else default
 
 
 class ProjectionOnroad:
   """Separate renderer with projected actions; native UIState stays read-only."""
 
   def __init__(self, *, dependencies=None, viewport=None, customization=None, certificate_days=None, native_focus=None,
-               layout_watcher=None, reconnect_notice=""):
+               layout_watcher=None, render_layer=False, reconnect_notice="", streaming: Callable[[], bool] | None = None,
+               stream_lease_path: str | None = None):
+    self.render_layer = _road_birds_eye(customization, bool(render_layer))
     viewport = FALLBACK_VIEWPORT if viewport is None else viewport
     self.width, self.height = viewport
     self.customization = customization
@@ -191,6 +199,13 @@ class ProjectionOnroad:
     if native.ui_state.projection_read_only is not True:
       raise RuntimeError('Projection UIState must be read-only')
     self._resources = ExitStack()
+    # Kept fresh while the car screen is really being sent this view's drive; the comma's own screen may go black
+    # on it. Only the car display process passes `streaming`, so nothing else writes the lease.
+    self._streaming: Callable[[], bool] | None = streaming
+    self._stream_lease: StreamLeaseWriter | None = None
+    if streaming is not None:
+      self._stream_lease = StreamLeaseWriter(stream_lease_path) if stream_lease_path else StreamLeaseWriter()
+      self._resources.callback(self._stream_lease.release)
     try:
       self.fonts = native.fonts(native.profile.LARGE, native.font_directory(), headless_context=True)
       self._resources.callback(self.fonts.close)
@@ -214,6 +229,11 @@ class ProjectionOnroad:
       if getattr(native, 'jetlink_feed', None) is not None:
         self.jetlink_feed = native.jetlink_feed()
         self._resources.callback(self.jetlink_feed.close)
+      self.notification_feed = None
+      self._toast_painter = ToastPainter()
+      if getattr(native, 'notification_feed', None) is not None:
+        self.notification_feed = native.notification_feed()
+        self._resources.callback(self.notification_feed.close)
       self.exit = ProjectionExit(native.rl, lambda: self.native_focus())
       self.onroad.projection_exit_layer = self.exit.render
       self.monitor = native.monitor(native.profile.LARGE)
@@ -282,6 +302,59 @@ class ProjectionOnroad:
       wheel._texture = None
     self.onroad.close()
 
+  def _birds_eye_placement(self):
+    """The enabled birds-eye placement from this connection's layout, or None."""
+    # getattr: callers that build the view without __init__ (camera policy tests) have neither attribute.
+    customization = getattr(self, 'customization', None)
+    if customization is None or getattr(self, 'birds_eye', None) is None:
+      return None
+    placed = customization['widgets'].get('birds_eye')
+    return placed if placed is not None and placed.get('enabled') is True else None
+
+  def birds_eye_display(self):
+    """'overlay', 'full', or None when the birds-eye view is off."""
+    if getattr(self, 'render_layer', False) and getattr(self, 'birds_eye', None) is not None:
+      return 'full'
+    placed = self._birds_eye_placement()
+    if placed is None:
+      return None
+    return getattr(self, '_birds_eye_display', None) or placed.get('display', 'overlay')
+  def _birds_eye_rect(self):
+    display = self.birds_eye_display()
+    if display == 'full':
+      return 30, 30, self.width - 60, self.height - 60
+    if display == 'overlay':
+      placed = self._birds_eye_placement()
+      return placed['x'], placed['y'], placed['width'], placed['height']
+    return None
+  def _birds_eye_touch(self, kind, x, y) -> bool:
+    """A tap on the birds-eye view switches panel/full; True while it owns the touch."""
+    if self.render_layer:
+      return False
+    if kind == 'cancel' or self._state is None or not self.native.ui_state.started:
+      claimed = self._birds_eye_press is not None
+      self._birds_eye_press = None
+      return claimed
+    if kind == 'down':
+      self._birds_eye_press = None
+      area = self._birds_eye_rect()
+      if area is None or not (area[0] <= x <= area[0] + area[2] and area[1] <= y <= area[1] + area[3]):
+        return False
+      # Buttons drawn over the view keep their taps.
+      if self.favorites is not None and self.favorites.hit(x, y, self._state) is not None:
+        return False
+      self._birds_eye_press = (x, y)
+      return True
+    if self._birds_eye_press is None:
+      return False
+    px, py = self._birds_eye_press
+    if abs(x - px) > 30 or abs(y - py) > 30:
+      self._birds_eye_press = None
+      return True
+    if kind == 'up':
+      self._birds_eye_press = None
+      self._birds_eye_display = 'overlay' if self.birds_eye_display() == 'full' else 'full'
+    return True
   def _camera_layer(self, rect, state):
     from openpilot.starpilot.ui.path_markers import path_markers
     # The car screen's own lead choices; without them the markers stay off rather than following the comma.
@@ -591,6 +664,10 @@ class ProjectionOnroad:
         self.onroad.uniden.feed.set_enabled(False)
       self._standby()
       self.exit.draw(self.exit.document_placement(self.customization))
+  def touch_widget_at(self, x, y) -> bool:
+    """A widget with a touch handler is at (x, y) in view units; over a phone it takes the touch first."""
+    from openpilot.starpilot.system.starport.projection_layout import touch_widget_at
+    return self.customization is not None and touch_widget_at(self.customization, x, y)
 
   def handle_touches(self, events):
     placed = self.exit.document_placement(self.customization)

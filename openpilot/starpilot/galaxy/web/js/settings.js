@@ -15,6 +15,7 @@ import { SoundPacks } from "./sound-packs.js"
 import { CloudProviderPage } from "./cloud-provider.js"
 import { GxNotice } from "./notice.js"
 import { refreshRestartNeeds } from "./restart-needs.js"
+import { PhoneNotifications } from "./phone-notifications.js"
 import { route } from "./route-state.js"
 import { settingLevel, settingVisible, saveSettingsMode } from "./settings-levels.js"
 

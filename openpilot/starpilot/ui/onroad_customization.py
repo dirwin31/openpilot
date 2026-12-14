@@ -47,6 +47,7 @@ class WidgetPlacement(TypedDict):
   height: NotRequired[int]
   transparency: NotRequired[int]
   hide_when_no_alert: NotRequired[bool]
+  scale: NotRequired[int]
   opacity: NotRequired[int]
   bluetooth: NotRequired[bool]
   wifiName: NotRequired[bool]
@@ -194,6 +195,8 @@ for _profile, _geometry in {"large": (300, 72, 780, 430), "compact": (118, 20, 3
   _clock_widget["default"]["enabled"] = False
   PROFILES[_profile]["widgets"][CLOCK_WIDGET] = _clock_widget
 
+NOTIFICATION_WIDGET = "phone_notification"
+NOTIFICATION_WIDTH = 640
 STOPPED_TIMER_WIDGET = "stopped_timer"
 for _profile, (_x, _y) in {"compact": (18, 48), "large": (600, 520)}.items():
   _timer_widget = _widget("Stopped timer", STOPPED_TIMER_WIDGET, *timer_size(_profile), _x, _y)
@@ -318,6 +321,11 @@ for _profile, _geometry in {"large": (112, 70, 165, 294), "compact": (45, 28, 22
   PROFILES[_profile]["widgets"]["rear_fog"] = _widget("Rear fog indicator", "rear_fog", *_geometry)
 
 ROAD_BASE_WIDTH = 1860
+ROAD_CAMERA = 'road_camera'
+# Widgets with onroad gesture handlers: over a phone screen they take touches before the phone.
+TOUCH_WIDGETS = frozenset(('steering_wheel', 'following_distance', 'cruise_limits', 'uniden_alerts', 'nav_card'))
+# The projected directions card has no collapse gesture. Its map has an end-route button.
+PROJECTION_TOUCH_WIDGETS = (TOUCH_WIDGETS - {'nav_card'}) | {'nav_map', 'birds_eye', 'now_playing', 'car_exit', 'nav_home', 'nav_work', 'bookmark', 'settings'}
 SIDEBAR_EXTRA = 300
 ANCHOR_SHIFT = {"steering_wheel": 1.0, "pip_right": 1.0, NAV_CARD_WIDGET: 1.0, NAV_MAP_WIDGET: 1.0,
                 "current_speed": .5, "torque_bar": .5, MODE_WIDGET: .5, CLOCK_WIDGET: .5, WEATHER_WIDGET: .5}
@@ -1112,3 +1120,8 @@ def fit_road_snapshot(snapshot, width):
   if state.viewport_width != width or fitted is not state.customization:
     return replace(snapshot, onroad=replace(state, viewport_width=width, customization=fitted))
   return snapshot
+
+
+def border_stroke(document) -> int:
+  """Large-screen border width in pixels; rounds half up like the Galaxy preview."""
+  return (30 * document.get("borderWidth", 100) + 50) // 100

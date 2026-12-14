@@ -141,6 +141,10 @@ def wait_for_request(producer: FrameProducer) -> FrameRequest:
   raise TimeoutError("Android Auto did not request current UI frames")
 
 
+def saved_render_layer(params) -> bool:
+  """The legacy saved birds-eye choice; ``params`` needs only the read interface."""
+  from openpilot.starpilot.ui import drive_render
+  return drive_render.read(params)
 def run(frames_path: str, touch_path: str | None = None, control_path: str | None = None) -> int:
   if os.geteuid() == 0:
     raise RuntimeError("Car display must run as the comma user")

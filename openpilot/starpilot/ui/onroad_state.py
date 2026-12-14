@@ -472,6 +472,10 @@ class OnroadInput:
     self._personality_press: tuple[float, float, int | None, tuple] | None = None
     self._prompt: tuple | None = None
     self.rail_target: Callable | None = None
+    self.widgets_hidden: Callable[[OnroadState], bool] | None = None
+
+  def _widgets_hidden(self, state: OnroadState) -> bool:
+    return self.widgets_hidden is not None and self.widgets_hidden(state) is True
 
   def _pending_context(self, state: OnroadState) -> tuple | None:
     obs = state.speed_limit

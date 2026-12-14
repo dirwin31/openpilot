@@ -10,6 +10,7 @@ _GPU_PATH = Path(__file__).with_name("accelerated")
 _BACKEND = "raylib_nb._raylib_comma"
 _ADAPTER = "openpilot.starpilot.ui.native._raylib_extra"
 FORCE_ENV = "STARPILOT_ACCELERATED_RAYLIB"  # StarPort's car view renders on the GPU whatever the panel
+KEEP_ENV = "STARPILOT_KEEP_RAYLIB"  # StarPort's car view picks its own Raylib: software, or its GPU kit
 
 
 def high_resolution_panel(drm: Path) -> bool:

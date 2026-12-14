@@ -173,6 +173,9 @@ export function previewPoint(event, rect, profile) {
 
 // Legacy saved layouts retain this field even though the paired speed widget uses fixed alignment.
 export const SPEED_ALIGNMENTS = ["left", "center", "right"]
+// The Developer page's "3D drive render" choice; the layout editor only carries it through a save.
+// Fields the Developer page owns: the layout editor carries them through a save and "Reset to stock" keeps them.
+export const DEVELOPER_FIELDS = ["driveRender", "blackWhileStreaming", "screenOffWhileStreaming"]
 // Android Auto display switches, independent of the comma screen's preferences.
 export const PROJECTION_DISPLAY_SWITCHES = ["blindSpotBorder", "signalBorder", "blindSpotCamera", "hidePersonalityAlerts", "wheelPedalFeedback", "leadIndicator", "mapNorthUp"]
 
