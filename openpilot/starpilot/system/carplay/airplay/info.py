@@ -110,23 +110,27 @@ def display_entry(cfg: ReceiverConfig) -> dict:
   return entry
 
 
-PCM = 0x30 | 0xC00 | 0xC000
-PCM_MONO = 0x10 | 0x400 | 0x4000
+PCM = 0x3FC | 0xC00 | 0xC000
+PCM_MONO = 0x154 | 0x400 | 0x4000
+OPUS = 0x70000000
 AAC_LC = 0x400000 | 0x800000
 
 
 def _audio_formats() -> list[dict]:
-  # iOS needs an input descriptor to expose wireless music. Leave calls and Siri to the phone.
-  def fmt(kind, name, output, inputs=0):
-    return {"type": kind, "audioType": name, "audioOutputFormats": output,
-            **({"audioInputFormats": inputs} if inputs else {})}
-  return [fmt(100, "compatibility", PCM, PCM_MONO), fmt(101, "compatibility", PCM), fmt(100, "default", PCM, PCM_MONO),
-          fmt(100, "alert", PCM), fmt(100, "media", PCM), fmt(101, "default", PCM), fmt(102, "media", AAC_LC)]
+  # iOS only sends wireless music when call and Siri audio are offered with Opus microphone input.
+  fmt = lambda t, a, out: {"type": t, "audioType": a, "audioOutputFormats": out}  # noqa: E731
+  formats = [fmt(100, "compatibility", PCM), fmt(101, "compatibility", PCM), fmt(100, "default", PCM | OPUS),
+             fmt(100, "alert", PCM | OPUS), fmt(100, "media", PCM), fmt(100, "telephony", PCM_MONO | OPUS),
+             fmt(100, "speechRecognition", PCM_MONO | OPUS), fmt(101, "default", PCM | OPUS), fmt(102, "media", AAC_LC)]
+  for row in formats:
+    if row["type"] == 100 and row["audioType"] in ("compatibility", "default", "telephony", "speechRecognition"):
+      row["audioInputFormats"] = PCM_MONO | (0 if row["audioType"] == "compatibility" else OPUS)
+  return formats
 
 
 def _audio_latencies() -> list[dict]:
   entry = lambda t, a=None: {"type": t, "inputLatencyMicros": 0, "outputLatencyMicros": 0, **({"audioType": a} if a else {})}  # noqa: E731
-  return [entry(100), entry(100, "default"), entry(100, "media"),
+  return [entry(100), entry(100, "default"), entry(100, "media"), entry(100, "telephony"), entry(100, "speechRecognition"),
           entry(100, "alert"), entry(101), entry(101, "default"), entry(102, "default")]
 
 
