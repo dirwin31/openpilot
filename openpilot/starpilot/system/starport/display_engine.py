@@ -47,7 +47,7 @@ IDLE_BUFFER_S = 3.0  # a video buffer no frame came in for this long is let go
 _OBJ_CRTC, _OBJ_CONNECTOR, _OBJ_PLANE = 0xcccccccc, 0xc0c0c0c0, 0xeeeeeeee
 _CONNECTOR_VIRTUAL = 15
 _NONBLOCK, _ALLOW_MODESET = 0x200, 0x400
-_ROTATE_0, _REFLECT_X = 1, 1 << 4
+_ROTATE_0, _REFLECT_X, _REFLECT_Y = 1, 1 << 4, 1 << 5
 _BLEND_OPAQUE, _BLEND_PREMULTIPLIED = 1, 2
 _ION_HEAP_SYSTEM, _ION_FLAG_CACHED = 25, 1
 _ION_IOC_ALLOC, _ION_IOC_FREE, _ION_IOC_SHARE, _ION_IOC_CUSTOM = 0xC0204900, 0xC0044901, 0xC0084904, 0xC0104906
@@ -689,7 +689,9 @@ class Compositor:
     self._ui_fb = engine.framebuffer(engine.handle(self._ui.fd), width, height, AB24, [width * 4], [0])
     ui = self._ui.array((height, width, 4))
     ui[:] = margin_color
-    self._ui_content = ui[top:top + content_height, left:left + content_width]
+    # Raylib keeps its rows bottom first. They are copied as they are and the UI plane shows the layer upside down, so
+    # the content sits as far from the bottom of the buffer as it shows from the top of the frame.
+    self._ui_content = ui[height - top - content_height:height - top, left:left + content_width]
     self._outputs = []
     for _ in range(2):
       buffer = engine.buffer(width * height * 3 // 2, cached=True)
@@ -899,10 +901,9 @@ class Compositor:
 
   def compose(self, screen: np.ndarray) -> bool:
     """Copy the UI (Raylib's screen buffer, bottom row first) into its layer and start the frame."""
-    import cv2
-    cv2.flip(screen, 0, dst=self._ui_content)
+    np.copyto(self._ui_content, screen)
     ui = Layer(self.engine.rgb_planes[-1], self._ui_fb, Rect(0, 0, self.engine.width, self.engine.height),
-               Rect(0, 0, self.engine.width, self.engine.height))
+               Rect(0, 0, self.engine.width, self.engine.height), _ROTATE_0 | _REFLECT_Y)
     self._ui_layer = ui
     ok = self._write(self.layers, ui)
     if not ok and self.promoted:

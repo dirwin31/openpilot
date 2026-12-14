@@ -509,3 +509,20 @@ def test_a_smaller_picture_leaves_the_last_blend_stage_to_a_bigger_scaled_one():
     frame()
     assert not comp.overlay('widget', widget, de.Rect(0, 0, 4, 4), np.zeros_like(widget))
     assert comp.overlay('album', art, rect, np.zeros((8, 8, 4), np.uint8))
+
+
+def test_the_ui_plane_shows_raylibs_rows_upside_down_inside_uneven_margins():
+  from unittest.mock import Mock
+  engine = Mock(width=10, height=8, rgb_planes=[4], second_rects={})
+  ui = np.zeros((8, 10, 4), np.uint8)
+  engine.buffer.return_value.array.return_value = ui
+  engine.framebuffer.side_effect = iter(range(100, 110))
+  comp = de.Compositor(engine, 1, 1, 6, 4, margin_color=(9, 9, 9, 255))  # 1 above the content, 3 below
+  screen = np.zeros((4, 6, 4), np.uint8)
+  screen[:, :, 0] = np.arange(4)[:, None]  # Raylib's rows, the bottom one first
+  assert comp.compose(screen)
+  ui_layer = engine.write.call_args.args[1][-1]
+  assert ui_layer.rotation == de._ROTATE_0 | de._REFLECT_Y
+  shown = ui[::-1]  # what the plane shows
+  assert list(shown[1:5, 1, 0]) == [3, 2, 1, 0] and (shown[0, :, 0] == 9).all() and (shown[5:, :, 0] == 9).all()
+  assert (shown[1:5, 0, 0] == 9).all() and (shown[1:5, 7:, 0] == 9).all()
