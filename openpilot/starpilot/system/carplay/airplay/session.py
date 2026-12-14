@@ -421,7 +421,8 @@ class AudioStream:
       if pcm is None:
         self.failures += 1
         if self.failures == 1:
-          self.log(f"carplay audio {self.audio_type}: packet failed to decrypt or decode")
+          stage = "decode" if self.decoder is not None and open_audio_packet(self.key, packet) is not None else "decrypt"
+          self.log(f"carplay audio {self.audio_type}: packet failed to {stage}")
         continue
       self.packets += 1
       if self.packets == 1:
