@@ -91,6 +91,12 @@ class RetainedUI:
       return None
     return (x, y, w, h) if w >= 2 and h >= 2 else None
 
+  def camera_skipped(self):
+    """No camera this frame (the full birds-eye view): the plane held back for it can take a picture."""
+    composer = getattr(self.readback, 'compositor', None)
+    if composer is not None:
+      composer.camera_pending = False
+
   def camera_drawn(self, rect, state):
     composer = self.readback.compositor
     composer.camera_pending = False
