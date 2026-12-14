@@ -260,7 +260,7 @@ export function validDocument(document, metadata) {
 export function validSnapshot(data) {
   const projection = data?.projection === true && data?.metadata?.projection === true
   if ((data?.projection === true) !== (data?.metadata?.projection === true)) return false
-  const profiles = projection ? ["large"] : PROFILES
+  const profiles = projection || data?.metadata?.split === true ? ["large"] : PROFILES
   if (!data || typeof data.revision !== "string" || !data.revision || typeof data.editable !== "boolean" ||
     typeof data.valid !== "boolean" || !keysEqual(data.metadata?.profiles, profiles) ||
     !Array.isArray(data.metadata.paletteFields) || data.metadata.paletteFields.length !== COLORS.length ||
@@ -324,6 +324,9 @@ export function validSnapshot(data) {
         !object(widget.opacity) || ![widget.opacity.min, widget.opacity.max, widget.opacity.default].every(Number.isInteger) ||
         widget.opacity.min < 0 || widget.opacity.max > 100 || widget.opacity.min > widget.opacity.default ||
         widget.opacity.default > widget.opacity.max)) return false
+      if (widget.displayModes != null && (!(widget.kind === "road_camera" || projection && widget.kind === "birds_eye") || !Array.isArray(widget.displayModes) ||
+        widget.displayModes.length < 2 || !widget.displayModes.every(mode => (widget.kind === "road_camera" ? ["camera", "birds_eye"] : ["overlay", "full"]).includes(mode)) ||
+        !widget.displayModes.includes(widget.default?.display))) return false
       if (Object.hasOwn(widget, "rotateToggle") && !wheelRotationAvailable(widget, name, projection)) return false
       if (widget.collapseToggle != null && (!projection || widget.kind !== "now_playing" || widget.collapseToggle !== true)) return false
       if (widget.bluetoothToggle != null && (widget.kind !== "network_signal" || widget.bluetoothToggle !== true)) return false

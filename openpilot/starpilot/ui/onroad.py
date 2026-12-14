@@ -456,14 +456,17 @@ class OnroadView:
     if state.alert.size != AlertSize.FULL:
       submit("rear_fog", lambda: render_rear_fog(state, profile))
     pending = manual_slc_confirmation(self.fonts.profile, state)
+    layers = getattr(self, 'projection_layers', None)
     for key in widget_order(state.customization, profile):
       if only_widget is not None and key != only_widget:
         continue
       if draw := callbacks.get(key):
         if late_rail is not None and key in RAIL_WIDGETS:
           late_rail.append(draw)
-        else:
+        elif layers is None:
           draw()
+        else:
+          layers.draw(key, state, draw, pending)
     if pending and (only_widget is None or only_widget == ('cruise_limits' if large else 'speed_limit')) and not driver_camera:
       self._slc_actions(state)
 
@@ -484,14 +487,6 @@ class OnroadView:
     rl.draw_rectangle_rec(road, color)
     clip.begin_scissor_mode(stroke, stroke, int(road.width), int(road.height))
     try:
-      if self.camera_layer is not None and state.camera_available:
-        self.camera_layer(road, state)
-      elif self.background_layer is not None:
-        self.background_layer(road, state)
-      draw_top_scrim(road)
-      if state.horizon_layout:
-        feather_height = road.height * .46
-        horizon.draw_art('bottom-feather.png', rl.Rectangle(road.x, road.y + road.height - feather_height, road.width, feather_height))
       ordered = bool(state.customization.get("widgetOrder", {}).get("large"))
       if ordered:
         self._ordered_widgets(content, state)
@@ -516,8 +511,6 @@ class OnroadView:
             self.torque_bar.render(content, state, width if self.projection_viewport else 2160)
           if state.stopped_duration_s is not None:
             self._stopped_timer(state, state.stopped_duration_s)
-        if self.extra_overlays is not None:
-          self.extra_overlays(content, state)
         self.personality.render(state)
         if monitor_layer := getattr(self, "driver_monitor_layer", None):
           monitor_layer(content, state)
@@ -581,7 +574,6 @@ class OnroadView:
                           curvature=curvature, longitudinal_active=state.longitudinal_active, boost=state.extra_boost_active,
                           boost_allowed=boost_display_allowed(state),
                           halves=half_colors(state, state.observed_ns / 1e9 if state.observed_ns else rl.get_time()))
-    self._preview_badge(state)
 
   def _boost_state(self, state, edge_state):
     if self.boost_display is None:

@@ -81,11 +81,15 @@ const CAMERA_IDS = ["pip_left", "pip_right"]
 const SPEED_DISPLAY_CHOICES = [{ id: "speed", label: "Current speed" }, { id: "both", label: "Both" }, { id: "max", label: "Set speed" }]
 // Let swipes scroll before an unarmed widget grabs.
 const HOLD_MS = 220
+// Where the editor can switch to: the comma or StarPort screen, alone or beside a phone screen.
+export const LAYOUT_TARGETS = ["device", "projection", "device-phone", "projection-phone"]
+// Whether this comma shows a phone screen beside its own layout (a 3/3X); null until a layout snapshot says.
+export const layoutDevice = reactive({ commaPhoneScreen: null })
 
 export class OnroadLayoutFeed {
-  constructor({ publish, projection = false, unauthorized = () => { }, fetcher = (...args) => fetch(...args),
+  constructor({ publish, projection = false, split = false, unauthorized = () => { }, fetcher = (...args) => fetch(...args),
     later = (fn, ms) => setTimeout(fn, ms), cancelTimer = (id) => clearTimeout(id) }) {
-    Object.assign(this, { publish, projection, unauthorized, fetcher, later, cancelTimer })
+    Object.assign(this, { publish, projection, split, unauthorized, fetcher, later, cancelTimer })
     this.active = false
     this.generation = 0
     this.request = this.timer = this.data = null
@@ -136,13 +140,14 @@ export class OnroadLayoutFeed {
         "Reading colors and layouts timed out. Try reloading.")
     }, 5000)
     try {
-      const response = await this.fetcher(this.projection ? "./api/starport/layout" : "./api/ui/layout", {
+      const response = await this.fetcher((this.projection ? "./api/starport/layout" : "./api/ui/layout") + (this.split ? "/split" : ""), {
         credentials: "same-origin", cache: "no-store", signal: request.signal,
         ...(saving ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(this.projection ? projectionPayload(body, this.data.metadata) : body) } : {})
       })
       if (!this.active || generation !== this.generation) return
       let data = await response.json().catch(() => null)
       if (!this.active || generation !== this.generation) return
+      if (typeof data?.commaPhoneScreen === "boolean") layoutDevice.commaPhoneScreen = data.commaPhoneScreen
       if (response.status === 401 || ["access_unavailable", "setup_required"].includes(data?.code)) {
         this.stop(); this.unauthorized(); return
       }
@@ -158,9 +163,9 @@ export class OnroadLayoutFeed {
       this.needsReload = false
       this.publish({
         status: "ready", data, ...((saving || initial || !background) ? { draft: clone(data.document) } : {}), error: "", needsReload: false,
-        notice: saving ? (this.projection ? "StarPort layout saved." : data.failed?.length ?
+        notice: saving ? (this.split ? "Phone screen layout saved." : this.projection ? "StarPort layout saved." : data.failed?.length ?
           "Layout saved, but these display options did not change: " + data.failed.join(", ") + ". Reload and try again." :
-          "Colors and both layouts saved.") + (mapMoved ? " The map overlay is now off in the " + (this.projection ? "Big screen" : "StarPort") + " layout." : "") :
+          "Colors and both layouts saved.") + (mapMoved ? " The map overlay is now off in the " + (this.projection ? "comma screen" : "StarPort") + " layouts." : "") :
           !background && !initial ? "Reloaded the saved layout." : ""
       })
       return true
@@ -607,7 +612,7 @@ export const LayoutWidgetPreview = {
 export const OnroadLayoutPage = {
   components: { WikiHelp, GxCollapse, GxState, LayoutWidgetPreview, GalaxySelect, GxNotice, GxDialog, GalaxySettingRow },
   props: {
-    projection: { type: Boolean, default: false }, mode: { type: String, required: true }, unauthorized: { type: Function, required: true },
+    projection: { type: Boolean, default: false }, split: { type: Boolean, default: false }, mode: { type: String, required: true }, unauthorized: { type: Function, required: true },
     initialPanel: { type: String, default: "widgets" }
   },
   emits: ["close", "target"],
@@ -615,7 +620,7 @@ export const OnroadLayoutPage = {
     const state = reactive({
       status: "idle", data: null, draft: null, needsReload: false, error: "", notice: "",
       profile: "large", scene: "general", selected: null, layerDrag: null, drag: null, discard: null, leavePresentation: null, removeConfirm: null, pipUnlocked: {}, pipUnlockConfirm: null, colorError: "", placementError: "", fileError: "", fileWarning: "",
-      inspectorPanel: ["widgets", "edit", "road", "display"].includes(props.initialPanel) && !props.projection ? props.initialPanel : "widgets", showFavoriteZones: false, showEditingAids: loadAidsPreference(),
+      inspectorPanel: ["widgets", "edit", "road", "display"].includes(props.initialPanel) && !props.projection && !props.split ? props.initialPanel : "widgets", showFavoriteZones: false, showEditingAids: loadAidsPreference(),
       aboutOpen: false, tipsOpen: false, moreOpen: false, widgetsHelpOpen: false, stuck: { leaveBar: false, pinned: false, sections: false }, shrunk: false, touchArmed: null, openColor: null, art: { status: "idle", error: "", denied: false, url: null, sprites: null }, backdrop: { status: "idle", error: "", denied: false, url: null },
       hiddenPreviewWidgets: loadPreviewVisibility(props.projection), sceneHiddenPreviewWidgets: {}, snapEnabled: loadSnapPreference(), snapGuides: [], history: { undo: [], redo: [], group: null }
     })
@@ -659,9 +664,9 @@ export const OnroadLayoutPage = {
       for (const [key, value] of Object.entries(update)) {
         if (JSON.stringify(state[key]) !== JSON.stringify(value)) state[key] = value
       }
-      if (draftChanged || ["Colors and both layouts saved.", "StarPort layout saved."].some(saved => update.notice?.startsWith(saved))) state.history = { undo: [], redo: [], group: null }
+      if (draftChanged || ["Colors and both layouts saved.", "StarPort layout saved.", "Phone screen layout saved."].some(saved => update.notice?.startsWith(saved))) state.history = { undo: [], redo: [], group: null }
     }
-    const feed = new OnroadLayoutFeed({ projection: props.projection, unauthorized: props.unauthorized, publish: apply })
+    const feed = new OnroadLayoutFeed({ projection: props.projection, split: props.split, unauthorized: props.unauthorized, publish: apply })
     watch(() => !!state.drag || !!state.layerDrag, (dragging) => { if (!dragging && deferred) apply({}) }, { flush: "sync" })
     const queue = new PreviewQueue()
     const backdropFeed = new LayoutPreviewFeed({ backdrop: true, unauthorized: props.unauthorized, queue,
@@ -691,7 +696,8 @@ export const OnroadLayoutPage = {
         return
       }
       if (!backdropFeed.active) backdropFeed.start()
-      const document = props.projection ? projectionPayload({document: state.draft}, state.data.metadata).document : previewDocument(state.draft)
+      const document = props.projection ? projectionPayload({document: state.draft}, state.data.metadata).document :
+        props.split ? { ...previewDocument(state.draft), phoneSplit: true } : previewDocument(state.draft)
       backdropFeed.update(document, props.projection ? "projection" : state.profile, state.scene, false, backdropKey(state.draft))
     }, {flush: "sync"})
     watch(() => props.mode, (mode) => {
@@ -709,7 +715,15 @@ export const OnroadLayoutPage = {
     }, { flush: "sync" })
     return { state, feed, backdropFeed, artFeed, scenes: PREVIEW_SCENES, projectionWordmark: PROJECTION_WORDMARK, speedDisplayChoices: SPEED_DISPLAY_CHOICES }
   },
+  watch: {
+    // A comma 4 has no phone screen beside its own layout: its editor stays full screen.
+    "layoutDevice.commaPhoneScreen": { handler(available) { if (available === false && this.split && !this.projection) this.$emit("target", "device") }, immediate: true },
+  },
   computed: {
+    layoutDevice() { return layoutDevice },
+    // StarPort always offers both; the comma only on a 3/3X.
+    showArrangement() { return this.projection || layoutDevice.commaPhoneScreen === true },
+    commaTarget() { return this.split && layoutDevice.commaPhoneScreen !== false ? "device-phone" : "device" },
     busy() { return ["loading", "saving"].includes(this.state.status) },
     editAvailable() { return !!this.state.data?.editable && !this.state.error && !this.state.needsReload && !this.state.discard },
     editable() { return this.editAvailable && !this.busy },
@@ -718,7 +732,7 @@ export const OnroadLayoutPage = {
     canUndo() { return this.state.history.undo.length > 0 },
     canRedo() { return this.state.history.redo.length > 0 },
     speedDisplay() { return speedDisplay(this.state.draft) },
-    pendingLeave() { return typeof this.state.discard === "function" || ["back", "device", "projection"].includes(this.state.discard) },
+    pendingLeave() { return typeof this.state.discard === "function" || ["back", ...LAYOUT_TARGETS].includes(this.state.discard) },
     inlineLeavePrompt() { return (this.pendingLeave || this.state.discard === "reload") && this.state.leavePresentation !== "modal" },
     modalLeavePrompt() { return this.pendingLeave && this.state.leavePresentation === "modal" },
     saveAvailable() { return !!this.state.data?.editable && !this.state.error && !this.state.needsReload && this.dirty && !this.state.drag && !this.state.layerDrag },
@@ -760,7 +774,19 @@ export const OnroadLayoutPage = {
       const radius = compact ? 36.53333333333333 : (height - 2 * this.borderStroke) * .06 + this.borderStroke
       return {width, height, radius}
     },
-    expandedRoad() { return !this.projection && this.state.profile === "large" && this.displayValue("DeveloperSidebar") !== "On" },
+    expandedRoad() { return !this.projection && !this.split && this.state.profile === "large" && this.displayValue("DeveloperSidebar") !== "On" },
+    phoneScreen() {
+      const phone = this.split ? this.state.data?.phoneScreen : null
+      return phone && [phone.x, phone.y, phone.width, phone.height].every(Number.isFinite) && phone.width > 0 ? phone : null
+    },
+    roadRect() {
+      const phone = this.phoneScreen, width = this.profile.width
+      if (!phone) return { x: 0, width }
+      return phone.x > 0 ? { x: 0, width: phone.x } : { x: phone.x + phone.width, width: width - phone.x - phone.width }
+    },
+    stageRatio() { return this.profile.width / this.profile.height },
+    // Theme-wide choices (colors, clock, speed card options) live in the full-screen comma layout.
+    sharedThemeControls() { return !this.split || this.projection },
     roadBounds() { return this.expandedRoad ? { ...this.profile.bounds, width: this.profile.bounds.width + 300 } : this.profile.bounds },
     favoriteZones() {
       const zones = this.profile?.inputZones || []
@@ -819,6 +845,8 @@ export const OnroadLayoutPage = {
     previewDenied() { return [this.state.art, this.state.backdrop].some(feed => feed.status === 'unavailable' && feed.denied) },
     // The last screen for this profile stays up while the next scene renders, instead of flashing the sketch.
     nativeBackdropReady() { return !!this.layers.backdrop.url && this.layers.backdrop.profile === (this.projection ? "projection" : this.state.profile) },
+    // The birds-eye road stands in for the device screen, so the border and wordmark it carried are drawn here.
+    sketchFrame() { return !this.nativeBackdropReady || this.layout?.road_camera?.display === 'birds_eye' },
     layout() { return this.state.draft?.layouts[this.state.profile] },
     projectionHasPipWidget() {
       return ["pip_left", "pip_right"].some(id => this.state.draft?.layouts?.large?.[id]?.enabled === true)
@@ -1859,7 +1887,8 @@ export const OnroadLayoutPage = {
       }
       const drag = this.state.drag
       if (!drag || drag.pointerId !== event.pointerId) return
-      const rect = this.$refs.preview.getBoundingClientRect(), point = previewPoint(event, rect, this.profile)
+      const size = this.profile, rect = this.$refs.preview.getBoundingClientRect()
+      const point = previewPoint(event, rect, size)
       this.state.snapGuides = []
       if (!point) return
       const snapping = this.state.snapEnabled && !event.altKey
@@ -1867,7 +1896,7 @@ export const OnroadLayoutPage = {
         const raw = { width: point.x - drag.offsetX, height: point.y - drag.offsetY }, position = this.layout[drag.id]
         if (snapping) {
           drag.targets ||= this.previewSnapTargets(drag.id)
-          const snapped = snapResize({ x: position.x, y: position.y, ...raw }, drag.targets, snapThreshold(this.profile, rect, event.pointerType))
+          const snapped = snapResize({ x: position.x, y: position.y, ...raw }, drag.targets, snapThreshold(size, rect, event.pointerType))
           if (this.resizeBox(drag.id, snapped.width, snapped.height)) {
             if (position.width === snapped.width && position.height === snapped.height) this.state.snapGuides = snapped.guides
             return
@@ -1881,7 +1910,7 @@ export const OnroadLayoutPage = {
       drag.moved = true
       drag.clientX = event.clientX
       drag.clientY = event.clientY
-      drag.inside = point.x >= 0 && point.y >= 0 && point.x <= this.profile.width && point.y <= this.profile.height
+      drag.inside = point.x >= 0 && point.y >= 0 && point.x <= size.width && point.y <= size.height
       if (!drag.fromTray || drag.inside) {
         const raw = { x: point.x - drag.offsetX, y: point.y - drag.offsetY }
         let next = raw
@@ -1891,7 +1920,7 @@ export const OnroadLayoutPage = {
           // Pushing past an edge parks the widget on it, so snap from where the clamp will leave it.
           const { minX, maxX, minY, maxY } = placementLimits(this.limitProfile, drag.id, this.layout)
           const inside = { x: Math.max(minX, Math.min(maxX, raw.x)), y: Math.max(minY, Math.min(maxY, raw.y)) }
-          const snapped = snapMove({ ...inside, width, height }, drag.targets, snapThreshold(this.profile, rect, event.pointerType),
+          const snapped = snapMove({ ...inside, width, height }, drag.targets, snapThreshold(size, rect, event.pointerType),
             drag.id === "current_speed" ? this.speedOutline() : null)
           const clamped = clampPlacement(this.limitProfile, drag.id, snapped.x, snapped.y, this.layout)
           if (clamped) {
@@ -1917,7 +1946,7 @@ export const OnroadLayoutPage = {
       const drag = this.state.drag
       if (!drag || drag.pointerId !== event.pointerId) return
       this.moveDrag(event)
-      if (drag.fromTray && !drag.inside) Object.assign(this.layout[drag.id], drag.before)
+      if (drag.fromTray && !drag.inside) this.layout[drag.id] = { ...drag.before }
       const before = drag.historyBefore, position = this.layout[drag.id]
       if (!drag.fromTray && !drag.resize && !drag.moved) this.openEditPanel()
       this.releaseDrag()
@@ -1934,7 +1963,7 @@ export const OnroadLayoutPage = {
     cancelDrag() {
       if (this.state.layerDrag) this.endLayerDrag({ pointerId: this.state.layerDrag.pointerId }, true)
       const drag = this.state.drag
-      if (drag) Object.assign(this.layout[drag.id], drag.before)
+      if (drag) this.layout[drag.id] = { ...drag.before }
       this.releaseDrag()
     },
     resetLayout() {
@@ -2055,7 +2084,7 @@ export const OnroadLayoutPage = {
       this.state.removeConfirm = null
       if (this.dirty) {
         this.state.discard = action
-        this.state.leavePresentation = (typeof action === "function" || ["back", "device", "projection"].includes(action)) ? presentation : "inline"
+        this.state.leavePresentation = (typeof action === "function" || ["back", ...LAYOUT_TARGETS].includes(action)) ? presentation : "inline"
       }
       else this.leave(action)
     },
@@ -2069,10 +2098,41 @@ export const OnroadLayoutPage = {
       this.state.leavePresentation = null
       if (typeof action === "function") action()
       else if (action === "back") this.$emit("close")
-      else if (["projection", "device"].includes(action)) this.$emit("target", action)
+      else if (LAYOUT_TARGETS.includes(action)) this.$emit("target", action)
       else this.feed.load()
     },
     save() { if (this.editable && this.dirty && !this.state.drag && !this.state.layerDrag) return this.feed.save(this.state.draft) },
+    async setPhoneSide(side) {
+      if (!this.phoneScreen || this.state.phoneSideBusy || this.dirty || !["left", "right"].includes(side)) return
+      // The saved layout moves with the phone; reload it to edit it where it now is.
+      if (await this.changePhoneScreen({ side }, "Phone screen moved to the " + side + ".")) this.feed.load()
+    },
+    togglePhoneSession() {
+      if (!this.phoneScreen) return
+      if (!this.phoneScreen.enabled) return this.changePhoneScreen({ enabled: true }, "Phone screen enabled.")
+      const sessionPaused = !this.phoneScreen.sessionPaused
+      return this.changePhoneScreen({ sessionPaused }, sessionPaused ? "Phone disconnected until the next drive." : "Phone connection resumed.")
+    },
+    async changePhoneScreen(change, notice) {
+      if (this.state.phoneSideBusy) return
+      this.state.phoneSideBusy = true
+      try {
+        const response = await fetch("./api/phone-projection", { method: "POST", credentials: "same-origin", cache: "no-store",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) })
+        if (response.status === 401) { this.unauthorized(); return }
+        const value = await response.json().catch(() => null)
+        if (!response.ok || !Object.entries(change).every(([key, expected]) => value?.[key] === expected))
+          throw new Error(value?.error || "The phone screen setting could not be changed.")
+        this.state.data = { ...this.state.data, phoneScreen: { ...this.phoneScreen, enabled: value.enabled, sessionPaused: value.sessionPaused, side: value.side } }
+        this.state.placementError = ""
+        this.state.notice = notice
+        return true
+      } catch (error) {
+        this.state.notice = ""
+        this.state.placementError = error.message
+        return false
+      } finally { this.state.phoneSideBusy = false }
+    },
     async saveAndLeave() {
       if (!this.canSavePending || !this.pendingLeave) return false
       const action = this.state.discard

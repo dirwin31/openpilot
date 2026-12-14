@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from openpilot.starpilot.system.starport.frame_source import DEFAULT_PATH, FrameConsumer, FrameRequest, SyntheticFrames
+from openpilot.starpilot.system.phone_projection.car_split import RELOAD_PHONE_LAYOUT
 from openpilot.starpilot.system.starport.projection_control import DEFAULT_CONTROL_SOCKET, ProjectionControlReceiver
 from openpilot.starpilot.ui.native.renderer import FORCE_ENV
 from openpilot.starpilot.system.starport.touch import DEFAULT_TOUCH_SOCKET, TouchEvent, TouchSender
@@ -158,8 +159,11 @@ class ViewSource:
       self.unfocused_since = None
     reason = ""
     code = self.process.poll() if self.process is not None else None
-    if code == RESIZE_EXIT:
-      self.log("car_view_restart", reason="new visible area", attempt=0)
+    if code in (RESIZE_EXIT, RELOAD_PHONE_LAYOUT):
+      if code == RESIZE_EXIT:
+        self.log("car_view_restart", reason="new visible area", attempt=0)
+      else:
+        self.log("car_view_reload", reason="phone layout changed")
       self._stop_car()
       self.frames = 0
       self.unfocused_since = None

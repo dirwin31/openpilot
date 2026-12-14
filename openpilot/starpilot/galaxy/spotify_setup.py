@@ -64,8 +64,9 @@ class SpotifySetup:
                layout: Layout | None = None, client: SpotifyClient | None = None,
                import_job: package.ImportJob | None = None,
                paired_devices: Callable[[tuple], list[dict]] = lambda session: [],
-               clock: Callable[[], float] = time.monotonic):
+               clock: Callable[[], float] = time.monotonic, projection_root: Path | None = None):
     self.parked, self.session_valid = parked, session_valid
+    self.projection_root = projection_root
     self.layout = layout or Layout.default()
     self.client = client or SpotifyClient()
     self.job = import_job or package.ImportJob(self.layout)
@@ -178,7 +179,7 @@ class SpotifySetup:
               'output': 'output', 'outputAddress': 'output_address', 'source': 'source', 'phoneAddress': 'phone_address',
               'pauseMute': 'pause_mute', 'skipMute': 'skip_mute', 'pullOnroad': 'pull_onroad',
               'carAlerts': 'car_alerts', 'alertVolume': 'alert_volume', 'duckAlerts': 'duck_alerts',
-              'duckLevel': 'duck_level', 'muteCommaAlerts': 'mute_comma_alerts'}
+              'guidanceLevel': 'guidance_level', 'duckLevel': 'duck_level', 'muteCommaAlerts': 'mute_comma_alerts'}
     if not isinstance(payload, dict) or not payload or set(payload) - set(fields):
       raise SetupRejected('Invalid Spotify settings')
     values = {**current.__dict__, **{fields[key]: value for key, value in payload.items()}}
@@ -204,10 +205,23 @@ class SpotifySetup:
       else:
         values['output_name'] = ''
     try:
-      preferences.save(preferences.validated(values), self.layout)
+      saved = preferences.save(preferences.validated(values), self.layout)
     except (ValueError, TypeError) as error:
       raise SetupRejected(str(error)) from error
+    if saved.source == 'projection' or current.source == 'projection':
+      self._route_projection_audio('music' if saved.source == 'projection' else 'phone')
     return self.status(session)
+
+  def _route_projection_audio(self, audio: str) -> None:
+    """The phone screen sends its audio over Wi-Fi only while it is the music source."""
+    from openpilot.starpilot.system.phone_projection import settings as projection_settings
+    root = self.projection_root or projection_settings.ROOT
+    if projection_settings.load(root).audio == audio:
+      return
+    try:
+      projection_settings.update(root, audio=audio)
+    except OSError as error:
+      raise SetupRejected('Could not save the phone screen audio setting') from error
 
   def prepare_phone_pairing(self) -> None:
     """Advertise the music receiver before a phone pairs, so the phone offers the comma as an audio output."""

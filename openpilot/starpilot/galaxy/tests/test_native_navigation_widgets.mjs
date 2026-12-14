@@ -63,7 +63,7 @@ vm.state.draft = structuredClone(data.document)
 assert.equal(vm.state.draft.centerSpeedDisplay ?? false, false)
 assert.equal(vm.state.draft.hideCurrentSpeed ?? false, false)
 assert.doesNotMatch(OnroadLayoutPage.template, /Hide Current speed/)
-assert.match(OnroadLayoutPage.template, /v-if="selectedWidget\.kind === 'current_speed'" class="gx-layout__favorite-display"/)
+assert.match(OnroadLayoutPage.template, /v-if="!split && selectedWidget\.kind === 'current_speed'" class="gx-layout__favorite-display"/)
 const layoutsBeforeHide = JSON.parse(JSON.stringify(vm.layout))
 vm.state.selected = 'current_speed'
 const oldSpeed = { horizon: true, visible: true, displayMode: 'both', offsetX: 4, offsetY: 7, width: 400, height: 190, ink: [0, 0, 400, 190] }

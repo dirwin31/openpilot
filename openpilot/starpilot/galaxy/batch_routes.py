@@ -70,7 +70,7 @@ def widget_art_header(image):
   return ''
 
 
-def preview_layout(self, payload, projection_layout_owner, layout_owner, layout_preview_socket):
+def preview_layout(self, payload, projection_layout_owner, layout_owner, layout_preview_socket, projection_split_owner=None):
   identity = self.settings_session()
   if identity is None:
     self.json(401, {'error': 'Sign in to Galaxy'})
@@ -89,8 +89,17 @@ def preview_layout(self, payload, projection_layout_owner, layout_owner, layout_
       if not snapshot['available']:
         self.json(409, {'error': snapshot['reason'] or 'Connect Android Auto before previewing'})
         return
-      document = {'layout': validate_layout(payload['document'], snapshot['screen']),
-                  'base': read_customization(layout_owner().params)}
+      road = None
+      try:
+        layout = validate_layout(payload['document'], snapshot['screen'])
+      except ValueError:
+        if projection_split_owner is None:
+          raise
+        # A layout beside a phone covers the same canvas, with the road-sized widgets fit to the comma part.
+        from openpilot.starpilot.system.starport.projection_layout import validate_layout_for_viewport
+        viewport = projection_split_owner().viewport(snapshot['screen'])
+        layout, road = validate_layout_for_viewport(payload['document'], viewport), list(viewport[2:])
+      document = {'layout': layout, 'base': read_customization(layout_owner().params), **({'road': road} if road else {})}
     else:
       document = validate_preview_document(payload['document'])
   except (ValueError, TypeError, OverflowError, RecursionError):

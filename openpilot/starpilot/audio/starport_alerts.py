@@ -54,7 +54,7 @@ class AlertTap:
 
 def should_mute_comma_speaker(tap: AlertTap, *, layout=None) -> bool:
   from openpilot.starpilot.soloist import paths, preferences
-  if not paths.enabled(layout):
+  if not paths.music_requested(layout):
     return False
   prefs = preferences.load(layout)
   return (prefs.output == 'starport' and prefs.car_alerts and prefs.mute_comma_alerts

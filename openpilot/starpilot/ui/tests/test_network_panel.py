@@ -245,7 +245,7 @@ class NetworkPanelTests(unittest.TestCase):
     layout._large_panels = {}
     layout._large_destination = None
     object.__setattr__(layout, 'star', NS(selected=Destination.BLUETOOTH, connectivity_allowed=Mock(return_value=False),
-                                         fonts=NS(profile=runtime_app.Profile.LARGE)))
+                                         fonts=NS(profile=runtime_app.Profile.LARGE), view=NS(onroad=Mock())))
     object.__setattr__(layout, 'page', NS(render=Mock()))
     with patch('openpilot.starpilot.ui.bluetooth_large.BluetoothLarge') as factory:
       layout._network_destination(Destination.BLUETOOTH)
@@ -253,6 +253,7 @@ class NetworkPanelTests(unittest.TestCase):
     panel = factory.return_value
     panel.show_event.assert_called_once()
     layout._render_main_content()
+    self.assertIsNone(layout.star.view.onroad.split)  # no phone screen: the onroad view keeps its own rect
     self.assertEqual(layout.star.selected, Destination.BLUETOOTH)
     self.assertEqual(layout._large_destination, Destination.BLUETOOTH)
     panel.hide_event.assert_not_called()

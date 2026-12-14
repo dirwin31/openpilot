@@ -145,3 +145,11 @@ def test_bundle_artifacts_are_not_git_ignored():
   result = subprocess.run(['git', '-C', str(runtime.ROOT.parents[3]), 'check-ignore',
                            *(str(runtime.ROOT / name) for name in runtime.ARTIFACTS)], check=False, capture_output=True)
   assert result.returncode == 1  # all artifacts can travel with the upgrade commit
+
+
+def test_launcher_moves_bluealsa_out_of_the_background_cpuset(tmp_path):
+  leave = runpy.run_path(str(runtime.ROOT / 'launcher.py'))['leave_background']
+  group = tmp_path / 'cgroup.procs'
+  group.write_text('')
+  assert leave(group) and group.read_text().strip().isdigit()
+  assert not leave(tmp_path / 'missing' / 'cgroup.procs'), 'no cpuset: start where it is'
