@@ -79,8 +79,10 @@ export class BluetoothFeed {
   stop(cancelPair = false) {
     // A phone window has to survive the page being hidden: the phone is opened to tap the comma.
     if (cancelPair && this.active && this.status?.pairing?.state === "pairing" && !this.status.pairing.incoming) {
-      this.fetcher("./api/bluetooth/action", { method: "POST", credentials: "same-origin", keepalive: true,
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operation: "cancel_pair" }) }).catch(() => {})
+      this.fetcher("./api/bluetooth/action", {
+        method: "POST", credentials: "same-origin", keepalive: true,
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operation: "cancel_pair" })
+      }).catch(() => { })
     }
     this.active = false
     this.generation++
