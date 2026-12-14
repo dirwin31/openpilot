@@ -385,6 +385,9 @@ def test_widget_edits_reuse_unchanged_sprites(monkeypatch, profile, widget, opti
   render = renderer.LayoutPreviewRenderer()
   read = Mock(wraps=renderer.load_native_target)
   monkeypatch.setattr(renderer, 'load_native_target', read)
+  # The software renderer reads each sprite twice to measure its coverage.
+  from openpilot.starpilot.ui.render_target import software_renderer
+  reads = 2 if software_renderer() else 1
   try:
     document = default_document()
     request = {'document': document, 'profile': profile, 'scene': 'engaged', 'art': True}
@@ -392,16 +395,16 @@ def test_widget_edits_reuse_unchanged_sprites(monkeypatch, profile, widget, opti
     read.reset_mock()
     document['layouts'][profile][widget].update(options)
     edited = render(request)
-    assert read.call_count == count
+    assert read.call_count == count * reads
     assert render._canvas is not None
     render._sheets.clear()
     render._canvas._sprites.clear()
     read.reset_mock()
     assert render(request) == edited
-    assert read.call_count == len(RUNTIME_PREVIEW_WIDGETS[profile])
+    assert read.call_count == len(RUNTIME_PREVIEW_WIDGETS[profile]) * reads
     read.reset_mock()
     render({**request, 'scene': 'braking'})
-    assert read.call_count == len(RUNTIME_PREVIEW_WIDGETS[profile])
+    assert read.call_count == len(RUNTIME_PREVIEW_WIDGETS[profile]) * reads
   finally:
     render.close()
     if owns_window:
