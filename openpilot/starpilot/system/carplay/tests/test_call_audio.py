@@ -29,12 +29,27 @@ def modes(session, states):
   session._command(Request('POST', '/command', 'RTSP/1.0', {}, body))
 
 
-def test_music_receiver_does_not_offer_call_audio():
+def test_music_receiver_offers_call_and_siri_audio_with_opus_input():
   session = make_session()
   info = info_plist(session.cfg)
-  assert all(x.get('audioType') != 'telephony' for x in info['audioFormats'] + info['audioLatencies'])
-  assert any(x.get('audioInputFormats') for x in info['audioFormats'])
+  inputs = {x['audioType']: x.get('audioInputFormats', 0) for x in info['audioFormats'] if x['type'] == 100}
+  assert all(inputs[name] & 0x40000000 for name in ('default', 'telephony', 'speechRecognition'))
+  assert inputs['compatibility'] and not inputs['compatibility'] & 0x70000000
+  assert {'telephony', 'speechRecognition'} <= {x.get('audioType') for x in info['audioLatencies']}
   assert any(x['type'] == 102 and x['audioOutputFormats'] & 0x400000 for x in info['audioFormats'])
+
+
+def test_unplayable_siri_stream_is_accepted_and_dropped():
+  session = make_session()
+  session.audio, session.host, session.pair_verify = {}, '127.0.0.1', SimpleNamespace(shared=bytes(32))
+  entry = session._setup_audio(100, {'audioType': 'speechRecognition', 'audioFormat': 1073741824, 'input': 'True',
+                                     'streamConnectionID': 1})
+  try:
+    assert entry['dataPort'] and entry['controlPort']
+    assert session.audio[100, 'speechRecognition'].decoder.decode(b'opus') is None
+  finally:
+    for stream in session.audio.values():
+      stream.close()
 
 
 def test_call_releases_music_once_and_leaves_video_connected():

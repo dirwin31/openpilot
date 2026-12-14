@@ -282,6 +282,11 @@ def open_audio_packet(key: bytes, packet: bytes, decoder=None) -> bytes | None:
   return samples.tobytes()
 
 
+class _Discard:
+  def decode(self, payload: bytes) -> None:
+    return None
+
+
 class AudioStream:
   """Realtime audio (RTP over UDP, ChaCha20-Poly1305 per packet) with a control port that is drained and ignored."""
 
@@ -472,7 +477,11 @@ class AirPlaySession:
           self.log(f"airplay /info request {plistlib.loads(req.body)}")
         except Exception:
           pass
-      return 200, plistlib.dumps(info_plist(self.cfg), fmt=plistlib.FMT_BINARY), PLIST
+      reply = info_plist(self.cfg)
+      audio = [(f["type"], f["audioType"]) for f in reply.get("audioFormats", [])]
+      self.log(f"airplay /info reply features={hex(reply.get('features', 0))} disable_audio={self.cfg.disable_audio} " +
+               f"audio={audio}")
+      return 200, plistlib.dumps(reply, fmt=plistlib.FMT_BINARY), PLIST
     if path.endswith("/command"):
       self._command(req)
       return 200, b"", None
@@ -537,7 +546,7 @@ class AirPlaySession:
     if audio_type == "telephony":
       self._call_state(True)
       return None
-    if self.in_call or audio_type == "speechRecognition":
+    if self.in_call:
       return None
     bits = int(stream.get("audioFormat", 0) or 0)
     fmt = pcm_format(bits)
@@ -551,9 +560,10 @@ class AirPlaySession:
         self.log(f"carplay AAC unavailable: {error}")
         return None
     self.log(f"carplay audio {audio_type}: type={kind} format={stream.get('audioFormat')} keys={sorted(stream.keys())}")
-    if fmt is None:
-      self.log(f"carplay audio {audio_type}: unsupported format {stream.get('audioFormat')}")
-      return None
+    if fmt is None or audio_type == "speechRecognition":
+      # Refusing a stream leaves iOS audio stuck until reconnect, so accept it and drop what can't be played.
+      self.log(f"carplay audio {audio_type}: accepting format {stream.get('audioFormat')} without playback")
+      fmt, decoder = (16000, 1), _Discard()
     connection_id = unsigned(stream.get("streamConnectionID", 0))
     key = hkdf(self.pair_verify.shared, f"DataStream-Salt{connection_id}".encode(), b"DataStream-Output-Encryption-Key")
     previous = self.audio.pop((kind, audio_type), None)
