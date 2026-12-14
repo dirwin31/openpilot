@@ -568,6 +568,7 @@ class ProjectionOnroad:
       # Touch hit-tests read viewport_width; the view draws at the car canvas width (1920 for a 1280x720 head unit).
       if state.viewport_width != self.width:
         state = replace(state, viewport_width=self.width)
+      real_alert = state.alert
       state = self._with_certificate_notice(self._with_reconnect_notice(state, now_ns), now_ns)
       state = self._with_bookmark_notice(state, now_ns)
       self._state = self._with_mode_notice(state, now_ns)

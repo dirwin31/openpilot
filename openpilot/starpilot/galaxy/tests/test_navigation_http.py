@@ -48,7 +48,7 @@ class NavigationHttpTest(NavigationHttpFixture):
     self.navigation = NavigationOwner(root / 'navigation', runtime_source=lambda: None, transient_root=root/'boot-navigation')
     self.parked = True
     self.local = make_server(port=0, owner=self.access, remote_pairing=self.pairing, navigation=self.navigation,
-                             parked=lambda: self.parked)
+                             parked=lambda: self.parked, phone_navigation=self.phone_navigation)
     self.remote = make_remote_server(self.local, port=0)
     self.servers = []
     for server in (self.local, self.remote):

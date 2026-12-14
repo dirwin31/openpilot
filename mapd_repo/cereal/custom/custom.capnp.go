@@ -2887,12 +2887,12 @@ type MapdOut capnp.Struct
 const MapdOut_TypeID = 0xa4f1eb3323f5f582
 
 func NewMapdOut(s *capnp.Segment) (MapdOut, error) {
-	st, err := capnp.NewStruct(s, capnp.ObjectSize{DataSize: 128, PointerCount: 7})
+	st, err := capnp.NewStruct(s, capnp.ObjectSize{DataSize: 128, PointerCount: 8})
 	return MapdOut(st), err
 }
 
 func NewRootMapdOut(s *capnp.Segment) (MapdOut, error) {
-	st, err := capnp.NewRootStruct(s, capnp.ObjectSize{DataSize: 128, PointerCount: 7})
+	st, err := capnp.NewRootStruct(s, capnp.ObjectSize{DataSize: 128, PointerCount: 8})
 	return MapdOut(st), err
 }
 
@@ -3302,12 +3302,36 @@ func (s MapdOut) SetPreviewWayId(v int64) {
 	capnp.Struct(s).SetUint64(120, uint64(v))
 }
 
+func (s MapdOut) NavigationBranches() (MapdOut_NavigationBranch_List, error) {
+	p, err := capnp.Struct(s).Ptr(7)
+	return MapdOut_NavigationBranch_List(p.List()), err
+}
+
+func (s MapdOut) HasNavigationBranches() bool {
+	return capnp.Struct(s).HasPtr(7)
+}
+
+func (s MapdOut) SetNavigationBranches(v MapdOut_NavigationBranch_List) error {
+	return capnp.Struct(s).SetPtr(7, v.ToPtr())
+}
+
+// NewNavigationBranches sets the navigationBranches field to a newly
+// allocated MapdOut_NavigationBranch_List, preferring placement in s's segment.
+func (s MapdOut) NewNavigationBranches(n int32) (MapdOut_NavigationBranch_List, error) {
+	l, err := NewMapdOut_NavigationBranch_List(capnp.Struct(s).Segment(), n)
+	if err != nil {
+		return MapdOut_NavigationBranch_List{}, err
+	}
+	err = capnp.Struct(s).SetPtr(7, l.ToPtr())
+	return l, err
+}
+
 // MapdOut_List is a list of MapdOut.
 type MapdOut_List = capnp.StructList[MapdOut]
 
 // NewMapdOut creates a new list of MapdOut.
 func NewMapdOut_List(s *capnp.Segment, sz int32) (MapdOut_List, error) {
-	l, err := capnp.NewCompositeList(s, capnp.ObjectSize{DataSize: 128, PointerCount: 7}, sz)
+	l, err := capnp.NewCompositeList(s, capnp.ObjectSize{DataSize: 128, PointerCount: 8}, sz)
 	return capnp.StructList[MapdOut](l), err
 }
 
@@ -3317,6 +3341,154 @@ type MapdOut_Future struct{ *capnp.Future }
 func (f MapdOut_Future) Struct() (MapdOut, error) {
 	p, err := f.Future.Ptr()
 	return MapdOut(p.Struct()), err
+}
+
+type MapdOut_NavigationBranch capnp.Struct
+
+// MapdOut_NavigationBranch_TypeID is the unique identifier for the type MapdOut_NavigationBranch.
+const MapdOut_NavigationBranch_TypeID = 0xe6800c25a9de24f2
+
+func NewMapdOut_NavigationBranch(s *capnp.Segment) (MapdOut_NavigationBranch, error) {
+	st, err := capnp.NewStruct(s, capnp.ObjectSize{DataSize: 40, PointerCount: 2})
+	return MapdOut_NavigationBranch(st), err
+}
+
+func NewRootMapdOut_NavigationBranch(s *capnp.Segment) (MapdOut_NavigationBranch, error) {
+	st, err := capnp.NewRootStruct(s, capnp.ObjectSize{DataSize: 40, PointerCount: 2})
+	return MapdOut_NavigationBranch(st), err
+}
+
+func ReadRootMapdOut_NavigationBranch(msg *capnp.Message) (MapdOut_NavigationBranch, error) {
+	root, err := msg.Root()
+	return MapdOut_NavigationBranch(root.Struct()), err
+}
+
+func (s MapdOut_NavigationBranch) String() string {
+	str, _ := text.Marshal(0xe6800c25a9de24f2, capnp.Struct(s))
+	return str
+}
+
+func (s MapdOut_NavigationBranch) EncodeAsPtr(seg *capnp.Segment) capnp.Ptr {
+	return capnp.Struct(s).EncodeAsPtr(seg)
+}
+
+func (MapdOut_NavigationBranch) DecodeFromPtr(p capnp.Ptr) MapdOut_NavigationBranch {
+	return MapdOut_NavigationBranch(capnp.Struct{}.DecodeFromPtr(p))
+}
+
+func (s MapdOut_NavigationBranch) ToPtr() capnp.Ptr {
+	return capnp.Struct(s).ToPtr()
+}
+func (s MapdOut_NavigationBranch) IsValid() bool {
+	return capnp.Struct(s).IsValid()
+}
+
+func (s MapdOut_NavigationBranch) Message() *capnp.Message {
+	return capnp.Struct(s).Message()
+}
+
+func (s MapdOut_NavigationBranch) Segment() *capnp.Segment {
+	return capnp.Struct(s).Segment()
+}
+func (s MapdOut_NavigationBranch) WayId() int64 {
+	return int64(capnp.Struct(s).Uint64(0))
+}
+
+func (s MapdOut_NavigationBranch) SetWayId(v int64) {
+	capnp.Struct(s).SetUint64(0, uint64(v))
+}
+
+func (s MapdOut_NavigationBranch) JunctionLatitude() float64 {
+	return math.Float64frombits(capnp.Struct(s).Uint64(8))
+}
+
+func (s MapdOut_NavigationBranch) SetJunctionLatitude(v float64) {
+	capnp.Struct(s).SetUint64(8, math.Float64bits(v))
+}
+
+func (s MapdOut_NavigationBranch) JunctionLongitude() float64 {
+	return math.Float64frombits(capnp.Struct(s).Uint64(16))
+}
+
+func (s MapdOut_NavigationBranch) SetJunctionLongitude(v float64) {
+	capnp.Struct(s).SetUint64(16, math.Float64bits(v))
+}
+
+func (s MapdOut_NavigationBranch) DistanceMeters() float32 {
+	return math.Float32frombits(capnp.Struct(s).Uint32(24))
+}
+
+func (s MapdOut_NavigationBranch) SetDistanceMeters(v float32) {
+	capnp.Struct(s).SetUint32(24, math.Float32bits(v))
+}
+
+func (s MapdOut_NavigationBranch) AngleDegrees() float32 {
+	return math.Float32frombits(capnp.Struct(s).Uint32(28))
+}
+
+func (s MapdOut_NavigationBranch) SetAngleDegrees(v float32) {
+	capnp.Struct(s).SetUint32(28, math.Float32bits(v))
+}
+
+func (s MapdOut_NavigationBranch) RoadName() (string, error) {
+	p, err := capnp.Struct(s).Ptr(0)
+	return p.Text(), err
+}
+
+func (s MapdOut_NavigationBranch) HasRoadName() bool {
+	return capnp.Struct(s).HasPtr(0)
+}
+
+func (s MapdOut_NavigationBranch) RoadNameBytes() ([]byte, error) {
+	p, err := capnp.Struct(s).Ptr(0)
+	return p.TextBytes(), err
+}
+
+func (s MapdOut_NavigationBranch) SetRoadName(v string) error {
+	return capnp.Struct(s).SetText(0, v)
+}
+
+func (s MapdOut_NavigationBranch) HighwayClass() HighwayClass {
+	return HighwayClass(capnp.Struct(s).Uint16(32))
+}
+
+func (s MapdOut_NavigationBranch) SetHighwayClass(v HighwayClass) {
+	capnp.Struct(s).SetUint16(32, uint16(v))
+}
+
+func (s MapdOut_NavigationBranch) ExitNumber() (string, error) {
+	p, err := capnp.Struct(s).Ptr(1)
+	return p.Text(), err
+}
+
+func (s MapdOut_NavigationBranch) HasExitNumber() bool {
+	return capnp.Struct(s).HasPtr(1)
+}
+
+func (s MapdOut_NavigationBranch) ExitNumberBytes() ([]byte, error) {
+	p, err := capnp.Struct(s).Ptr(1)
+	return p.TextBytes(), err
+}
+
+func (s MapdOut_NavigationBranch) SetExitNumber(v string) error {
+	return capnp.Struct(s).SetText(1, v)
+}
+
+// MapdOut_NavigationBranch_List is a list of MapdOut_NavigationBranch.
+type MapdOut_NavigationBranch_List = capnp.StructList[MapdOut_NavigationBranch]
+
+// NewMapdOut_NavigationBranch creates a new list of MapdOut_NavigationBranch.
+func NewMapdOut_NavigationBranch_List(s *capnp.Segment, sz int32) (MapdOut_NavigationBranch_List, error) {
+	l, err := capnp.NewCompositeList(s, capnp.ObjectSize{DataSize: 40, PointerCount: 2}, sz)
+	return capnp.StructList[MapdOut_NavigationBranch](l), err
+}
+
+// MapdOut_NavigationBranch_Future is a wrapper for a MapdOut_NavigationBranch promised by a client call.
+type MapdOut_NavigationBranch_Future struct{ *capnp.Future }
+
+func (f MapdOut_NavigationBranch_Future) Struct() (MapdOut_NavigationBranch, error) {
+	p, err := f.Future.Ptr()
+	return MapdOut_NavigationBranch(p.Struct()), err
 }
 
 type MapdOut_SampleStatus uint16
@@ -3778,6 +3950,7 @@ func RegisterSchema(reg *schemas.Registry) {
 			0xd6f78acca1bc3939,
 			0xda96579883444c35,
 			0xde9705979aca8339,
+			0xe6800c25a9de24f2,
 			0xf2b4452cefd6d128,
 			0xf35cc4560bbf6ec2,
 			0xf416ec09499d9d19,

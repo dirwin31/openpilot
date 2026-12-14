@@ -185,7 +185,7 @@ class NavFeed:
     self._thread.start()
 
   def _read_cereal(self) -> dict | None:
-    from openpilot.starpilot.navigation.wire import navigation_state
+    from openpilot.starpilot.navigation.wire import is_phone_navigation, navigation_state
     if self._sm is None:
       from openpilot.cereal import messaging
       self._sm = messaging.SubMaster(['starpilotNavigation'])

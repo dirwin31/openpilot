@@ -1720,6 +1720,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self._favorite_claimed = False
 
   def close(self) -> None:
+    if feed := getattr(self, "notification_feed", None):
+      feed.close()
+      self.notification_feed = None
     if receiver := getattr(self, "rear_fog", None):
       receiver.close()
     if self.detector_feed:
