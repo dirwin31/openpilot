@@ -64,7 +64,7 @@ def valid_google_key(key: str) -> bool:
 
 def default_settings() -> dict:
   return {'version': 1, 'revision': '0', 'routingRevision': '0', 'enabled': False, 'token': '', 'destination': None, 'favorites': [], 'recents': [],
-          'gpsSource': 'backup', 'mapProvider': 'mapbox', 'routeProvider': 'mapbox', 'googleKey': '',
+          'gpsSource': 'backup', 'phoneNavigation': False, 'mapProvider': 'mapbox', 'routeProvider': 'mapbox', 'googleKey': '',
           'turnSlowdownPercent': DEFAULT_SLOWDOWN_PERCENT, **dict.fromkeys(ROUTE_AVOIDANCES, False)}
 
 
@@ -400,6 +400,9 @@ class NavigationOwner:
     result = {key: document[key] for key in ('enabled', 'destination', 'recents', 'revision', 'turnSlowdownPercent')}
     result.update({key: document[key] for key in ROUTE_AVOIDANCES})
     result['gpsSource'] = document['gpsSource']
+    result['phoneNavigation'] = document['phoneNavigation']
+    from openpilot.starpilot.navigation.phone import phone_navigation_status
+    result['phoneNavigationStatus'] = phone_navigation_status()
     from openpilot.starpilot.gps.phone import phone_gps_status
     result['phoneGps'] = phone_gps_status()
     # Home and Work lead, then places in the order they were saved.
