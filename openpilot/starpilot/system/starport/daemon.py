@@ -67,13 +67,13 @@ def handle(supervisor: Supervisor, request: dict[str, Any], verifier: StarPortSo
     raise RuntimeError("Disengage and shift into Park before pairing")
   if command == 'uniden':
     from openpilot.starpilot.bluetooth.owner import BluetoothRejected, BluetoothUnavailable
-    allowed = {'command', 'source', 'address', 'model', 'mute', 'auto_mute', 'frequency_rules', 'situation'}
+    allowed = {'command', 'source', 'address', 'model', 'mute', 'auto_mute', 'frequency_rules', 'situation', 'notify'}
     if set(request) - allowed or not {'command', 'source', 'address', 'model', 'mute'} <= set(request):
       raise ValueError('Invalid detector request')
     try:
       result = supervisor.uniden_exchange(request['address'], request['model'], ('galaxy', request['source']), mute=request['mute'],
                                           auto_mute=request.get('auto_mute', False), frequency_rules=request.get('frequency_rules', []),
-                                          situation=request.get('situation'))
+                                          situation=request.get('situation'), notify=request.get('notify', False))
     except (BluetoothRejected, BluetoothUnavailable) as error:
       return {'handled': True, 'error_code': error.code, 'message': str(error)[:160]}
     return {'handled': result is not None, 'detector': result}
