@@ -385,6 +385,18 @@ def test_render_summary_reports_frame_rate_and_time_per_window():
   assert summary.frames == 0 and summary.started == 1.0  # the next window starts where this one ended
 
 
+def test_render_summary_separates_draw_wall_time_and_nested_cpu_times():
+  summary = RenderSummary(0.0, interval=1.0, content="render")
+  for end in (0.5, 1.0):
+    summary.add("draw", 0.120)
+    summary.add("draw_cpu", 0.050)
+    summary.add("layout_cpu", 0.042)
+    report = summary.frame_done(end - 0.135, end)
+  assert report is not None
+  assert (report["draw_ms"], report["draw_cpu_ms"], report["layout_cpu_ms"]) == (120, 50, 42)
+  assert report["frame_ms"] == 135
+
+
 # ------------------------------------------------------------- session log writer
 
 def _read_records(directory):

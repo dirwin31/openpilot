@@ -13,6 +13,7 @@ from openpilot.starpilot.ui import clip
 from openpilot.starpilot.ui.models_state import model_display_text
 from openpilot.starpilot.ui.onroad_customization import JETLINK_SIZE, JETLINK_WIDGET
 from openpilot.starpilot.ui.presentation import FontRole
+from openpilot.starpilot.ui.render_target import software_renderer
 
 GREEN = rl.Color(70, 200, 110, 255)
 ORANGE = rl.Color(255, 150, 60, 255)
@@ -175,7 +176,20 @@ class JetlinkStatusWidget:
     small, big = (self.small, self.big) if (self.small or self.big) else self.models()
     card = big_model_card(self.status, self.gpu, self.chestnut, small=small, big=big)
     rect = rl.Rectangle(placed['x'], placed['y'], *JETLINK_SIZE)
-    rl.draw_rectangle_rounded(rect, 1.0, 16, rl.Color(15, 13, 23, round(235 * placed.get('opacity', 85) / 100)))
+    opacity = placed.get('opacity', 85)
+    if software_renderer() and self.fonts.measure(card.title, FontRole.SEMI_BOLD, 28).width <= rect.width - 64:
+      # The software car view blits the card from a cache while it reads the same; a scrolling title draws live.
+      if getattr(self, '_retained', None) is None:
+        from openpilot.starpilot.ui.retained import Retained
+        self._retained = Retained()
+      dot = card.dot
+      key = (card.title, card.detail, (dot.r, dot.g, dot.b, dot.a), None if card.latency_ms is None else f'{card.latency_ms:.1f}', rect.x, rect.y, opacity)
+      self._retained.draw(key, (rect.x - 4, rect.y - 4, rect.width + 8, rect.height + 8), lambda: self._draw(card, rect, opacity))
+      return
+    self._draw(card, rect, opacity)
+
+  def _draw(self, card, rect, opacity):
+    rl.draw_rectangle_rounded(rect, 1.0, 16, rl.Color(15, 13, 23, round(235 * opacity / 100)))
     rl.draw_circle_v(rl.Vector2(rect.x + 40, rect.y + 30), 7.5, card.dot)
     right = rect.x + rect.width - 32
     if card.latency_ms is not None:

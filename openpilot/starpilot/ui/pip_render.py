@@ -404,8 +404,10 @@ class PiPRenderer:
     else:
       pixels = cached[1]
     target = rl.Rectangle(rect.x, rect.y, rect.width, rect.height)
-    rl.cpu.target_raylib()
-    rl.cpu.blit(pixels, width, height, 4*width, False, rl.Rectangle(0, 0, width, height), target, rl.Vector2(0, 0), 0., rl.WHITE, False)
+    sink = getattr(self, 'projection_sink', None)
+    if sink is None or not sink(f"pip_{side}", pixels, target):
+      rl.cpu.target_raylib()
+      rl.cpu.blit(pixels, width, height, 4*width, False, rl.Rectangle(0, 0, width, height), target, rl.Vector2(0, 0), 0., rl.WHITE, False)
     self._draw_outline(rect, target, warning)
 
   def _draw(self, shader: rl.Shader, texture: rl.Texture, frame, rect: Rect,

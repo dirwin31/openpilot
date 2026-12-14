@@ -1,5 +1,6 @@
 """Map overlay geometry (CPU) and rendering (STARPILOT_AUTO_GL_TEST=1 for a real GL context)."""
 
+from dataclasses import replace
 import json
 import math
 import os
@@ -62,11 +63,12 @@ def test_guidance_tracks_car_without_rebuilding_road_canvas():
   request = CanvasRequest(center, 1.0, 1536, ahead, done, ())
   canvas = build_canvas(request, {}, CENTER[0])
   assert canvas.layers == [], "driven route must not leave a bar baked into the road canvas"
+  guidance = route_guidance(ahead, request, CENTER[0])
   position = (center[0], center[1] - .02)
   _, ahead = split_route(route, position)
   moved = route_guidance(ahead, request, CENTER[0])
   assert len(moved) == 2
-  for (_, old), (_, new) in zip(canvas.guidance, moved, strict=True):
+  for (_, old), (_, new) in zip(guidance, moved, strict=True):
     assert new[:, 1].max() < old[:, 1].max(), "guidance ends at the live car, even with the same canvas"
   assert route_guidance(None, request, CENTER[0]) == []
 
@@ -113,13 +115,17 @@ def test_canvas_layers_order_and_highway_simplification():
   tiles = {key: decode_road_tile(key, synthetic_tile(key)) for key in keys}
   center = world_xy(*CENTER)
   route = np.array([center, (center[0], center[1] - 0.3)])
-  slow = build_canvas(CanvasRequest(center, ZOOM_SLOW_M_PER_PX, 1536, route, None, tuple(keys)), tiles, CENTER[0])
+  slow_request = CanvasRequest(center, ZOOM_SLOW_M_PER_PX, 1536, route, None, tuple(keys))
+  slow = build_canvas(slow_request, tiles, CENTER[0])
   fast = build_canvas(CanvasRequest(center, ZOOM_FAST_M_PER_PX, 1536, route, None, tuple(keys)), tiles, CENTER[0])
   assert slow.tiles_missing == 0
-  # Casings, then fills, then the route glow and core on top.
-  alphas = [color.a for color, _ in slow.guidance]
-  assert len(slow.layers) == 2 * 4 and len(slow.guidance) == 2 and alphas[-2] < 255 and alphas[-1] == 255
-  assert len(fast.layers) == 2 * 3 and len(fast.guidance) == 2, "minor roads drop out at highway zoom"
+  # Casings, then fills; the route's glow and core are drawn on top of them.
+  guidance = route_guidance(route, slow_request, CENTER[0])
+  alphas = [color.a for color, _ in guidance]
+  assert len(slow.layers) == 2 * 4 and len(guidance) == 2 and alphas[-2] < 255 and alphas[-1] == 255
+  assert len(fast.layers) == 2 * 3, "minor roads drop out at highway zoom"
+  covered = build_canvas(replace(slow_request, tiles=slow_request.tiles + (TileKey(14, 0, 0),), roads=False), tiles, CENTER[0])
+  assert covered.layers == [] and covered.tiles_missing == 1, "Google tiles cover every road: none are built, missing ones still count"
   overview = build_canvas(CanvasRequest(center, 5.0, 1536, None, None, tuple(keys)), tiles, CENTER[0])
   assert len(overview.layers) == 2 * 2, "and streets when zoomed out further"
   missing = build_canvas(CanvasRequest(center, 1.0, 1536, None, None, tuple(keys) + (TileKey(14, 0, 0),)), tiles, CENTER[0])
@@ -999,3 +1005,64 @@ def test_google_layer_is_off_unless_google_is_chosen(tmp_path):
   assert chosen_key(path) == ""
   path.write_text(json.dumps({"mapProvider": "google", "googleKey": "AIzaSyFixtureKey_0123456789abcdef"}))
   assert chosen_key(path) == "AIzaSyFixtureKey_0123456789abcdef"
+
+
+def test_composition_reuses_only_unchanged_layers(tmp_path, monkeypatch):
+  overlay = MapOverlay(tmp_path)
+  draws = []
+  monkeypatch.setattr(overlay, '_compose_layer', lambda w, h, guidance: draws.append(guidance))
+  try:
+    overlay._canvas = overlay._canvas_request = object()
+    overlay._world = (1., 2.)
+    overlay._compose(400, 300)
+    overlay._compose(400, 300)
+    assert draws == [False, True]
+    draws.clear()
+    overlay._world = (2., 3.)
+    overlay._compose(400, 300)
+    assert draws == [False]
+    draws.clear()
+    overlay._bearing += 1
+    overlay._compose(400, 300)
+    assert draws == [False, True]
+    draws.clear()
+    overlay._route(((1., 2.), (3., 4.)))
+    overlay._compose(400, 300)
+    overlay._world = (3., 4.)
+    overlay._compose(400, 300)
+    assert draws == [True, False, True]
+  finally:
+    overlay._canvas = None
+    overlay.close()
+
+
+def test_cached_guidance_matches_full_resolution_redraw(gl, tmp_path, monkeypatch):
+  cached = render_overlay(gl, tmp_path / "cached", bearing=27.0)
+
+  def redraw(overlay, width, height):
+    overlay._compose_layer(width, height, False)
+    overlay._compose_layer(width, height, True)
+
+  monkeypatch.setattr(MapOverlay, "_compose", redraw)
+  reference = render_overlay(gl, tmp_path / "reference", bearing=27.0)
+  assert np.array_equal(cached, reference)
+
+
+def test_software_canvas_planned_under_google_tiles_rebuilds_its_roads_if_one_goes_missing(tmp_path):
+  overlay = MapOverlay(tmp_path)
+  try:
+    overlay._cpu = Mock()
+    request = CanvasRequest(world_xy(*CENTER), 1.0, 512, None, None, (), roads=False)
+    geometry = build_canvas(request, {}, CENTER[0])
+    with patch.object(overlay, "_advance_canvas"), patch.object(overlay, "_schedule") as schedule, \
+         patch.object(overlay, "_raster_covers", return_value=True):
+      overlay._draw_canvas(geometry)
+      schedule.assert_not_called()
+      assert overlay._cpu.start.call_args.args[1] == ()
+      overlay._raster_covers.return_value = False
+      overlay._draw_canvas(geometry)
+      rebuilt = schedule.call_args.args[0]
+      assert rebuilt.roads and rebuilt.center == request.center and rebuilt.tiles == request.tiles
+  finally:
+    overlay._cpu = None
+    overlay.close()

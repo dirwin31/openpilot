@@ -313,9 +313,13 @@ class CameraView(Widget):
       if frame.uv_offset < stride * height or len(data) < frame.uv_offset + stride * (height // 2):
         return
       curve, saturation = self._frame_color()
+      if VIDEO_SINK is not None and self._stream_type in ROAD_STREAMS and \
+          VIDEO_SINK(frame, src_rect, dst_rect, curve, round(saturation * 256), True):
+        self._texture_needs_update = False
+        return
       rl.cpu.target_raylib()
-      rl.cpu.nv12(data, frame.uv_offset, stride, frame.width, height, dst_rect,
-                  src_rect.width < 0, curve, round(saturation * 256), self._texture_needs_update)
+      draw_nv12_software(data, frame.uv_offset, stride, frame.width, height, dst_rect,
+                         src_rect.width < 0, curve, round(saturation * 256), self._texture_needs_update)
       self._texture_needs_update = False
     elif self._use_egl:
       self._render_egl(src_rect, dst_rect)

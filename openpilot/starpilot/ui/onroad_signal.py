@@ -4,6 +4,7 @@ from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.network_signal import Signal, SignalFeed
 from openpilot.starpilot.ui.onroad_customization import SIGNAL_GRIDS, SIGNAL_SCALE, SIGNAL_WIDGET, SIGNAL_WIFI_NAME_GRID, signal_scale
 from openpilot.starpilot.ui.presentation import FontRole
+from openpilot.starpilot.ui.render_target import software_renderer
 
 ACCENT = rl.Color(164, 128, 242, 255)
 BT_BLUE = rl.Color(110, 175, 255, 255)
@@ -103,6 +104,7 @@ class SignalWidget:
     self.feed = feed or SignalFeed()
     self.preview: Signal | None = None
     self.s = SIGNAL_SCALE
+    self._retained = None
 
   def close(self):
     self.feed.close()
@@ -149,6 +151,21 @@ class SignalWidget:
     x, y = placed['x'], placed['y']
     show_bt = placed.get('bluetooth', True)
     header = SIGNAL_WIFI_NAME_GRID if placed.get('wifiName') is True else 0
+    if software_renderer():
+      # The software car view blits the widget from a cache while it looks the same: it is dozens of small shapes.
+      if self._retained is None:
+        from openpilot.starpilot.ui.retained import Retained
+        self._retained = Retained()
+      width, height = (112, 140) if style == 'ring' else SIGNAL_GRIDS[style]
+      margin = 4 * S
+      bounds = (x - margin, y - margin, width * S + 2 * margin, (height + header) * S + 2 * margin)
+      key = (signal, style, S, background.a, x, y, show_bt, header)
+      self._retained.draw(key, bounds, lambda: self._draw(signal, style, radios, x, y, background, show_bt, header, S))
+      return
+    self._draw(signal, style, radios, x, y, background, show_bt, header, S)
+
+  def _draw(self, signal, style, radios, x, y, background, show_bt, header, S):
+    self.s = S
     if style == 'ring':
       self._ring(signal, radios, x, y, background, show_bt, header)
       return

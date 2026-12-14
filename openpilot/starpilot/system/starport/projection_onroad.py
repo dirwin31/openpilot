@@ -483,6 +483,9 @@ class ProjectionOnroad:
     # The camera can switch narrow/wide while rendering. Pace the stream actually
     # drawn, not the previous selection (whose next frame may arrive later).
     self.camera_stream = self.camera.stream_type
+    layers = getattr(self.onroad, 'projection_layers', None)
+    if layers is not None:
+      layers.camera_drawn(rect, state)
 
   def _driver_monitor_layer(self, rect, state):
     ui = self.native.ui_state
@@ -585,6 +588,9 @@ class ProjectionOnroad:
     if self.map is None or self.map_feed is None or placed is None or not self.native.ui_state.started:
       return
     self._map_lease.touch()
+    layers = getattr(self.onroad, 'projection_layers', None)
+    if layers is not None and layers.map_retained():
+      return
     document = self.favorites.document if self.favorites is not None else None
     requested = bool(document['destination']) if document is not None else None
     from openpilot.starpilot.system.starport.projection_favorites import destination_label
@@ -649,6 +655,9 @@ class ProjectionOnroad:
     result = self.pip.render(rect, saved.mask, signals, enabled=True, on_blinker=on_blinker,
                              on_bsm=on_bsm, invert=saved.invert, placements=placements,
                              **({"submit": submit} if submit is not None else {}))
+    layers = getattr(self.onroad, 'projection_layers', None)
+    if layers is not None and submit is not None and result == 'rendered':
+      layers.plan_pips(placements, self.pip._active_sides)
     self._set_pip_showing(result == 'rendered')
 
   def _set_pip_showing(self, showing):
