@@ -8,9 +8,10 @@ import struct
 import threading
 import time
 
-from openpilot.starpilot.system.carplay.airplay.crypto import FrameCipher, hkdf, nonce64, open_
+from openpilot.starpilot.system.carplay.airplay.crypto import FrameCipher, hkdf, nonce64, open_, seal
 from openpilot.starpilot.system.carplay.airplay.info import (MAIN_UUID, MEDIA_HID_UID, STREAM_MAIN_SCREEN, TOUCH_HID_UID, ReceiverConfig,
                                                              info_plist, touch_report)
+from openpilot.starpilot.system.carplay.airplay.opus import OPUS_FORMATS, OpusDecoder, OpusEncoder, clock_rate
 from openpilot.starpilot.system.carplay.airplay.pairing import PairSetup, PairVerify, PairingStore, auth_setup
 
 PLIST = "application/x-apple-binary-plist"
@@ -23,6 +24,8 @@ RTP_HEADER = 12
 AUDIO_NONCE = 8
 PCM_FORMATS = {0x10: (16000, 1), 0x20: (16000, 2), 0x400: (44100, 1), 0x800: (44100, 2), 0x4000: (48000, 1), 0x8000: (48000, 2)}
 IAP_DATASTREAM_UUID = "E9459FD0-BCAD-4C45-820F-1E72447EF2F2"
+STREAM_MAIN_AUDIO = 100
+OUTPUT_KEY, INPUT_KEY = b"DataStream-Output-Encryption-Key", b"DataStream-Input-Encryption-Key"
 
 
 def unsigned(value) -> int:
@@ -282,9 +285,79 @@ def open_audio_packet(key: bytes, packet: bytes, decoder=None) -> bytes | None:
   return samples.tobytes()
 
 
+def seal_audio_packet(key: bytes, payload_type: int, sequence: int, timestamp: int, counter: int, body: bytes) -> bytes:
+  """The inverse of open_audio_packet: clear RTP header (zero SSRC), sealed body, then the 8-byte little-endian nonce."""
+  header = bytes([0x80, payload_type & 0x7F]) + struct.pack(">HII", sequence & 0xFFFF, timestamp & 0xFFFFFFFF, 0)
+  short_nonce = struct.pack("<Q", counter)
+  return header + seal(key, b"\0" * 4 + short_nonce, body, header[4:]) + short_nonce
+
+
+def wants_input(audio_type: str, stream: dict) -> bool:
+  """Siri always listens; app audio ("default") only when the phone sets input. Calls stay on the phone."""
+  if audio_type == "speechRecognition":
+    return True
+  return audio_type in ("default", "compatibility") and str(stream.get("input", "")).lower() in ("true", "1")
+
+
 class _Discard:
   def decode(self, payload: bytes) -> None:
     return None
+
+
+class MicrophoneUplink:
+  """The comma's microphone to a phone stream that asks for input: 20 ms Opus frames sent to the phone's dataPort,
+  sealed with the stream's input key the way the phone seals its own audio."""
+
+  def __init__(self, key: bytes, peer: tuple[str, int], audio_type: str, format_bits: int, open_microphone, log,
+               encoder=None):
+    self.key, self.peer, self.audio_type, self.log = key, peer, audio_type, log
+    self.encoder = encoder or OpusEncoder(16000)
+    self.step = clock_rate(format_bits) // 50  # RTP clock ticks per 20 ms frame
+    self.frame_bytes = self.encoder.frame_samples * 2
+    self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    self.sequence = self.timestamp = self.counter = self.sent = self.errors = 0
+    self.pending = bytearray()
+    self.lock = threading.Lock()
+    self.closed = False
+    self.log(f"carplay mic {audio_type}: sending to {peer[0]}:{peer[1]}")
+    self.feed = open_microphone(self.write)
+
+  def write(self, pcm: bytes) -> None:
+    """16 kHz mono 16-bit microphone audio, in blocks of any size."""
+    with self.lock:
+      if self.closed:
+        raise OSError("microphone uplink closed")  # ends the microphone feed
+      self.pending += pcm
+      while len(self.pending) >= self.frame_bytes:
+        body = self.encoder.encode(bytes(self.pending[:self.frame_bytes]))
+        del self.pending[:self.frame_bytes]
+        if body:
+          self._send(body)
+        self.timestamp += self.step
+
+  def _send(self, body: bytes) -> None:
+    packet = seal_audio_packet(self.key, STREAM_MAIN_AUDIO, self.sequence, self.timestamp, self.counter, body)
+    self.sequence, self.counter = (self.sequence + 1) & 0xFFFF, self.counter + 1
+    try:
+      self.sock.sendto(packet, self.peer)
+    except OSError as error:
+      self.errors += 1
+      if self.errors == 1:
+        self.log(f"carplay mic {self.audio_type}: send failed: {error}")
+      return
+    self.sent += 1
+    if self.sent == 1:
+      self.log(f"carplay mic {self.audio_type}: first packet {len(body)} bytes of Opus")
+
+  def close(self) -> None:
+    with self.lock:
+      if self.closed:
+        return
+      self.closed = True
+    if self.feed is not None:
+      self.feed.stop()
+    self.sock.close()
+    self.log(f"carplay mic {self.audio_type}: closed after {self.sent} packets, {self.errors} send errors")
 
 
 class AudioStream:
@@ -292,6 +365,7 @@ class AudioStream:
 
   def __init__(self, key: bytes, host: str, audio_type: str, rate: int, channels: int, on_audio, log, decoder=None):
     self.decoder = decoder
+    self.uplink: MicrophoneUplink | None = None
     self.key, self.audio_type, self.rate, self.channels, self.on_audio, self.log = key, audio_type, rate, channels, on_audio, log
     self.data = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     self.data.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
@@ -311,6 +385,8 @@ class AudioStream:
       counts = f"{self.packets} packets, {self.failures} invalid, {self.control_packets} control packets"
       self.log(f"carplay audio {self.audio_type}: closed after {counts}")
     self.closed.set()
+    if self.uplink is not None:
+      self.uplink.close()
     for sock in (self.data, self.control):
       try:
         sock.close()
@@ -559,13 +635,19 @@ class AirPlaySession:
       except (ImportError, OSError, AttributeError, RuntimeError) as error:
         self.log(f"carplay AAC unavailable: {error}")
         return None
+    elif fmt is None and bits & OPUS_FORMATS:
+      try:  # Siri, alerts and prompts: one raw Opus packet per RTP payload, always decoded at 48 kHz mono
+        fmt, decoder = (48000, 1), OpusDecoder(48000, 1)
+      except (OSError, AttributeError, RuntimeError) as error:
+        self.log(f"carplay Opus unavailable: {error}")
     self.log(f"carplay audio {audio_type}: type={kind} format={stream.get('audioFormat')} keys={sorted(stream.keys())}")
-    if fmt is None or audio_type == "speechRecognition":
+    if fmt is None:
       # Refusing a stream leaves iOS audio stuck until reconnect, so accept it and drop what can't be played.
       self.log(f"carplay audio {audio_type}: accepting format {stream.get('audioFormat')} without playback")
       fmt, decoder = (16000, 1), _Discard()
     connection_id = unsigned(stream.get("streamConnectionID", 0))
-    key = hkdf(self.pair_verify.shared, f"DataStream-Salt{connection_id}".encode(), b"DataStream-Output-Encryption-Key")
+    salt = f"DataStream-Salt{connection_id}".encode()
+    key = hkdf(self.pair_verify.shared, salt, OUTPUT_KEY)
     previous = self.audio.pop((kind, audio_type), None)
     if previous:
       previous.close()
@@ -573,7 +655,23 @@ class AirPlaySession:
     audio = AudioStream(key, self.host, label, *fmt, self._on_audio, self.log, decoder)
     self.audio[(kind, audio_type)] = audio
     self.log(f"carplay audio {audio_type}: setup type={kind} {fmt[0]} Hz x{fmt[1]}")
+    self._start_uplink(audio, kind, audio_type, stream, salt, bits)
     return {"type": kind, "dataPort": audio.port, "controlPort": audio.control_port, "streamConnectionID": connection_id}
+
+  def _start_uplink(self, audio: AudioStream, kind: int, audio_type: str, stream: dict, salt: bytes, bits: int) -> None:
+    """Send the comma's microphone to a stream that listens (Siri, dictation, app voice input)."""
+    open_microphone = getattr(self.sink, "open_microphone", None)
+    port = int(stream.get("dataPort", 0) or 0)
+    if open_microphone is None or kind != STREAM_MAIN_AUDIO or not 0 < port < 65536 or not wants_input(audio_type, stream):
+      return
+    if not bits & OPUS_FORMATS:
+      self.log(f"carplay mic {audio_type}: format {bits:#x} is not Opus; the phone hears nothing")
+      return
+    try:
+      audio.uplink = MicrophoneUplink(hkdf(self.pair_verify.shared, salt, INPUT_KEY), (self.peer, port), audio_type, bits,
+                                      open_microphone, self.log)
+    except (OSError, AttributeError, RuntimeError) as error:
+      self.log(f"carplay mic {audio_type}: unavailable: {error}")
 
   def _call_state(self, active: bool) -> None:
     if self.cfg.disable_audio or active == self.in_call:

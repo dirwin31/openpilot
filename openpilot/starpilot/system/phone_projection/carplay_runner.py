@@ -28,6 +28,7 @@ from openpilot.starpilot.system.phone_projection.guidance import LANE_GUIDANCE, 
 from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog
 from openpilot.starpilot.system.phone_projection.ipc import Touch
 from openpilot.starpilot.system.phone_projection.layout import carplay_size, carplay_width_mm
+from openpilot.starpilot.system.phone_projection.microphone import MicrophoneFeed
 from openpilot.starpilot.system.phone_projection.runtime import HOTSPOT_ADDRESS, STATE_DIR, Context, NowPlayingState, TouchTracker, hotspot
 from openpilot.starpilot.system.phone_projection.video import CARPLAY_STREAM, VideoPipe
 
@@ -407,6 +408,10 @@ class CarPlayRunner:
       if trace is not None:
         trace.event("audio_route", stream=name, to=stream, rate=rate, channels=channels, guidance=is_guidance(stream))
     self.ctx.audio.write(stream, rate, channels, pcm)
+
+  def open_microphone(self, send):
+    """The comma's microphone (micd, 16 kHz mono) for Siri and dictation; the stream that asked stops it."""
+    return MicrophoneFeed(send, log=self.ctx.log).start()
 
   def on_audio_stopped(self, name: str) -> None:
     self.audio_routes.pop(name, None)
