@@ -1,8 +1,4 @@
-"""spotifyd: owns the private audio server, the Soloist player and its API connection.
-
-Started by the manager only while Spotify is enabled. Music is never driving-critical: every failure
-here stays inside this process group and shows up as a status, never as a driving alert.
-"""
+"""spotifyd manages the private audio server for music and phone projection."""
 from __future__ import annotations
 
 import collections
@@ -23,7 +19,7 @@ from pathlib import Path
 from openpilot.starpilot.soloist import backend, bluealsa_runtime, bugsink_report, credentials, package, preferences, phone_audio
 from openpilot.starpilot.soloist import now_playing as now_playing_module
 from openpilot.starpilot.soloist.client import PlayerClient
-from openpilot.starpilot.soloist.paths import CONTROL_SOCKET, Layout, private_dir
+from openpilot.starpilot.soloist.paths import CONTROL_SOCKET, Layout, private_dir, projection_audio_requested
 from openpilot.starpilot.system import netwatch
 
 A2DP_SINK = '0000110b-0000-1000-8000-00805f9b34fb'
@@ -733,19 +729,6 @@ class Supervisor:
         shutil.rmtree(self.layout.cache, ignore_errors=True)
       return {'ok': True}
     return {'ok': False, 'error': 'Unknown command'}
-
-
-def projection_audio_requested(path: Path | None = None) -> bool:
-  """projectiond holds this file (its pid) while a phone screen wants the music output."""
-  from openpilot.starpilot.system.phone_projection.audio import REQUEST_PATH
-  try:
-    pid = int((path or REQUEST_PATH).read_text().strip())
-    os.kill(pid, 0)
-    return True
-  except PermissionError:
-    return True
-  except (OSError, ValueError):
-    return False
 
 
 def serve(supervisor: Supervisor, path: str = CONTROL_SOCKET, stop: threading.Event | None = None) -> None:

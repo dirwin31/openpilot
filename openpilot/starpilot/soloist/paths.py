@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,3 +54,35 @@ def private_dir(path: Path) -> Path:
 def enabled(layout: Layout | None = None) -> bool:
   """Cheap manager predicate: one stat, no Params key, no JSON parsing."""
   return (layout or Layout.default()).enabled_flag.exists()
+
+
+def projection_audio_requested(path: Path | None = None) -> bool:
+  """Check the live projection audio request without blocking on a malformed file."""
+  from openpilot.starpilot.system.phone_projection.audio import REQUEST_PATH
+  try:
+    fd = os.open(path or REQUEST_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+      if not stat.S_ISREG(os.fstat(fd).st_mode):
+        return False
+      raw = os.read(fd, 11)
+    finally:
+      os.close(fd)
+    if len(raw) > 10 or not raw.isdigit():
+      return False
+    pid = int(raw)
+    if pid <= 0:
+      return False
+  except OSError:
+    return False
+  try:
+    os.kill(pid, 0)
+    return True
+  except PermissionError:
+    return True
+  except (OSError, OverflowError):
+    return False
+
+
+def music_requested(layout: Layout | None = None) -> bool:
+  """Wi-Fi projection can use the music output independently of the Soloist switch."""
+  return enabled(layout) or projection_audio_requested()

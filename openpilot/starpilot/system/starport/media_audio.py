@@ -206,7 +206,7 @@ class PipeSource:
 
 def music_routed() -> bool:
   from openpilot.starpilot.soloist import paths, preferences
-  return paths.enabled() and preferences.load().output == 'starport'
+  return paths.music_requested() and preferences.load().output == 'starport'
 
 
 def music_control(action: str, args: dict | None = None) -> None:
