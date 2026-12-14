@@ -232,6 +232,8 @@ class NavigationOwner:
       for setting in ROUTE_AVOIDANCES:
         if type(value.setdefault(setting, False)) is not bool:
           raise ValueError
+      if type(value.setdefault('phoneNavigation', False)) is not bool:
+        raise ValueError
       if value.setdefault('gpsSource', 'backup') not in GPS_MODES:
         raise ValueError
       if value.setdefault('mapProvider', 'mapbox') not in MAP_PROVIDERS or value.setdefault('routeProvider', 'mapbox') not in MAP_PROVIDERS:
@@ -654,7 +656,7 @@ class NavigationOwner:
         self._tile_bytes -= len(tile)
 
   def configure(self, patch: dict, expected_revision: str, authorized) -> dict:
-    if not isinstance(patch, dict) or not patch or set(patch) - (CONFIGURABLE | ROUTE_AVOIDANCES.keys()):
+    if not isinstance(patch, dict) or not patch or set(patch) - (CONFIGURABLE | {'phoneNavigation'} | ROUTE_AVOIDANCES.keys()):
       raise ValidationError('Unknown navigation setting')
     if 'mapProvider' in patch and patch['mapProvider'] not in MAP_PROVIDERS:
       raise ValidationError('Choose a map style')
@@ -664,6 +666,8 @@ class NavigationOwner:
       raise ValidationError('Enter a valid Google Maps API key')
     if 'gpsSource' in patch and patch['gpsSource'] not in GPS_MODES:
       raise ValidationError('Choose a GPS source')
+    if 'phoneNavigation' in patch and type(patch['phoneNavigation']) is not bool:
+      raise ValidationError('Phone navigation must be on or off')
     if 'enabled' in patch and type(patch['enabled']) is not bool:
       raise ValidationError('Navigation enabled must be on or off')
     if 'turnSlowdownPercent' in patch and not valid_slowdown_percent(patch['turnSlowdownPercent']):
@@ -679,7 +683,7 @@ class NavigationOwner:
       if any(key in patch and patch[key] != value[key] for key in ROUTE_AVOIDANCES):
         value['routeChoice'] = 0
       value.update(patch)
-    result = self._change(update, expected_revision, authorized, preserve_active=set(patch) <= ROUTE_AVOIDANCES.keys() | KEEPS_ACTIVE)
+    result = self._change(update, expected_revision, authorized, preserve_active=set(patch) <= ROUTE_AVOIDANCES.keys() | KEEPS_ACTIVE | {'phoneNavigation'})
     if 'token' in patch:
       with self._tile_lock:
         self._tiles.clear()

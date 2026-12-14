@@ -366,7 +366,7 @@ class NavigationCard:
     if nav.arrived:
       return
     top = rect.y + header
-    now = self.clock()
+    now = self.clock() if nav.totals_known else None
     eta = f'ETA {arrival_time(nav.remaining_seconds, now)}' if now is not None else ''
     right = rect.x + rect.width - padding
     bar_center = rect.y + rect.height - (11 if compact else 21)
@@ -388,7 +388,7 @@ class NavigationCard:
         trip_size = 32
         trip_width = self.fonts.measure(trip, FontRole.MEDIUM, trip_size).width
         self.fonts.draw(trip, FontRole.MEDIUM, trip_size, right - trip_width, top, self._fade(rl.Color(214, 210, 226, 255)))
-    if self._total > 0:
+    if nav.totals_known and self._total > 0:
       thick = 5 if compact else 6
       bar = rl.Rectangle(rect.x + padding, bar_center - thick / 2, bar_right - (rect.x + padding), thick)
       rl.draw_rectangle_rounded(bar, 1., 4, self._fade(rl.Color(160, 126, 220, 60)))

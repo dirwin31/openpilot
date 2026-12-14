@@ -199,6 +199,8 @@ for _profile, _geometry in {"large": (300, 72, 780, 430), "compact": (118, 20, 3
 
 NOTIFICATION_WIDGET = "phone_notification"
 NOTIFICATION_WIDTH = 640
+PROFILES["large"]["widgets"][NOTIFICATION_WIDGET] = _widget("Phone notification", NOTIFICATION_WIDGET, NOTIFICATION_WIDTH, 222, 610, 30)
+
 STOPPED_TIMER_WIDGET = "stopped_timer"
 for _profile, (_x, _y) in {"compact": (18, 48), "large": (600, 520)}.items():
   _timer_widget = _widget("Stopped timer", STOPPED_TIMER_WIDGET, *timer_size(_profile), _x, _y)
