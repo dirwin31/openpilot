@@ -142,7 +142,8 @@ def test_even_source_shrinks_at_the_output_edge():
 
 def test_retained_phone_preserves_the_previous_ui_camera_and_color_blobs():
   from unittest.mock import Mock
-  engine = Mock(width=64, height=32, rgb_planes=[4])
+  engine = Mock(width=64, height=32, rgb_planes=[4], second_rects={})
+  engine.valid = lambda layers: de.DisplayEngine.valid(engine, layers)
   engine.buffer.return_value.array.side_effect = lambda shape: np.zeros(shape, dtype=np.uint8)
   engine.framebuffer.side_effect = iter(range(100, 110))
   compositor = de.Compositor(engine, 0, 0, 64, 32)
@@ -186,13 +187,17 @@ def test_checking_writeback_does_not_consume_the_fence():
       os.close(reader)
 
 
-def _compositor(rgb=(4, 5, 6), scalers=(1, 2, 3)):
+def _compositor(rgb=(4, 5, 6), scalers=(1, 2, 3), second_rects=None):
   from unittest.mock import Mock
-  engine = Mock(width=64, height=32, rgb_planes=list(rgb), video_planes=list(scalers), scalers=list(scalers))
+  engine = Mock(width=64, height=32, rgb_planes=list(rgb), video_planes=list(scalers), scalers=list(scalers),
+                second_rects=dict(second_rects or {}))
+  engine.valid = lambda layers: de.DisplayEngine.valid(engine, layers)
   engine.buffer.return_value.array.side_effect = lambda shape: np.zeros(shape, dtype=np.uint8)
   engine.framebuffer.side_effect = iter(range(100, 150))
   engine.buffer.return_value.map = bytearray(64 * 32 * 4)
-  return de.Compositor(engine, 2, 4, 60, 24)
+  comp = de.Compositor(engine, 2, 4, 60, 24)
+  comp.min_pixels = 0
+  return comp
 
 
 def test_road_plane_can_be_prepared_during_retained_writeback():
@@ -336,3 +341,171 @@ def test_reservation_leaves_spare_planes_usable_and_resets_each_frame():
   comp.begin()
   assert not comp.pip_targets
   assert comp.overlay('clock', picture, de.Rect(0, 0, 8, 8), picture.copy())
+
+
+def _picture_planes(comp):
+  return [layer.plane for layer in comp.layers]
+
+
+def test_second_rectangles_share_pipes_already_showing_a_picture_or_the_ui():
+  comp = _compositor(second_rects={4: 14, 5: 15, 6: 16})
+  comp.camera_pending = False
+  picture = np.full((8, 8, 4), 100, np.uint8)
+  target = de.Rect(0, 0, 8, 8)
+  assert comp.overlay('birds_eye', picture, target, np.ones((8, 8, 4), np.uint8))
+  # The picture takes the UI pipe's second rectangle and what was under it the first free pipe.
+  assert _picture_planes(comp) == [4, 16]
+  assert comp.overlay('nav_map', picture, target, np.ones((8, 8, 4), np.uint8))
+  assert _picture_planes(comp) == [4, 16, 5, 14]
+  assert comp.compose(np.zeros((24, 60, 4), np.uint8))
+  shown = [layer.plane for layer in comp.engine.write.call_args.args[1]]
+  assert shown == [4, 16, 5, 14, 6] and comp.engine.valid(comp.engine.write.call_args.args[1])
+
+
+def test_a_second_rectangle_never_shows_without_its_pipe():
+  engine = object.__new__(de.DisplayEngine)
+  engine.second_rects = {4: 14}
+  rect = de.Rect(0, 0, 8, 8)
+
+  def layer(plane):
+    return de.Layer(plane, 1, rect, rect)
+  assert engine.valid([layer(4), layer(14)])
+  assert not engine.valid([layer(14), layer(5)])
+  assert engine.valid([layer(p) for p in range(de.MAX_STAGES)])
+  assert not engine.valid([layer(p) for p in range(de.MAX_STAGES + 1)])
+  engine.wait = lambda: pytest.fail("an invalid set must not reach the engine")
+  assert not engine.write(0, [layer(14)]) and engine.last_error == 22
+
+
+def test_reset_turns_second_rectangles_off_before_their_pipes():
+  engine = object.__new__(de.DisplayEngine)
+  engine.second_rects, engine.video_planes, engine.rgb_planes = {4: 14}, [1], [4, 6]
+  engine.crtc, engine.connector, engine._fence = 7, 8, -1
+  commits = []
+  engine._commit = lambda items, flags: commits.append({obj for obj, *_ in items}) or 0
+  engine.reset()
+  # The second commit turns each pipe's planes off together, should the first have been refused.
+  assert commits[0] == {14} and {1, 4, 6, 14} <= commits[1]
+
+
+def test_layers_stop_at_the_blend_stage_limit():
+  comp = _compositor(rgb=(4, 5, 6), second_rects={4: 14, 5: 15, 6: 16})
+  comp.camera_pending = False
+  rect = de.Rect(0, 0, 8, 8)
+  comp.layers = [de.Layer(100 + i, 1, rect, rect, csc=1) for i in range(de.MAX_STAGES - 2)]
+  picture = np.full((8, 8, 4), 100, np.uint8)
+  assert not comp.overlay('nav_map', picture, rect, np.ones((8, 8, 4), np.uint8))  # it and what is under it: one too many
+  assert comp.overlay('clock', picture, rect, np.zeros((8, 8, 4), np.uint8))
+  assert comp.room() == 0 and comp.free_graphics() == ([], [])
+  assert not comp.video(_Frame(1), de.VideoPlacement(rect, rect, False), de.csc_blob(np.eye(3), (0, 0, 0)))
+
+
+def test_bigger_pictures_keep_their_planes_from_smaller_ones_drawn_first():
+  comp = _compositor(rgb=(4, 5), scalers=())
+  picture = np.full((8, 8, 4), 100, np.uint8)
+  empty = np.zeros((8, 8, 4), np.uint8)
+  small, big = de.Rect(0, 0, 4, 4), de.Rect(0, 0, 8, 8)
+  assert comp.overlay('weather', picture[:4, :4], small, empty[:4, :4])
+  assert not comp.overlay('nav_map', picture, big, empty)
+  comp.begin()
+  assert not comp.overlay('weather', picture[:4, :4], small, empty[:4, :4])
+  assert comp.overlay('nav_map', picture, big, empty)
+  comp.begin()
+  # The map is gone: the next frame the weather card has the plane again.
+  assert not comp.overlay('weather', picture[:4, :4], small, empty[:4, :4])
+  comp.begin()
+  assert comp.overlay('weather', picture[:4, :4], small, empty[:4, :4])
+
+
+def test_small_pictures_stay_on_the_cpu_unless_they_are_blind_spot_bubbles():
+  comp = _compositor()
+  comp.camera_pending = False
+  comp.min_pixels = 64
+  picture = np.full((4, 4, 4), 100, np.uint8)
+  assert not comp.overlay('clock', picture, de.Rect(0, 0, 4, 4), np.zeros_like(picture))
+  assert not comp._asked and not comp.layers
+  comp.pip_targets['pip_left'] = de.Rect(0, 0, 4, 4)
+  assert comp.overlay('pip_left', picture, de.Rect(0, 0, 4, 4), np.zeros_like(picture))
+  big = np.full((8, 8, 4), 100, np.uint8)
+  assert comp.overlay('nav_map', big, de.Rect(0, 0, 8, 8), np.zeros_like(big))
+
+
+def test_reservations_count_blend_stages_not_only_planes():
+  comp = _compositor(rgb=(4, 5, 6), scalers=(1,))
+  comp.camera_pending = False
+  rect = de.Rect(0, 0, 8, 8)
+  comp.layers = [de.Layer(100 + i, 1, rect, rect, csc=1) for i in range(de.MAX_STAGES - 3)]
+  rgb, scalers = comp.free_graphics()
+  assert (rgb, scalers) == ([4, 5], [1]) and comp.capacity(rgb, scalers) == 2
+  comp.pip_targets['pip_left'] = rect
+  picture = np.full((8, 8, 4), 100, np.uint8)
+  # Three free planes but two stages: the bubble and what is under it need both.
+  assert not comp.overlay('clock', picture, rect, np.zeros_like(picture))
+  assert comp.overlay('pip_left', picture, rect, np.ones_like(picture))
+  assert comp.room() == 0
+
+
+def test_a_picture_no_scaling_plane_can_take_holds_nothing_back():
+  comp = _compositor(rgb=(4, 5), scalers=(1,))
+  comp.camera_pending = False
+  big, small = de.Rect(0, 0, 8, 8), de.Rect(0, 0, 4, 4)
+  comp.layers = [de.Layer(1, 1, big, big, csc=1)]  # the camera holds the only scaling plane
+  art = np.full((16, 16, 4), 100, np.uint8)
+  clock = np.full((4, 4, 4), 100, np.uint8)
+  for _ in range(2):
+    assert not comp.overlay('album', art, big, np.zeros((8, 8, 4), np.uint8))
+    assert comp.overlay('clock', clock, small, np.zeros_like(clock))
+    assert not comp._asked.get('album')
+    comp.begin()
+    comp.camera_pending = False
+    comp.layers = [de.Layer(1, 1, big, big, csc=1)]
+
+
+def test_a_bigger_scaled_picture_only_holds_a_scaling_plane():
+  comp = _compositor(rgb=(4, 5), scalers=(1,))
+  comp.camera_pending = False
+  big, small = de.Rect(0, 0, 8, 8), de.Rect(0, 0, 4, 4)
+  art = np.full((16, 16, 4), 100, np.uint8)
+  clock = np.full((4, 4, 4), 100, np.uint8)
+  assert comp.overlay('album', art, big, np.zeros((8, 8, 4), np.uint8))
+  comp.begin()
+  comp.camera_pending = False
+  # The clock comes first now and needs no scaling plane: the album's is not its to take, nor to keep from it.
+  assert comp.overlay('clock', clock, small, np.zeros_like(clock))
+  assert comp.overlay('album', art, big, np.zeros((8, 8, 4), np.uint8))
+  assert _picture_planes(comp) == [4, 1]
+
+
+def test_a_smaller_picture_keeping_what_is_under_it_leaves_the_bigger_ones_scaling_plane():
+  comp = _compositor(rgb=(4, 5), scalers=(1,))
+  comp.camera_pending = False
+  big, small = de.Rect(0, 0, 8, 8), de.Rect(0, 0, 4, 4)
+  art = np.full((16, 16, 4), 100, np.uint8)
+  widget = np.full((4, 4, 4), 100, np.uint8)
+  assert comp.overlay('album', art, big, np.zeros((8, 8, 4), np.uint8))
+  for _ in range(2):
+    comp.begin()
+    comp.camera_pending = False
+    # One RGB plane and the scaling plane are free: the widget's backdrop would take the scaling plane.
+    assert not comp.overlay('widget', widget, small, np.ones_like(widget))
+    assert comp.overlay('album', art, big, np.zeros((8, 8, 4), np.uint8))
+    assert _picture_planes(comp) == [1]
+
+
+def test_a_smaller_picture_leaves_the_last_blend_stage_to_a_bigger_scaled_one():
+  comp = _compositor(rgb=(4, 5, 6), scalers=(1, 2))
+  rect = de.Rect(0, 0, 8, 8)
+  art = np.full((16, 16, 4), 100, np.uint8)
+  widget = np.full((4, 4, 4), 100, np.uint8)
+  fill = [de.Layer(100 + i, 1, rect, rect, csc=1) for i in range(de.MAX_STAGES - 2)]
+
+  def frame():
+    comp.begin()
+    comp.camera_pending = False
+    comp.layers = list(fill)
+  frame()
+  assert comp.room() == 1 and comp.overlay('album', art, rect, np.zeros((8, 8, 4), np.uint8))
+  for _ in range(2):
+    frame()
+    assert not comp.overlay('widget', widget, de.Rect(0, 0, 4, 4), np.zeros_like(widget))
+    assert comp.overlay('album', art, rect, np.zeros((8, 8, 4), np.uint8))

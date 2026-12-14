@@ -39,6 +39,9 @@ FENCE_TIMEOUT_MS = 100
 MAX_VIDEO_BUFFERS = 48  # camerad cycles 18 buffers a stream, projectiond fewer; room for a stream switch
 REFIT_S = 2.0  # the camera's color conversion follows the scene this often
 MAX_MISSES = 5  # frames in a row the engine may miss before the car view draws on the CPU
+MAX_STAGES = 11  # layers the writeback blends in one commit, the UI included; a twelfth is refused
+# Smaller pictures cost about as much to put on a plane as to blend on the CPU, and each layer adds to the commit.
+MIN_PLANE_PIXELS = 50_000
 IDLE_BUFFER_S = 3.0  # a video buffer no frame came in for this long is let go
 
 _OBJ_CRTC, _OBJ_CONNECTOR, _OBJ_PLANE = 0xcccccccc, 0xc0c0c0c0, 0xeeeeeeee
@@ -341,6 +344,9 @@ class DisplayEngine:
     self.video_planes: list[int] = []
     self.rgb_planes: list[int] = []
     self.scalers: list[int] = []
+    # An RGB pipe's second rectangle (its own plane id), keyed by the pipe's first. It shows only beside its pipe's
+    # first plane in the same commit: alone, or left on after the first goes off, the commit is refused.
+    self.second_rects: dict[int, int] = {}
     self._lock = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
       fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -365,7 +371,8 @@ class DisplayEngine:
       self.close()
       raise
 
-  def _shared_plane(self, plane: int) -> bool:
+  def _primary_plane(self, plane: int) -> int | None:
+    """The plane whose pipe this one is the second rectangle of, or None for a pipe's first plane."""
     lib, fd = self._lib, self._fd
     props = lib.drmModeObjectGetProperties(fd, plane, _OBJ_PLANE)
     try:
@@ -377,14 +384,19 @@ class DisplayEngine:
           blob = lib.drmModeGetPropertyBlob(fd, int(props.contents.prop_values[i]))
           if blob:
             try:
-              return b'primary_smart_plane_id=' in C.string_at(blob.contents.data, blob.contents.length)
+              capabilities = C.string_at(blob.contents.data, blob.contents.length)
             finally:
               lib.drmModeFreePropertyBlob(blob)
+            for line in capabilities.replace(b'|', b'\n').split(b'\n'):
+              name, _, value = line.strip().strip(b'\0').partition(b'=')
+              if name == b'primary_smart_plane_id' and value.isdigit():
+                return int(value)
+            return None
         finally:
           lib.drmModeFreeProperty(prop)
     finally:
       lib.drmModeFreeObjectProperties(props)
-    return False
+    return None
 
   def _discover(self) -> None:
     lib, fd = self._lib, self._fd
@@ -406,11 +418,13 @@ class DisplayEngine:
     self.crtc, self.connector = crtcs[self._crtc_index], writeback.id
     self._mode = self._mode_for(writeback)
     planes = lib.drmModeGetPlaneResources(fd).contents
+    seconds = {}
     for i in range(planes.count_planes):
       plane = lib.drmModeGetPlane(fd, planes.planes[i]).contents
       if not plane.possible_crtcs & (1 << self._crtc_index) or plane.crtc_id not in (0, self.crtc) or plane.fb_id:
         continue
-      if self._shared_plane(plane.id):
+      if (primary := self._primary_plane(plane.id)) is not None:
+        seconds[primary] = plane.id
         continue
       formats = {plane.formats[j] for j in range(plane.count_formats)}
       if NV12 in formats:
@@ -421,6 +435,8 @@ class DisplayEngine:
         self.rgb_planes.append(plane.id)
     if not self.video_planes or not self.rgb_planes:
       raise RuntimeError("no free display planes")
+    # Only the RGB pipes': a video pipe's second rectangle is refused beside the NV12 video its first plane carries.
+    self.second_rects = {primary: second for primary, second in seconds.items() if primary in self.rgb_planes}
     blob = C.c_uint32()
     if lib.drmModeCreatePropertyBlob(fd, C.byref(self._mode), C.sizeof(_Mode), C.byref(blob)):
       raise RuntimeError("display mode unavailable")
@@ -520,8 +536,16 @@ class DisplayEngine:
         items.append((plane, _OBJ_PLANE, name, max(0, math.ceil(math.log2(ratio / 4)))))
     return items
 
+  def valid(self, layers: list[Layer]) -> bool:
+    """Layers one commit can show: within the blend stages, and no second rectangle without its pipe's first plane."""
+    shown = {layer.plane for layer in layers}
+    return len(layers) <= MAX_STAGES and all(first in shown for first, second in self.second_rects.items() if second in shown)
+
   def write(self, output: int, layers: list[Layer]) -> bool:
     """Start composing layers, bottom first, into the output framebuffer. wait() for it to finish."""
+    if not self.valid(layers):
+      self.last_error = errno.EINVAL
+      return False
     if not self.wait():
       return False
     items = [(self.connector, _OBJ_CONNECTOR, "CRTC_ID", self.crtc), (self.connector, _OBJ_CONNECTOR, "FB_ID", output),
@@ -573,9 +597,14 @@ class DisplayEngine:
   def reset(self) -> None:
     """Turn the pipeline off, including what a renderer that died left on."""
     self.wait()
+    seconds = list(self.second_rects.values())
+    if seconds:
+      # Second rectangles first, so no commit leaves one on after its pipe's first plane goes off. Should that be
+      # refused, the commit below still turns each pipe's two planes off together.
+      self._commit([item for plane in seconds for item in self._off(plane)], _ALLOW_MODESET)
     items = [(self.crtc, _OBJ_CRTC, "ACTIVE", 0), (self.crtc, _OBJ_CRTC, "MODE_ID", 0),
              (self.connector, _OBJ_CONNECTOR, "CRTC_ID", 0), (self.connector, _OBJ_CONNECTOR, "FB_ID", 0)]
-    for plane in self.video_planes + self.rgb_planes:
+    for plane in self.video_planes + self.rgb_planes + seconds:
       items += self._off(plane)
     self._commit(items, _ALLOW_MODESET)
     self._active, self._shown = False, set()
@@ -679,7 +708,12 @@ class Compositor:
     self.pip_targets: dict[str, Rect] = {}
     self.cabin_index: int | None = None
     self.overlays = True
+    self.min_pixels = MIN_PLANE_PIXELS
     self.camera_pending = True
+    # Each overlay that asked for planes this frame and last and could have had them: its area, the planes it needs
+    # (two when it keeps what is under it) and whether its picture needs a scaling plane.
+    self._asked: dict[str, tuple[int, int, bool]] = {}
+    self._asked_before: dict[str, tuple[int, int, bool]] = {}
     self.layers: list[Layer] = []
     self._blobs: dict[int, C.Array] = {}  # each video plane's conversion, alive until its next commit
     self._conversions: dict[tuple, tuple[float, C.Array]] = {}
@@ -696,6 +730,7 @@ class Compositor:
     self.pip_targets.clear()
     self.cabin_index = None
     self.camera_pending = True
+    self._asked_before, self._asked = self._asked, {}
 
   @property
   def video_count(self) -> int:
@@ -715,7 +750,7 @@ class Compositor:
     """A frame on a video plane under the UI, False when every video plane is taken."""
     used = {layer.plane for layer in self.layers}
     plane = next((p for p in self.engine.video_planes if p not in used), None)
-    if plane is None:
+    if plane is None or self.room() < 1:
       return False
     source, target = even_source(placement, frame.width, frame.height, self.engine.width - self.left, self.engine.height - self.top,
                                  -self.left, -self.top)
@@ -761,16 +796,42 @@ class Compositor:
       self._scratch[key] = cached
     return cached[0], cached[1]
 
+  def room(self) -> int:
+    """Layers this frame can still add under the UI."""
+    return MAX_STAGES - 1 - len(self.layers)
+
   def free_graphics(self) -> tuple[list[int], list[int]]:
+    """Planes free for pictures: RGB ones (second rectangles of pipes already showing a picture or the UI first, as
+    they cost no pipe), and video planes that can scale, one kept back while the camera is still to come."""
     used = {layer.plane for layer in self.layers}
     rgb = [p for p in self.engine.rgb_planes[:-1] if p not in used]
+    pictures = {layer.plane for layer in self.layers if not layer.csc} | {self.engine.rgb_planes[-1]}
+    rgb = [second for first, second in self.engine.second_rects.items() if first in pictures and second not in used] + rgb
     scalers = [p for p in self.engine.scalers if p not in used]
     if self.camera_pending and scalers:
       scalers.pop()
-    return rgb, scalers
+    room = max(0, self.room())
+    return rgb[:room], scalers[:room]
+
+  def capacity(self, rgb: list[int], scalers: list[int]) -> int:
+    """Layers this frame can still add on the free planes: no more than the planes, nor than the blend stages left."""
+    return min(max(0, self.room()), len(rgb) + len(scalers))
+
+  def _scaling_possible(self) -> bool:
+    """A scaling plane no video holds, nor kept back for the camera: smaller pictures on one could give it up."""
+    video = {layer.plane for layer in self.layers if layer.csc}
+    return len([p for p in self.engine.scalers if p not in video]) > int(self.camera_pending)
 
   def reserved(self) -> int:
     return len(self.pip_targets) + int(bool(self.pip_targets))
+
+  def _ranked_reserve(self, key: str, area: int) -> tuple[int, int]:
+    """Layers (each a plane and a blend stage) and scaling planes held for bigger pictures that asked last frame and are
+    still to come: they save the CPU more blending, so a smaller one drawn before them does not take what they need."""
+    bigger = [(need, scaled) for other, (size, need, scaled) in self._asked_before.items()
+              if size > area and other != key and other not in self._asked and other not in self.promoted and
+              other not in self.pip_targets]
+    return sum(need for need, _ in bigger), sum(1 for _, scaled in bigger if scaled)
 
   def overlay(self, key: str, picture: np.ndarray, target: Rect, under: np.ndarray, *, immutable=False, opaque=False,
               backdrop: Rect | None = None) -> bool:
@@ -779,15 +840,26 @@ class Compositor:
       return False
     h, w = picture.shape[:2]
     scaled = (w, h) != (target.width, target.height)
+    area = int(target.width * target.height)
+    if area < self.min_pixels and key not in self.pip_targets:
+      return False
+    if scaled and not self._scaling_possible():
+      return False  # never on a plane this frame: it holds none back from the others
+    preserve = not opaque and bool(under.view(np.uint32).any())
+    need = 2 if preserve else 1
+    self._asked[key] = (area, need, scaled)
     rgb, scalers = self.free_graphics()
     available = rgb + scalers
-    reserve = 0 if key in self.pip_targets else self.reserved()
-    if len(available) <= reserve or (scaled and not scalers):
+    if (scaled and not scalers) or len(available) < need:
       return False
     plane = scalers[0] if scaled else available[0]
     available.remove(plane)
-    preserve = not opaque and cv2.norm(under, cv2.NORM_INF) != 0
-    if preserve and len(available) <= reserve:
+    # What is left once this picture (and what is under it) has its planes must still cover the bigger pictures to come
+    # (planes, blend stages, scaling planes) and the blind-spot bubbles.
+    taken = {plane, *available[:need - 1]}
+    layers_held, scalers_held = self._ranked_reserve(key, area)
+    layers_held += 0 if key in self.pip_targets else self.reserved()
+    if min(self.room(), len(rgb) + len(scalers)) - need < layers_held or len(set(scalers) - taken) < scalers_held:
       return False
     dest = replace(target, x=target.x + self.left, y=target.y + self.top)
     layers = []
@@ -807,6 +879,8 @@ class Compositor:
     except (OSError, RuntimeError, ValueError):
       return False
     layers.append(Layer(plane, fb, Rect(0, 0, w, h), dest))
+    if not self.engine.valid([*self.layers, *layers, Layer(self.engine.rgb_planes[-1], self._ui_fb, dest, dest)]):
+      return False
     self.layers.extend(layers)
     self.promoted.add(key)
     if preserve or opaque:
@@ -816,11 +890,10 @@ class Compositor:
   def shade(self, framebuffer: int, source: Rect, pixels: Rect) -> bool:
     """A premultiplied picture (part of a shade, a layer of the UI) as a plane over the video and under the UI,
     False when no plane is left for it."""
-    used = {layer.plane for layer in self.layers}
-    plane = next((p for p in self.engine.rgb_planes[:-1] if p not in used), None)
-    if plane is None:
+    rgb, _ = self.free_graphics()
+    if not rgb:
       return False
-    self.layers.append(Layer(plane, framebuffer, source,
+    self.layers.append(Layer(rgb[0], framebuffer, source,
                              Rect(pixels.x + self.left, pixels.y + self.top, pixels.width, pixels.height)))
     return True
 
@@ -1042,7 +1115,7 @@ class ComposedReadback:
       return False
     if self.compositor.pip_targets:
       rgb, scalers = self.compositor.free_graphics()
-      if len(rgb) < 2 or len(rgb) + len(scalers) < self.compositor.reserved() + 2:
+      if len(rgb) < 2 or self.compositor.capacity(rgb, scalers) < self.compositor.reserved() + 2:
         return False
     scale_x, scale_y, offset_x, offset_y = modelview_transform()
     if scale_x <= 0 or scale_y <= 0:

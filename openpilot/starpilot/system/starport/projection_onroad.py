@@ -470,6 +470,9 @@ class ProjectionOnroad:
   def _camera_layer(self, rect, state):
     if self.birds_eye_display() == 'full':
       # The birds-eye view replaces the camera; no camera frame is drawn, so none is paced.
+      layers = getattr(self.onroad, 'projection_layers', None)
+      if layers is not None:
+        layers.camera_skipped()
       self._draw_birds_eye(rect, state, panel=False, parent_clip=rect)
       self.camera_stream = None
       return

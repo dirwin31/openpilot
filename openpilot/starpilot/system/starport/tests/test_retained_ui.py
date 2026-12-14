@@ -202,3 +202,16 @@ def test_busy_map_preparation_and_blit_agree_even_after_bird_redraw(scene):
   assert bird.call_count == route.call_count == 3
   layers.begin(True, 100.4)
   assert not layers.map_retained()
+
+
+def test_full_birds_eye_frees_the_plane_held_for_the_camera(scene):
+  from openpilot.starpilot.system.starport.projection_onroad import ProjectionOnroad
+  layers, state, _ = scene
+  layers.readback.compositor = SimpleNamespace(camera_pending=True)
+  view = SimpleNamespace(birds_eye_display=lambda: 'full', _draw_birds_eye=Mock(), camera_stream=1,
+                         onroad=SimpleNamespace(projection_layers=layers))
+  ProjectionOnroad._camera_layer(view, (0, 0, 40, 36), state)
+  assert layers.readback.compositor.camera_pending is False and view.camera_stream is None
+  view._draw_birds_eye.assert_called_once()
+  del layers.readback.compositor
+  layers.camera_skipped()  # a software readback has no planes to free
