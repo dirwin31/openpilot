@@ -1,5 +1,6 @@
 import io
 import json
+import os
 
 import pytest
 
@@ -300,3 +301,15 @@ def test_phone_screen_source_shows_the_phone_song_and_sends_its_buttons_to_proje
   assert sup.handle({'command': 'control', 'action': 'next'}) == {'ok': True}
   assert not sup.handle({'command': 'control', 'action': 'shuffle', 'args': {'enabled': True}})['ok']
   assert sent == ['next']
+
+
+def test_projection_audio_request_rejects_invalid_files_and_recovers(tmp_path):
+  path = tmp_path / 'request'
+  for data in (b'', b'0', b'-1', b'bad', b'9' * 11):
+    path.write_bytes(data)
+    assert not supervisor.projection_audio_requested(path)
+  path.write_text(str(os.getpid()))
+  link = tmp_path / 'link'
+  link.symlink_to(path)
+  assert not supervisor.projection_audio_requested(link)
+  assert supervisor.projection_audio_requested(path)
