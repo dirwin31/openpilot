@@ -9,6 +9,8 @@ from openpilot.starpilot.system.starport.frame_source import FORMAT_NV12
 WRITEBACK_LEAD_NS = 7_000_000
 MAX_HOLD_NS = 100_000_000
 MAX_SCENE_AGE_NS = 180_000_000
+RETRY_NS = 1_000_000_000  # a failed refresh rests this long, doubling with each failure in a row
+MAX_RETRY_NS = 30_000_000_000
 
 
 def phone_client(stream):
@@ -24,8 +26,7 @@ def geometry(frame):
 class RetainedPhone:
   def __init__(self, readback, producer, request):
     self.readback, self.producer, self.request = readback, producer, request
-    self.compositor = readback.compositor
-    self.condition = threading.Condition(self.compositor.lock)
+    self.condition = threading.Condition(readback.lock)
     self.interval = request.interval_us * 1000
     self.due = self.expires = self.last_phone = self.last_full = 0
     self.last_extra = 0
@@ -37,7 +38,14 @@ class RetainedPhone:
     self.cabin_updates = 0
     self.stop = threading.Event()
     self.extra = self.unique = self.missed = 0
+    self.failures = 0  # refreshes that failed in a row
+    self.resume_at = 0  # monotonic_ns before which a failed refresh worker stays idle
     self.thread = threading.Thread(target=self._run, name="phone-plane", daemon=True)
+
+  @property
+  def compositor(self):
+    """The readback's compositor, None until its display engine opens."""
+    return self.readback.compositor
 
   def start(self):
     self.thread.start()
@@ -58,9 +66,19 @@ class RetainedPhone:
   def pause(self):
     self.snapshot = None
 
+  def _suspend(self, reason) -> None:
+    """Rest after a failed refresh, then try again, so a display engine that recovers gets its phone refresh back. The
+    full frames carry the phone meanwhile."""
+    self.pause()
+    self.failures += 1
+    delay = min(MAX_RETRY_NS, RETRY_NS * 2 ** (self.failures - 1))
+    self.resume_at = time.monotonic_ns() + delay
+    print(f"Phone plane refresh paused for {delay / 1e9:.0f} s: {reason}", flush=True)
+
   def phone_layer(self, camera):
     with self.condition:
-      if self.stop.is_set() or not camera or not camera.picture or camera.frame is None or self.compositor.video_count != 1:
+      if (self.stop.is_set() or not camera or not camera.picture or camera.frame is None or self.compositor is None or
+          self.compositor.video_count != 1):
         self.pause()
         return None
       shape = geometry(camera.frame)
@@ -90,7 +108,7 @@ class RetainedPhone:
     self.cabin_index = None
     if self.cabin is None:
       return
-    index = self.compositor.cabin_index
+    index = self.compositor.cabin_index if self.compositor is not None else None
     if index is None or drawn is None or self.readback.broken or self.stop.is_set():
       self.cabin.set_active(False)
       return
@@ -113,6 +131,8 @@ class RetainedPhone:
     self.last_full = submitted
     self.due = max(self.due, submitted) + self.interval
     if (not timestamp and self.cabin_index is None) or self.readback.broken or self.readback.misses or self.stop.is_set():
+      return
+    if submitted < self.resume_at:
       return
     self.unique += bool(timestamp and timestamp != self.last_phone)
     self.last_phone = timestamp or 0
@@ -162,9 +182,10 @@ class RetainedPhone:
     pixels = (self.compositor.refresh_phone(snapshot, updates[0]) if self.cabin_index is None else
               self.compositor.refresh_videos(snapshot, updates))
     if pixels is None:
-      self.stop.set()
       self.missed += 1
+      self._suspend("the display engine did not finish a refresh")
       return
+    self.failures = 0
     if present_at is not None:
       while (delay := present_at - time.monotonic_ns()) > 0:
         self.condition.wait(delay / 1e9)
@@ -195,9 +216,9 @@ class RetainedPhone:
 
   def _run(self):
     client = stream = None
-    try:
-      with self.condition:
-        while not self.stop.is_set():
+    with self.condition:
+      while not self.stop.is_set():
+        try:
           now = time.monotonic_ns()
           target = self.target()
           start = target - min(WRITEBACK_LEAD_NS, self.interval // 4)
@@ -214,6 +235,6 @@ class RetainedPhone:
             self._refresh(client, now, present_at=target)
             if self.snapshot is not None and self.target() == target:
               self.condition.wait(0.002)
-    except (OSError, RuntimeError, ValueError) as error:
-      print(f"Phone plane refresh disabled: {error}", flush=True)
-      self.stop.set()
+        except (OSError, RuntimeError, ValueError) as error:
+          client = stream = None  # connect again after the rest
+          self._suspend(error)

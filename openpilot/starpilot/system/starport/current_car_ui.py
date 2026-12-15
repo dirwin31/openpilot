@@ -313,10 +313,9 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         # the CPU draws only the UI, and nothing converts the video or the frame.
         from openpilot.starpilot.system.starport import display_engine
         from openpilot.starpilot.ui import onroad_widget_style
-        composed, engine = display_engine.compose_readback(readback, *origin, rl, log=lambda message: print(message, flush=True))
-        if composed is not None and engine is not None:
-          resources.callback(engine.close)
-          resources.callback(composed.compositor.close)
+        composed = display_engine.compose_readback(readback, *origin, rl, log=lambda message: print(message, flush=True))
+        if composed is not None:
+          # composed.close() (below) closes the compositor and engine, including one opened later.
           display_engine.install_scissor_tracking(rl)
           cameraview.VIDEO_SINK = composed.video
           onroad_widget_style.SHADE_SINK = composed.shade
@@ -339,7 +338,8 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         layout.pip.projection_sink = layers.picture
       if layout.now_playing_feed is not None:
         layout.onroad.now_playing.projection_cover = layers.cover
-      composed.asynchronous = phone is None and bool(request.flags & FLAG_ASYNC_READBACK)
+      # Without an engine yet, frames are drawn on the CPU, synchronously; one opened later stays synchronous too.
+      composed.asynchronous = composed.compositor is not None and phone is None and bool(request.flags & FLAG_ASYNC_READBACK)
     refresh = None
     cabin = layers.cabin if layers else None
     if (composed is not None and (phone is not None or cabin is not None) and request.interval_us < 50_000 and
@@ -359,7 +359,9 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       rgba_regions = [(content.id, geometry.width, geometry.height, 0)]
     pixel_format_name = 'nv12' if converter is not None else 'rgba'
     pipeline = f"{pixel_format_name}, {'async' if readback.asynchronous else 'sync'} readback"
-    if composed is not None:
+    if composed is not None and composed.compositor is None:
+      pipeline = "nv12 from the software renderer, sync readback, until the display engine opens"
+    elif composed is not None:
       pipeline = f"nv12 from the display engine over the software renderer's UI, {'async' if readback.asynchronous else 'sync'} readback"
     elif software:
       pipeline = f"rgba from the software renderer ({readback.converter} color order), sync readback"

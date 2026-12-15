@@ -14,6 +14,7 @@ from __future__ import annotations
 import ctypes as C
 import errno
 import fcntl
+import json
 import math
 import importlib.metadata
 import mmap
@@ -63,17 +64,58 @@ AB24, NV12 = fourcc("AB24"), fourcc("NV12")  # AB24 is R, G, B, A in memory: Ray
 
 
 FAILED_PATH = Path("/tmp/starpilot_starport_display_engine_failed")  # /tmp: cleared by the next boot
+RECOVERY_S = 30.0  # after a failure the engine is tried again this long later, doubling with each failure in a row
+MAX_RECOVERIES = 4  # tries after 30, 60, 120 and 240 s; the next failure leaves the CPU path on until boot
+STABLE_S = 300.0  # an engine that composes this long after its retry starts the count over
 
 
-def supported() -> bool:
-  """The display engine can compose the car view: AGNOS shares DRM master and Raylib renders in software, and it has
-  not failed since boot (a renderer whose frame the engine dropped starts again on the CPU)."""
+def _failure() -> dict | None:
+  """The last failure since boot ({"failures", "retry_at" on time.monotonic, or None for never}), or None."""
+  try:
+    record = json.loads(FAILED_PATH.read_text())
+  except FileNotFoundError:
+    return None
+  except (OSError, ValueError):
+    record = None
+  if not isinstance(record, dict) or not isinstance(record.get("failures"), int) or \
+      not isinstance(record.get("retry_at"), (int, float, type(None))):
+    return {"failures": MAX_RECOVERIES + 1, "retry_at": None}  # unreadable: off until boot
+  return record
+
+
+def record_failure(reason: str, now: float) -> float | None:
+  """Note a failure at now (time.monotonic) and return when to try again, or None when the engine stays off."""
+  previous = _failure()
+  failures = 1
+  if previous is not None and (previous["retry_at"] is None or now - previous["retry_at"] < STABLE_S):
+    failures = previous["failures"] + 1
+  retry_at = now + RECOVERY_S * 2 ** (failures - 1) if failures <= MAX_RECOVERIES else None
+  try:
+    FAILED_PATH.write_text(json.dumps({"reason": reason, "failures": failures, "retry_at": retry_at}))
+  except OSError:
+    pass
+  return retry_at
+
+
+def recovery_due(now: float) -> bool:
+  """The engine has not failed since boot, or its next try is due."""
+  record = _failure()
+  return record is None or (record["retry_at"] is not None and now >= record["retry_at"])
+
+
+def gave_up() -> bool:
+  """The engine failed MAX_RECOVERIES times in a row: the CPU path until boot."""
+  record = _failure()
+  return record is not None and record["retry_at"] is None
+
+
+def available() -> bool:
+  """The platform has the display engine, whatever its recent failures. Only what cannot change before reboot: a
+  writeback not connected yet, or no DRM master socket yet, is tried again on the backoff."""
   # On by default; STARPORT_DISPLAY_ENGINE=0 keeps the car view on the CPU path.
-  if os.environ.get("STARPORT_DISPLAY_ENGINE", "1") != "1" or FAILED_PATH.exists():
+  if os.environ.get("STARPORT_DISPLAY_ENGINE", "1") != "1" or not WRITEBACK_STATUS.exists():
     return False
   try:
-    if not os.path.exists(SOCKET_PATH) or WRITEBACK_STATUS.read_text().strip() != "connected":
-      return False
     match = re.search(r"post(\d+)", importlib.metadata.version("comma-deps-raylib"))
   except (OSError, importlib.metadata.PackageNotFoundError):
     return False
@@ -996,14 +1038,6 @@ class Compositor:
     return memoryview(buffer.map)[:self.frame_bytes]
 
 
-def open_engine(width: int, height: int, log=print) -> DisplayEngine | None:
-  try:
-    return DisplayEngine(width, height)
-  except Exception as error:
-    log(f"display engine unavailable: {error}")
-    return None
-
-
 SCISSOR: list[Rect | None] = [None]  # the scissor Raylib clips to, in content pixels (install_scissor_tracking)
 
 
@@ -1041,16 +1075,29 @@ class ComposedReadback:
   asynchronous = False
   converter = "display engine"
 
-  def __init__(self, compositor: Compositor, software, rl, clock=time.monotonic):
+  def __init__(self, compositor: Compositor | None, software, rl, clock=time.monotonic, *, origin=(0, 0), log=print):
+    """Without a compositor, the frames are drawn on the CPU until the engine opens (open_now, or on its backoff)."""
     self.compositor, self.software, self.rl, self.clock = compositor, software, rl, clock
+    self.origin, self.log = origin, log
+    self.engine = compositor.engine if compositor is not None else None
+    # Shared with RetainedPhone, so it stays the same when an engine opens later.
+    self.lock = compositor.lock if compositor is not None else threading.RLock()
     self._screen = software._screen
     self.pending = False
-    self.broken = False
+    self.broken = compositor is None
     self.misses = 0
+    self._retry_at: float | None = None  # when a broken engine is tried again (None: never)
+    self._probation = False  # trying again after a failure: the first miss counts as a failure
+    self._open_failures = 0  # opens that failed in a row in this renderer
+    self._opening: tuple[threading.Thread, dict] | None = None  # an open in progress, and what it opened
     self._composing = False
     self._last: memoryview | None = None
     self._fallback: np.ndarray | None = None
-    self.size = compositor.frame_bytes
+    if compositor is not None:
+      self.size = compositor.frame_bytes
+    else:
+      height, width = software._frame.shape[:2]
+      self.size = width * height * 3 // 2
 
   @property
   def direct(self) -> bool:
@@ -1061,7 +1108,10 @@ class ComposedReadback:
 
   def clear(self) -> None:
     """Start a frame: an empty layer list and a transparent UI, or opaque black once drawing on the CPU."""
-    self.compositor.begin()
+    if self.broken:
+      self._recover()
+    if self.compositor is not None:
+      self.compositor.begin()
     if self.broken:
       self._screen[:] = (0, 0, 0, 255)
       return
@@ -1232,6 +1282,9 @@ class ComposedReadback:
       pixels = self.compositor.finish() if self._composing else None
       if pixels is not None:
         self.misses, self._last = 0, pixels
+        if self._probation:
+          self._probation = False
+          print("display engine recovered: the car view composes on the display engine again", flush=True)
         return pixels
       if self._composing:
         self._missed("frame did not finish")
@@ -1250,19 +1303,96 @@ class ComposedReadback:
     self.misses += 1
     if self.misses == 1:
       print(f"display engine missed a frame: {reason}", flush=True)
-    if self.misses >= MAX_MISSES:
+    if self._probation or self.misses >= MAX_MISSES:
       self._failed(reason)
+
+  def _build(self) -> tuple[DisplayEngine, Compositor]:
+    """Open the engine and a compositor over it; raises when the engine is not ready."""
+    if WRITEBACK_STATUS.read_text().strip() != "connected":
+      raise OSError(errno.ENODEV, "display writeback is not connected")
+    height, width = self.software._frame.shape[:2]
+    engine = DisplayEngine(width, height)
+    try:
+      visible_height, visible_width = self.software._visible.shape[:2]
+      return engine, Compositor(engine, *self.origin, visible_width, visible_height)
+    except BaseException:
+      engine.close()
+      raise
+
+  def _adopt(self, engine: DisplayEngine, compositor: Compositor) -> None:
+    with self.lock:
+      compositor.lock = self.lock
+      self.compositor, self.engine = compositor, engine
+      self.broken, self.misses, self._last = False, 0, None
+
+  def _open_failed(self, error: BaseException) -> None:
+    """Back off from an engine that would not open. Kept in this renderer, not FAILED_PATH: a renderer restarting while
+    the last one lets go of the engine is not a broken engine."""
+    self._open_failures += 1
+    failures = self._open_failures
+    self._retry_at = self.clock() + RECOVERY_S * 2 ** (failures - 1) if failures <= MAX_RECOVERIES else None
+    after = "for this session" if self._retry_at is None else f"for {self._retry_at - self.clock():.0f} s"
+    self.log(f"display engine unavailable ({error}): the car view draws on the CPU {after}")
+
+  def open_now(self) -> bool:
+    """Open the engine for a readback made without one, on this thread (before the first frame)."""
+    try:
+      self._adopt(*self._build())
+    except Exception as error:
+      self._open_failed(error)
+      return False
+    return True
+
+  def wait_for_engine(self, retry_at: float | None) -> None:
+    """Start on the CPU and open the engine at retry_at (None: never)."""
+    self._retry_at = retry_at
+
+  def _start_opening(self) -> None:
+    """Open the engine on a thread of its own: its socket, lock, buffers and framebuffers can take a while, and a frame
+    must not wait for them."""
+    result: dict = {}
+
+    def run() -> None:
+      try:
+        result["opened"] = self._build()
+      except Exception as error:
+        result["error"] = error
+
+    thread = threading.Thread(target=run, name="display-engine-open", daemon=True)
+    self._opening = (thread, result)
+    thread.start()
+
+  def _recover(self) -> None:
+    """Between frames, once the backoff since the last failure has passed, compose on the engine again."""
+    if self._opening is not None:
+      thread, result = self._opening
+      if thread.is_alive():
+        return
+      self._opening = None
+      if "opened" in result:
+        self._adopt(*result["opened"])
+        self._probation = True
+        print("display engine opened: the car view composes on it from this frame", flush=True)
+      else:
+        self._open_failed(result["error"])
+      return
+    now = self.clock()
+    if self._retry_at is None or now < self._retry_at:
+      return
+    if self.compositor is None:
+      self._start_opening()
+      return
+    self.broken, self._probation, self.misses, self._last = False, True, 0, None
+    print("display engine: trying again after its failure", flush=True)
 
   def _failed(self, reason: str) -> None:
     if self.broken:
       return
-    self.broken = True
+    self.broken, self._probation = True, False
     self.asynchronous = False
-    print(f"display engine {reason}: this car view draws on the CPU, the next starts on the CPU path", flush=True)
-    try:
-      FAILED_PATH.write_text(reason)
-    except OSError:
-      pass
+    self._retry_at = record_failure(reason, self.clock())
+    after = "until boot" if self._retry_at is None else f"for {self._retry_at - self.clock():.0f} s"
+    print(f"display engine {reason}: the car view draws on the CPU {after}", flush=True)
     try:
       self.compositor.engine.reset()
     except (OSError, KeyError):
@@ -1279,21 +1409,33 @@ class ComposedReadback:
 
   def close(self) -> None:
     self.release()
+    if self._opening is not None:
+      thread, result = self._opening
+      thread.join(timeout=3.0)
+      self._opening = None
+      if "opened" in result:
+        self._adopt(*result["opened"])
+    compositor, engine, self.compositor, self.engine = self.compositor, self.engine, None, None
+    try:
+      if compositor is not None:
+        compositor.close()
+    finally:
+      if engine is not None:
+        engine.close()
 
 
-def compose_readback(software, left: int, top: int, rl, log=print) -> tuple[ComposedReadback | None, DisplayEngine | None]:
-  """A ComposedReadback over software's frame (content at left, top), or (None, None) when the engine cannot compose it."""
-  if not supported() or not software.direct:
-    return None, None
-  height, width = software._frame.shape[:2]
-  engine = open_engine(width, height, log)
-  if engine is None:
-    return None, None
-  try:
-    visible_height, visible_width = software._visible.shape[:2]
-    compositor = Compositor(engine, left, top, visible_width, visible_height)
-  except Exception as error:
-    log(f"display engine unavailable: {error}")
-    engine.close()
-    return None, None
-  return ComposedReadback(compositor, software, rl), engine
+def compose_readback(software, left: int, top: int, rl, log=print, clock=time.monotonic) -> ComposedReadback | None:
+  """A ComposedReadback over software's frame (content at left, top), or None when the engine cannot be used this boot.
+
+  An engine that fails to open, or is still in its backoff, leaves the readback drawing on the CPU in NV12 and is tried
+  again on the backoff, so a problem at startup does not cost the whole session the engine."""
+  if not software.direct or not available() or gave_up():
+    return None
+  readback = ComposedReadback(None, software, rl, clock, origin=(left, top), log=log)
+  record = _failure()
+  if record is None or clock() >= record["retry_at"]:
+    readback.open_now()
+  else:
+    readback.wait_for_engine(record["retry_at"])
+    log(f"display engine failed recently: the car view draws on the CPU for {record['retry_at'] - clock():.0f} s")
+  return readback
