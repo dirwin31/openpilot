@@ -526,6 +526,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         # A frame still on the GPU when the next camera frame arrived is waited for here.
         publish_readback()
       phase = time.monotonic()
+      draw_cpu = time.thread_time()
       phone_camera = None
       rl.begin_texture_mode(content)
       if software:
@@ -549,7 +550,9 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
           rl.rl_scalef(geometry.scale, geometry.scale, 1.0)
           if phone_split:
             rl.rl_translatef(phone_split.comma.x, 0, 0)
+          layout_cpu = time.thread_time()
           layout.render()
+          summary.add("layout_cpu", time.thread_time() - layout_cpu)
           if phone_split:
             rl.rl_translatef(-phone_split.comma.x, 0, 0)
           if now < touch_setup_until:
@@ -560,6 +563,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
           rl.rl_pop_matrix()
       finally:
         rl.end_texture_mode()
+      summary.add("draw_cpu", time.thread_time() - draw_cpu)
       summary.add("draw", time.monotonic() - phase)
       touches = []
       for event in touch.drain():
