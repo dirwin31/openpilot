@@ -368,7 +368,7 @@ def test_car_bodies_draw_only_the_faces_that_look_toward_the_camera(monkeypatch)
   assert len(_draw_ops(cars[0])) < len(ahead)
 
 
-def test_software_renderer_fills_the_same_car_faces_as_cpu_polygons(monkeypatch):
+def test_software_renderer_fills_the_same_car_faces_as_one_triangle_list(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   view = bem.view_params(SimpleNamespace(x=0.0, y=0.0, width=1280.0, height=720.0), ber.BirdsEyeRenderer().config)
   mesh = ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH)
@@ -376,14 +376,18 @@ def test_software_renderer_fills_the_same_car_faces_as_cpu_polygons(monkeypatch)
   monkeypatch.setattr(ber, 'rl', SimpleNamespace(cpu=SimpleNamespace(software=False)))
   [fans], screens = ber.BirdsEyeRenderer._cars(view, [(40.0, 0.0, 0.0)], mesh, palette)
   monkeypatch.setattr(ber, 'rl', SimpleNamespace(cpu=SimpleNamespace(software=True)))
-  [polygons], _ = ber.BirdsEyeRenderer._cars(view, [(40.0, 0.0, 0.0)], mesh, palette)
-  polygons = _draw_ops(polygons)
-  assert [op[0] for op in polygons] == [ber._cpu_polygon] * len(_draw_ops(fans))
-  assert [(c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24) for c in (op[2][0] for op in polygons)] == _fan_colors(fans)
-  faces = sorted(_drawn_faces(fans, 0, mesh))
-  for op, face in zip(polygons, faces, strict=True):
-    np.testing.assert_allclose(op[1], screens[0, mesh.starts[face]:mesh.starts[face + 1]], atol=1e-3)
-    assert len(set(op[2].tolist())) == 1
+  [batch], _ = ber.BirdsEyeRenderer._cars(view, [(40.0, 0.0, 0.0)], mesh, palette)
+  [op] = _draw_ops(batch)
+  assert op[0] is ber._cpu_triangles, 'one fill call for the whole car'
+  # The same faces in the same painter order, each fanned from its first vertex in its own colour.
+  points, colors = [], []
+  for face, rgba in zip(sorted(_drawn_faces(fans, 0, mesh)), _fan_colors(fans), strict=True):
+    polygon = screens[0, mesh.starts[face]:mesh.starts[face + 1]]
+    order = ber._fan_order(len(polygon))
+    points.append(polygon[order])
+    colors += [rgba] * len(order)
+  np.testing.assert_allclose(op[1], np.concatenate(points), atol=1e-3)
+  assert [(c & 255, c >> 8 & 255, c >> 16 & 255, c >> 24) for c in op[2].tolist()] == colors
 
 
 def test_batched_car_colors_keep_each_palette_and_skip_invisible_cars(monkeypatch):
