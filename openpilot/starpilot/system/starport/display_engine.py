@@ -326,6 +326,19 @@ class Layer:
   csc: int = 0          # address of a csc_blob, for video planes
 
 
+def _lock_writeback(fd: int) -> None:
+  """Allow a retiring renderer to finish, without waiting indefinitely for a wedged driver."""
+  deadline = time.monotonic() + 0.5
+  while True:
+    try:
+      fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+      return
+    except BlockingIOError as error:
+      if time.monotonic() >= deadline:
+        raise BlockingIOError(error.errno, "previous renderer still holds the display engine lock") from error
+      time.sleep(0.025)
+
+
 class DisplayEngine:
   """The display engine's free pipeline; commits use magic.py's DRM master, buffers stay on our own fd."""
 
@@ -349,7 +362,7 @@ class DisplayEngine:
     self.second_rects: dict[int, int] = {}
     self._lock = os.open(LOCK_PATH, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     try:
-      fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+      _lock_writeback(self._lock)
       self._socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
       self._socket.settimeout(2.0)
       self._socket.connect(SOCKET_PATH)
@@ -414,6 +427,11 @@ class DisplayEngine:
     free = [index for index, crtc in enumerate(crtcs) if crtc not in busy]
     if not free:
       raise RuntimeError("no free display pipeline")
+    # AGNOS 4.9's writeback check looks up every connected display. Acquire those CRTCs
+    # during property parsing, where DRM can back off and retry a lock conflict. The
+    # driver's later clone-mode check assumes every lookup succeeded. A null fence
+    # pointer adds the CRTC state without requesting a fence or changing its mode.
+    self._display_locks = [(crtc, _OBJ_CRTC, "OUT_FENCE_PTR", 0) for crtc in crtcs if crtc in busy]
     self._crtc_index = free[-1]
     self.crtc, self.connector = crtcs[self._crtc_index], writeback.id
     self._mode = self._mode_for(writeback)
@@ -499,8 +517,10 @@ class DisplayEngine:
   def _commit(self, items, flags: int) -> int:
     request = self._lib.drmModeAtomicAlloc()
     try:
-      for obj, kind, name, value in items:
-        self._add_property(request, obj, self._prop(obj, kind, name), value)
+      for obj, kind, name, value in self._display_locks + items:
+        result = self._add_property(request, obj, self._prop(obj, kind, name), value)
+        if result < 0:
+          raise OSError(-result, f"could not add display property {obj}.{name}")
       deadline = time.monotonic() + FENCE_TIMEOUT_MS / 1000
       while True:
         if self._lib.drmModeAtomicCommit(self._master, request, flags, None) == 0:
@@ -598,19 +618,21 @@ class DisplayEngine:
     """Turn the pipeline off, including what a renderer that died left on."""
     self.wait()
     seconds = list(self.second_rects.values())
-    if seconds:
-      # Second rectangles first, so no commit leaves one on after its pipe's first plane goes off. Should that be
-      # refused, the commit below still turns each pipe's two planes off together.
+    if seconds and self._active and self._shown.intersection(seconds):
+      # Detach active second rectangles before their pipes. The final commit also
+      # clears both together if this preliminary commit was refused.
       self._commit([item for plane in seconds for item in self._off(plane)], _ALLOW_MODESET)
     items = [(self.crtc, _OBJ_CRTC, "ACTIVE", 0), (self.crtc, _OBJ_CRTC, "MODE_ID", 0),
              (self.connector, _OBJ_CONNECTOR, "CRTC_ID", 0), (self.connector, _OBJ_CONNECTOR, "FB_ID", 0)]
     for plane in self.video_planes + self.rgb_planes + seconds:
       items += self._off(plane)
-    self._commit(items, _ALLOW_MODESET)
+    result = self._commit(items, _ALLOW_MODESET)
+    if result:
+      raise OSError(-result, "could not disable display writeback")
     self._active, self._shown = False, set()
 
   def close(self) -> None:
-    if self._master is not None and self.video_planes:
+    if self._master is not None and self._active:
       try:
         self.reset()
       except (OSError, KeyError):
@@ -621,14 +643,14 @@ class DisplayEngine:
       except OSError:
         pass
     self._closers.clear()
-    for name in ("_ion", "_fd"):
+    for name in ("_ion", "_fd", "_master"):
       fd = getattr(self, name)
       if fd is not None:
         os.close(fd)
         setattr(self, name, None)
     if self._socket is not None:
       self._socket.close()
-      self._socket = self._master = None
+      self._socket = None
     if self._lock is not None:
       os.close(self._lock)
       self._lock = None
@@ -698,6 +720,7 @@ class Compositor:
       self._outputs.append((buffer, engine.framebuffer(engine.handle(buffer.fd), width, height, NV12, [width, width], [0, width * height])))
     self._next = 0
     self._written: IonBuffer | None = None
+    self._submitted_video: set[int] = set()
     self.lock = threading.RLock()
     self._videos = VideoBuffers(engine)
     self._scratch_bank = 0
@@ -930,24 +953,25 @@ class Compositor:
     updated = list(layers)
     for index, frame in replacements.items():
       self.replace_video(updated, index, frame)
-    if not self._write(updated, ui, evict=False):
+    if not self._write(updated, ui, refresh=True):
       return None
     layers[:] = updated
     return self.finish(refresh=True)
 
-  def _write(self, layers: list[Layer], ui: Layer, *, evict: bool = True) -> bool:
+  def _write(self, layers: list[Layer], ui: Layer, *, refresh: bool = False) -> bool:
     buffer, output = self._outputs[self._next]
     if not self.engine.write(output, [*layers, ui]):
       self.failures += 1
       return False
     self._written = buffer
+    if not refresh:
+      self._submitted_video = {layer.framebuffer for layer in layers if layer.csc}
     self._next ^= 1
-    if evict:
-      self._videos.evict({layer.framebuffer for layer in layers if layer.csc})
     return True
 
   def close(self) -> None:
-    self.engine.wait()
+    # Removing a framebuffer while it is still scanned out can disable its plane.
+    self.engine.reset()
     self._videos.close()
 
   def finish(self, *, refresh=False) -> memoryview | None:
@@ -958,6 +982,9 @@ class Compositor:
       return None
     if buffer.map is None:
       return None
+    if not refresh:
+      # The previous frame can still be on a plane until the new writeback fence signals.
+      self._videos.evict(self._submitted_video)
     if not refresh and self._retired:
       shown = {layer.framebuffer for layer in self.layers}
       for retired in self._retired.copy():
