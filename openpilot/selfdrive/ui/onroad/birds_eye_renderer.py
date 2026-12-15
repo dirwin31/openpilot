@@ -2480,6 +2480,20 @@ class BirdsEyeRenderer(Widget):
     start, top = self.config.x_min, reference.view.x_max if SOFT_ENDS or ROAD_SOFT_ENDS else -math.inf
     road_ops: list = []
     pair = self._road_pair(scene, fill, map_edges)
+    if pair:
+      # After edge clipping and smoothing, the sides can swap on a turn. Keep only the fill
+      # between the nearest crossings on either side of the car. Both renderers fade at the
+      # last finite pair, so leave the original lane lines and smoothing history untouched.
+      (a, a_std), (b, b_std) = pair
+      crossed = np.flatnonzero(a >= b)
+      if crossed.size:
+        ahead = np.searchsorted(grid[crossed], 0.0)
+        a = a.copy()
+        if ahead:
+          a[:crossed[ahead - 1] + 1] = np.nan
+        if ahead < crossed.size:
+          a[crossed[ahead]:] = np.nan
+        pair = [(a, a_std), (b, b_std)]
     if _native_strips is not None:
       return self._native_road(scene, reference, reach, fill, pair, self._line_styles(scene, map_edges), start, top)
     if pair:
