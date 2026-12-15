@@ -789,6 +789,12 @@ def _cpu_polygon(points: np.ndarray, colors: np.ndarray) -> None:
   rl.cpu.polygon(points, colors)
 
 
+def _cpu_triangles(points: np.ndarray, colors: np.ndarray) -> None:
+  """A screen-space triangle list with packed ABGR per vertex, filled by Raylib's CPU triangles in one call."""
+  rl.cpu.target_raylib()
+  rl.cpu.triangles(points, colors, rl.cpu.TRIANGLE_LIST)
+
+
 def _cpu_fan(points: np.ndarray, rgba) -> tuple:
   """A screen-space convex polygon in one colour, filled by Raylib's CPU span filler (software renderer only)."""
   r, g, b = (int(v) for v in rgba[:3])  # as _ccolor rounds
@@ -802,11 +808,16 @@ def _solid(packed: int) -> np.ndarray:
   return np.array([packed], dtype=np.uint32)
 
 
-def _packed(rgba: np.ndarray) -> list[int]:
-  """Packed ABGR per row of (N, 4) colors, rounded as _ccolor and _cpu_fan round them."""
+def _abgr(rgba: np.ndarray) -> np.ndarray:
+  """Packed ABGR (uint32) per row of (N, 4) colors, rounded as _ccolor and _cpu_fan round them."""
   rgb = rgba[:, :3].astype(np.uint32)
   alpha = np.clip(np.round(rgba[:, 3]), 0, 255).astype(np.uint32)
-  return ((alpha << 24) | (rgb[:, 2] << 16) | (rgb[:, 1] << 8) | rgb[:, 0]).tolist()
+  return (alpha << 24) | (rgb[:, 2] << 16) | (rgb[:, 1] << 8) | rgb[:, 0]
+
+
+def _packed(rgba: np.ndarray) -> list[int]:
+  """_abgr as Python ints."""
+  return _abgr(rgba).tolist()
 
 
 def _keep(*_args) -> None:
@@ -1202,6 +1213,21 @@ def _shadow_plans(length: float, width: float) -> tuple[np.ndarray, int]:
   pairs = np.stack((plans[:-1], plans[1:]), axis=2)
   rings = np.concatenate((pairs, pairs[:, :1]), axis=1)
   return np.concatenate((rings.reshape(-1, 2), plans[-1])), 2 * rings.shape[1]
+
+
+@lru_cache(maxsize=8)
+def _mesh_triangles(starts: tuple) -> tuple[np.ndarray, np.ndarray]:
+  """Every face of a mesh (face f is index rows starts[f]..starts[f + 1], a convex polygon) as fan triangles, in face
+  order: (T, 3) rows of the face-ordered vertices, and the face of each triangle (T,)."""
+  bounds = np.asarray(starts)
+  sizes = np.diff(bounds) - 2  # triangles per face
+  face = np.repeat(np.arange(sizes.size), np.maximum(sizes, 0))
+  first = bounds[:-1][face]
+  step = np.arange(face.size) - np.repeat(np.cumsum(np.maximum(sizes, 0)) - np.maximum(sizes, 0), np.maximum(sizes, 0))
+  triangles = np.stack((first, first + step + 1, first + step + 2), axis=1)
+  triangles.flags.writeable = False
+  face.flags.writeable = False
+  return triangles, face
 
 
 def car_plan(x: float, y: float, heading: float, length: float, width: float) -> np.ndarray:
@@ -3009,8 +3035,16 @@ class BirdsEyeRenderer(Widget):
     cars: list[list] = [[] for _ in screen]
     starts = mesh.starts
     if _software():
-      for c, f, color in zip(car.tolist(), face.tolist(), _packed(rgba), strict=True):
-        cars[c].append((_cpu_polygon, screen[c, starts[f]:starts[f + 1]], _solid(color)))
+      # Each car's drawn faces as one fan-triangulated list in painter order: one fill call per car, no per-face Python.
+      triangles, owner = _mesh_triangles(tuple(starts))
+      colors = np.zeros(visible.shape, dtype=np.uint32)
+      colors[car, face] = _abgr(rgba)
+      drawn = np.zeros(visible.shape, dtype=bool)
+      drawn[car, face] = True
+      for c in np.flatnonzero(drawn.any(axis=1)).tolist():
+        chosen = np.flatnonzero(drawn[c, owner])
+        points = np.ascontiguousarray(screen[c][triangles[chosen]].reshape(-1, 2))
+        cars[c].append((_cpu_triangles, points, np.repeat(colors[c, owner[chosen]], 3)))
     else:
       base, vector2, per_car = screen.ctypes.data, 2 * screen.itemsize, mesh.index.size
       counts = np.diff(starts).tolist()
