@@ -1148,10 +1148,6 @@ def _software() -> bool:
   return bool(getattr(getattr(rl, "cpu", None), "software", False))
 
 
-def _software() -> bool:
-  return bool(getattr(getattr(rl, "cpu", None), "software", False))
-
-
 # ---- car bodies ---------------------------------------------------------------------------------
 
 SKIRT, ROOF_HEIGHT = 0.3, 1.42  # meters above the road: the sills and the roof
@@ -1200,9 +1196,12 @@ def _car_plan(length: float, width: float) -> np.ndarray:
 
 
 @lru_cache(maxsize=4)
-def _shadow_plans(length: float, width: float) -> np.ndarray:
-  """The footprints of a car's soft shadow layers (SHADOW_LAYERS), outermost first: (layers, N, 2), centered."""
-  return np.stack([_car_plan(length + grow, width + grow) for grow, _ in SHADOW_LAYERS])
+def _shadow_plans(length: float, width: float) -> tuple[np.ndarray, int]:
+  """One car's closed shadow strips followed by the central fan, ready to rotate as a single buffer."""
+  plans = np.stack([_car_plan(length + grow, width + grow) for grow, _ in SHADOW_LAYERS])
+  pairs = np.stack((plans[:-1], plans[1:]), axis=2)
+  rings = np.concatenate((pairs, pairs[:, :1]), axis=1)
+  return np.concatenate((rings.reshape(-1, 2), plans[-1])), 2 * rings.shape[1]
 
 
 def car_plan(x: float, y: float, heading: float, length: float, width: float) -> np.ndarray:
@@ -2993,28 +2992,33 @@ class BirdsEyeRenderer(Widget):
     flat-shaded by its normal. The mesh's face order is a painter's order for a camera above, so no depth buffer is
     needed."""
     screen, visible, shade = BirdsEyeRenderer._car_frames(view, poses, mesh)
-    points = np.ascontiguousarray(screen, dtype=np.float32)  # mesh vertices are stored in face order
-    base, vector2, per_car = points.ctypes.data, 2 * points.itemsize, mesh.index.size
-    fan, starts, parts = _raw.DrawTriangleFan, mesh.starts, np.asarray(mesh.parts)
-    counts = np.diff(starts).tolist()
-    software = getattr(getattr(rl, "cpu", None), "software", False)
-    cars = []
-    for c in range(screen.shape[0]):
-      rgb = np.array([entry[0] for entry in palettes[c]], dtype=np.float64)[parts]
-      alpha = np.array([entry[1] for entry in palettes[c]], dtype=np.float64)[parts]
-      k = np.where(parts == LIGHT, 1.0, np.round(shade[c] * 64) / 64)  # few distinct colours, so the colour cache hits
-      face_colors = np.concatenate((np.minimum(255.0, rgb * k[:, None]), alpha[:, None]), axis=1)
-      offset = base + c * per_car * vector2
-      faces = np.flatnonzero(visible[c] & (alpha > 0)).tolist()
-      if software:
-        # Every face's color packed at once; the fill reuses one array per color.
-        packed, car = _packed(face_colors), points[c]
-        ops: list = [(_cpu_polygon, car[starts[f]:starts[f + 1]], _solid(packed[f])) for f in faces]
-      else:
-        rgba = face_colors.tolist()
-        ops = [(fan, offset + starts[f] * vector2, counts[f], _ccolor(rgba[f])) for f in faces]
-      ops.append((_keep, points))
-      cars.append(ops)
+    if not len(screen):
+      return [], screen
+
+    # Shade visible faces across the whole traffic scene at once. nonzero preserves car and painter order.
+    parts = np.asarray(mesh.parts)
+    alpha = np.asarray([[a for _, a in palette] for palette in palettes], dtype=np.float64)
+    car, face = np.nonzero(visible & (alpha[:, parts] > 0))
+    part = parts[face]
+    rgb = np.asarray([[color for color, _ in palette] for palette in palettes], dtype=np.float64)
+    k = np.where(part == LIGHT, 1.0, np.round(shade[car, face] * 64) / 64)
+    rgba = np.empty((len(face), 4))
+    rgba[:, :3] = np.minimum(255.0, rgb[car, part] * k[:, None])
+    rgba[:, 3] = alpha[car, part]
+
+    cars: list[list] = [[] for _ in screen]
+    starts = mesh.starts
+    if _software():
+      for c, f, color in zip(car.tolist(), face.tolist(), _packed(rgba), strict=True):
+        cars[c].append((_cpu_polygon, screen[c, starts[f]:starts[f + 1]], _solid(color)))
+    else:
+      base, vector2, per_car = screen.ctypes.data, 2 * screen.itemsize, mesh.index.size
+      counts = np.diff(starts).tolist()
+      for c, f, color in zip(car.tolist(), face.tolist(), rgba.tolist(), strict=True):
+        offset = base + (c * per_car + starts[f]) * vector2
+        cars[c].append((_raw.DrawTriangleFan, offset, counts[f], _ccolor(color)))
+    for ops in cars:
+      ops.append((_keep, screen))
     return cars, screen
 
   def _shadows(self, poses) -> list:
@@ -3023,21 +3027,32 @@ class BirdsEyeRenderer(Widget):
     Four stacked footprints (SHADOW_LAYERS) make it soft. They are drawn as the rings between them, each once with
     the layers over it combined (1 - product of 1 - alpha), so the shadow looks the same while each pixel is blended
     once instead of up to four times."""
+    if not poses:
+      return []
+    plans, strip_size = _shadow_plans(LEAD_LENGTH, LEAD_WIDTH)
+    positions = np.asarray(poses, dtype=np.float64)
+    c, s = np.cos(positions[:, 2]), np.sin(positions[:, 2])
+    rotations = np.stack((c, s, -s, c), axis=1).reshape(-1, 2, 2)
+    points = np.ascontiguousarray(plans @ rotations + positions[:, None, :2], dtype=np.float32)
     alpha = SHADOW_ALPHA * self.opacity / 255
+    clear = 1.0
+    colors = []
+    for _, share in SHADOW_LAYERS:
+      clear *= 1.0 - alpha * share
+      colors.append(_ccolor((0, 0, 0, 255 * (1.0 - clear))))
+
+    # As in _strips, keep the shared array alive for every pointer into it.
+    address = points.ctypes.data
+    stride = points.strides[1]
+    fan_size = len(plans) - strip_size * (len(colors) - 1)
     ops = []
-    plans = _shadow_plans(LEAD_LENGTH, LEAD_WIDTH)
-    for x, y, heading in poses:
-      outlines = bem.rotate_offsets(plans.reshape(-1, 2), x, y, heading).reshape(plans.shape)
-      clear = 1.0
-      for i, (outline, (_, share)) in enumerate(zip(outlines, SHADOW_LAYERS, strict=True)):
-        clear *= 1.0 - alpha * share
-        cover = (0, 0, 0, 255 * (1.0 - clear))
-        if i + 1 < len(outlines):
-          ring = np.empty((len(outline) + 1, 2, 2))
-          ring[:-1, 0], ring[:-1, 1], ring[-1] = outline, outlines[i + 1], (outline[0], outlines[i + 1][0])
-          ops.append(_strip(ring.reshape(-1, 2), cover))
-        else:
-          ops.append(_fan(outline, cover))
+    for _ in poses:
+      for color in colors[:-1]:
+        ops.append((_raw.DrawTriangleStrip, address, strip_size, color))
+        address += strip_size * stride
+      ops.append((_raw.DrawTriangleFan, address, fan_size, colors[-1]))
+      address += fan_size * stride
+    ops.append((_keep, points))
     return ops
 
   def _map(self, scene, x_max: float, tiles: bool = False, ground: bem.ViewParams | None = None) -> list:

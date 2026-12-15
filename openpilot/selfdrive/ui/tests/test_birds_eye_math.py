@@ -386,6 +386,44 @@ def test_software_renderer_fills_the_same_car_faces_as_cpu_polygons(monkeypatch)
     assert len(set(op[2].tolist())) == 1
 
 
+def test_batched_car_colors_keep_each_palette_and_skip_invisible_cars(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  view = bem.view_params(RECT, SPEED_ZOOM_CONFIG)
+  mesh = ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH, fine=False)
+  poses = [(40., -3., 0.2), (30., 0., 0.), (20., 3., -0.1)]
+  palettes = [(((200, 10, 50), 178.5), ((10, 20, 30), 0), ((255, 0, 0), 255)),
+              (((0, 0, 0), 0),) * 3, (((5, 100, 255), 200), ((30, 20, 10), 50), ((255, 0, 0), 0))]
+  monkeypatch.setattr(ber, 'rl', SimpleNamespace(cpu=SimpleNamespace(software=True)))
+  cars, _ = ber.BirdsEyeRenderer._cars(view, poses, mesh, palettes)
+  assert not _draw_ops(cars[1])
+  for pose, palette, ops in zip(poses, palettes, cars, strict=True):
+    [single], _ = ber.BirdsEyeRenderer._cars(view, [pose], mesh, [palette])
+    for actual, expected in zip(_draw_ops(ops), _draw_ops(single), strict=True):
+      np.testing.assert_allclose(actual[1], expected[1], atol=1e-4)
+      np.testing.assert_array_equal(actual[2], expected[2])
+
+
+def test_batched_shadows_keep_closed_rings_and_central_fan_in_car_order():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  renderer = ber.BirdsEyeRenderer()
+  poses = [(35., -4., 0.2), (15., 3., -0.3)]
+  assert renderer._shadows([]) == []
+  batch = renderer._shadows(poses)
+  ops = _draw_ops(batch)
+  assert len(ops) == len(poses) * len(ber.SHADOW_LAYERS)
+  for i, pose in enumerate(poses):
+    outlines = [ber.car_plan(*pose, ber.LEAD_LENGTH + grow, ber.LEAD_WIDTH + grow) for grow, _ in ber.SHADOW_LAYERS]
+    layers = ops[i * len(outlines):(i + 1) * len(outlines)]
+    for j, op in enumerate(layers[:-1]):
+      assert op[0] is ber._raw.DrawTriangleStrip
+      ring = _op_points(op).reshape(-1, 2, 2)
+      np.testing.assert_array_equal(ring[-1], ring[0])
+      np.testing.assert_allclose(ring[:-1, 0], outlines[j], atol=1e-5)
+      np.testing.assert_allclose(ring[:-1, 1], outlines[j + 1], atol=1e-5)
+    assert layers[-1][0] is ber._raw.DrawTriangleFan
+    np.testing.assert_allclose(_op_points(layers[-1]), outlines[-1], atol=1e-5)
+
+
 def test_the_ego_tail_lights_follow_braking(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   view, _ = _renderer_with_scene()

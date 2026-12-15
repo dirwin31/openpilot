@@ -294,7 +294,7 @@ def test_lead_labels_show_the_distance_only_and_pulse_on_hard_brake(monkeypatch)
   assert [pose[0] for _, pose in view._lead_poses(view.scene, pv)] == sorted((pose[0] for _, pose in view._lead_poses(view.scene, pv)), reverse=True), \
     'far to near, so a nearer car covers a farther one'
   shadows = view._shadows([pose for _, pose in view._lead_poses(view.scene, pv)])
-  assert [op[0] for op in shadows] == [ber._raw.DrawTriangleStrip] * 3 + [ber._raw.DrawTriangleFan] + \
+  assert [op[0] for op in _draw_ops(shadows)] == [ber._raw.DrawTriangleStrip] * 3 + [ber._raw.DrawTriangleFan] + \
     [ber._raw.DrawTriangleStrip] * 3 + [ber._raw.DrawTriangleFan], 'three soft rings and the footprint per car'
   layers = [ber.SHADOW_ALPHA / 255 * share for _, share in ber.SHADOW_LAYERS]
   covered = [255 * (1 - np.prod([1 - a for a in layers[:i + 1]])) for i in range(4)]
