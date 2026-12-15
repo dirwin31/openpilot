@@ -148,4 +148,3 @@ openpilot/starpilot/ui/native/_ribbon.cpp
 
 # Bundled VASM DSP runtime required by the spot-monitor backend.
 !starpilot/assets/vision_models/vasm/*.so
-openpilot/starpilot/ui/native/_ribbon.cpp
