@@ -514,18 +514,25 @@ export const LayoutWidgetPreview = {
     </g>`,
 }
 
+const PANEL_PAGES = { widgets: "arrange", catalog: "widgets", edit: "widgets", road: "look", border: "look", lead: "look", display: "options", scenes: "scenarios" }
+const PAGE_PANELS = { arrange: "widgets", widgets: "catalog", look: "road", options: "display", scenarios: "scenes" }
+const NINE_SPOTS = ["top left", "top", "top right", "left", "center", "right", "bottom left", "bottom", "bottom right"].map((label, index) => ({ label, column: index % 3, row: Math.floor(index / 3),
+  icon: ["bi-arrow-up-left", "bi-arrow-up", "bi-arrow-up-right", "bi-arrow-left", "bi-dot", "bi-arrow-right", "bi-arrow-down-left", "bi-arrow-down", "bi-arrow-down-right"][index] }))
+const sceneKind = id => id === "general" ? "general" : id.startsWith("cem_") ? "cem" : id.startsWith("slc_") ? "slc" : "driving"
+
 export const OnroadLayoutPage = {
   components: { WikiHelp, GxCollapse, GxState, LayoutWidgetPreview, GalaxySelect, GxNotice, GxDialog, GalaxySettingRow },
   props: {
     projection: { type: Boolean, default: false }, mode: { type: String, required: true }, unauthorized: { type: Function, required: true },
-    initialPanel: { type: String, default: "widgets" }
+    initialPanel: { type: String, default: "hub" }
   },
   emits: ["close", "target"],
   setup(props) {
     const state = reactive({
       status: "idle", data: null, draft: null, needsReload: false, error: "", notice: "",
       profile: "large", scene: "general", selected: null, layerDrag: null, drag: null, discard: null, leavePresentation: null, removeConfirm: null, pipUnlocked: {}, pipUnlockConfirm: null, colorError: "", placementError: "", fileError: "", fileWarning: "",
-      inspectorPanel: ["widgets", "edit", "road", "display"].includes(props.initialPanel) && !props.projection ? props.initialPanel : "widgets", showFavoriteZones: false, showEditingAids: loadAidsPreference(),
+      inspectorPanel: ["widgets", "edit", "road", "display"].includes(props.initialPanel) && !props.projection ? props.initialPanel : "hub", showFavoriteZones: false,
+      wide: false, widgetQuery: "", widgetFilter: "all", sceneTab: null, showEditingAids: loadAidsPreference(),
       aboutOpen: false, tipsOpen: false, moreOpen: false, widgetsHelpOpen: false, stuck: { leaveBar: false, pinned: false, sections: false }, shrunk: false, touchArmed: null, openColor: null, art: { status: "idle", error: "", denied: false, url: null, sprites: null }, backdrop: { status: "idle", error: "", denied: false, url: null },
       hiddenPreviewWidgets: loadPreviewVisibility(props.projection), sceneHiddenPreviewWidgets: {}, snapEnabled: loadSnapPreference(), snapGuides: [], history: { undo: [], redo: [], group: null }
     })
@@ -617,7 +624,7 @@ export const OnroadLayoutPage = {
         nextTick(() => window.scrollTo(0, y))
       }
     }, { flush: "sync" })
-    return { state, feed, backdropFeed, artFeed, scenes: PREVIEW_SCENES, projectionWordmark: PROJECTION_WORDMARK, speedDisplayChoices: SPEED_DISPLAY_CHOICES }
+    return { state, feed, backdropFeed, artFeed, scenes: PREVIEW_SCENES, projectionWordmark: PROJECTION_WORDMARK, speedDisplayChoices: SPEED_DISPLAY_CHOICES, nineSpots: NINE_SPOTS }
   },
   computed: {
     busy() { return ["loading", "saving"].includes(this.state.status) },
@@ -650,8 +657,38 @@ export const OnroadLayoutPage = {
       return this.scenes.filter(scene => !scene.hiddenOn?.includes(screen))
     },
     sceneGroups() {
-      return [["Edit everything", scene => scene.id === "general"], ["Preview driving scenario", scene => scene.id !== "general" && !/^(cem|slc)_/.test(scene.id)],
-        ["Preview Automatic End to End scenario", scene => scene.id.startsWith("cem_")], ["Preview speed limit scenario", scene => scene.id.startsWith("slc_")]].map(([label, test]) => ({ label, scenes: this.availableScenes.filter(test) }))
+      return [["general", "Edit everything"], ["driving", "Preview driving scenario"], ["cem", "Preview Automatic End to End scenario"], ["slc", "Preview speed limit scenario"]]
+        .map(([kind, label]) => ({ label, scenes: this.availableScenes.filter(scene => sceneKind(scene.id) === kind) }))
+    },
+    sceneTabs() {
+      return [["driving", "Driving"], ["cem", "End to End"], ["slc", "Speed limit"]].map(([id, label]) => ({ id, label,
+        scenes: this.availableScenes.filter(scene => sceneKind(scene.id) === id || (id === "driving" && scene.id === "general")) })).filter(tab => tab.scenes.length)
+    },
+    sceneTab() { return this.state.sceneTab || this.sceneTabs.find(tab => tab.scenes.some(scene => scene.id === this.state.scene))?.id || "driving" },
+    // Wide editors show the sections as a rail, so the hub opens straight into Arrange.
+    panel() { return this.state.inspectorPanel === "hub" && this.state.wide ? "widgets" : this.state.inspectorPanel },
+    page() { return PANEL_PAGES[this.panel] || "hub" },
+    hubPages() {
+      const hidden = this.state.draft ? this.activeWidgets.filter(({ id }) => this.previewHidden(id)).length : 0
+      return [
+        { id: "arrange", title: "Arrange & Layers", note: "Order, eyes and camera locks", badge: this.activeWidgets.length + " on", warn: hidden ? hidden + " hidden" : "" },
+        { id: "widgets", title: "Widgets & Settings", note: "Add, remove and adjust each widget", badge: this.activeWidgets.length + "/" + this.widgets.length },
+        ...(this.projection ? [] : [{ id: "look", title: "Colors & Road", note: "Path, border and lead indicator" }]),
+        { id: "options", title: "Display Options", note: this.projection ? "Borders, lead car and camera" : "Shading, Quick Select and more" },
+        { id: "scenarios", title: "Preview Scenarios", note: "Check this one layout in each driving state", badge: this.availableScenes.length - 1 + " states" },
+      ]
+    },
+    pageTitle() { return this.panel === "edit" ? this.selectedWidget?.label || "Widget" : this.hubPages.find(page => page.id === this.page)?.title || "" },
+    catalogWidgets() {
+      const query = this.state.widgetQuery.trim().toLowerCase()
+      return this.widgets.filter(widget => (!query || widget.label.toLowerCase().includes(query)) &&
+        (this.state.widgetFilter === "all" || (this.state.widgetFilter === "on") === !!this.layout[widget.id].enabled))
+    },
+    screens() {
+      if (this.projection) return [{ id: "device", label: "Comma", target: "device" }, { id: "projection", label: "StarPort" }]
+      const sizes = this.state.data && this.state.draft ? [["large", "Big"], ["compact", "Small"]].filter(([id]) => this.availableProfiles.includes(id)) : []
+      return [...(sizes.length ? sizes.map(([id, label]) => ({ id, label, active: this.state.data.activeProfile === id })) : [{ id: this.state.profile, label: "Comma" }]),
+        { id: "projection", label: "StarPort", target: "projection" }]
     },
     layoutName() { return this.projection ? "StarPort layout" : this.state.profile === "compact" ? "Small layout" : "Big layout" },
     sceneBorder() { return previewScene(this.state.scene).border },
@@ -894,6 +931,10 @@ export const OnroadLayoutPage = {
     // Double-tap zoom stays off across the whole page, app bar included, while a maker page is open.
     if (makerPagesOpen++ === 0) document.documentElement.classList.add("gx-maker-open")
     this.observePinned()
+    if (typeof ResizeObserver !== "undefined" && this.$el?.nodeType === 1) {
+      this._wideObserver = new ResizeObserver(([entry]) => { this.state.wide = entry.contentRect.width > 1040 })
+      this._wideObserver.observe(this.$el)
+    }
     this._onOutsideClick = (event) => {
       const target = event.target
       if (event.composedPath().includes(this.$el) || !target?.closest ||
@@ -903,7 +944,7 @@ export const OnroadLayoutPage = {
     document.addEventListener("click", this._onOutsideClick)
   },
   updated() { this.observePinned() },
-  beforeUnmount() { this.cancelDrag(); this.feed.stop(); this.backdropFeed.stop(); this.artFeed.stop(); this._stopUnloadGuard(); this._pinObserver?.disconnect(); this.unwatchRelease(); this._closeFloating?.()
+  beforeUnmount() { this.cancelDrag(); this.feed.stop(); this.backdropFeed.stop(); this.artFeed.stop(); this._stopUnloadGuard(); this._pinObserver?.disconnect(); this._wideObserver?.disconnect(); this.unwatchRelease(); this._closeFloating?.()
     if (--makerPagesOpen === 0) document.documentElement.classList.remove("gx-maker-open")
     if (this._onPinScroll) window.removeEventListener("scroll", this._onPinScroll, { capture: true })
     this._touchHost?.removeEventListener("touchmove", this._touchGuard)
@@ -1001,6 +1042,55 @@ export const OnroadLayoutPage = {
       this.deselectWidget()
       this.state.inspectorPanel = "border"
       this.revealEditPanel()
+    },
+    openPage(page) {
+      if (this.state.drag || this.state.layerDrag) return
+      if (page === "scenarios") this.state.sceneTab = null
+      this.state.inspectorPanel = PAGE_PANELS[page]
+      if (page !== "arrange") this.scrollToEditor()
+    },
+    pageBack() {
+      if (this.state.drag || this.state.layerDrag) return
+      this.state.inspectorPanel = this.panel === "edit" ? "catalog" : "hub"
+      this.scrollToEditor()
+    },
+    scrollToEditor() {
+      if (typeof window !== "undefined") this.$nextTick?.(() => window.scrollTo?.({ top: 0 }))
+    },
+    sceneColor(id) { return previewScene(id).border },
+    toggleWidget(id, event) {
+      if (event.target.checked) this.add(id)
+      else this.requestRemove(id)
+      event.target.checked = !!this.layout?.[id]?.enabled
+    },
+    snapSelected(column, row) {
+      const limits = this.limits
+      if (!limits || this.state.drag || this.state.layerDrag) return
+      const at = (min, max, step) => Math.round(min + (max - min) * step / 2)
+      this.changePosition(this.state.selected, at(limits.minX, limits.maxX, column), at(limits.minY, limits.maxY, row))
+    },
+    // The trackpad moves the selected widget by relative thumb motion, scaled to the screen.
+    padDown(event) {
+      if (!this.editable || this.state.drag || this.state.layerDrag || !this.selectedPosition?.enabled) return
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+      this._pad = { pointer: event.pointerId, x: event.clientX, y: event.clientY, id: this.state.selected,
+        start: { x: this.selectedPosition.x, y: this.selectedPosition.y }, before: clone(this.state.draft) }
+    },
+    padMove(event) {
+      const pad = this._pad
+      if (!pad || pad.pointer !== event.pointerId || !this.layout?.[pad.id]) return
+      const scale = this.profile.width / 540
+      const next = clampPlacement(this.limitProfile, pad.id, Math.round(pad.start.x + (event.clientX - pad.x) * scale),
+        Math.round(pad.start.y + (event.clientY - pad.y) * scale), this.layout)
+      if (next) Object.assign(this.layout[pad.id], next)
+    },
+    padUp(event) {
+      const pad = this._pad
+      if (!pad || pad.pointer !== event.pointerId) return
+      this._pad = null
+      if (!this.state.draft || this.state.selected !== pad.id) return
+      this.recordChange(pad.before)
+      this.state.placementError = this.state.notice = ""
     },
     // On narrow screens the edit controls always open with their top just under the pinned tabs.
     revealEditPanel() {
@@ -1942,6 +2032,8 @@ export const OnroadLayoutPage = {
       if (this.state.status === "saving") return
       if (this.state.drag || this.state.layerDrag) this.cancelDrag()
       this.state.removeConfirm = null
+      // System back on a narrow editor steps back through its sections before leaving.
+      if (action === "back" && !this.state.wide && this.state.inspectorPanel && this.state.inspectorPanel !== "hub") { this.pageBack(); return }
       if (this.dirty) {
         this.state.discard = action
         this.state.leavePresentation = (typeof action === "function" || ["back", "device", "projection"].includes(action)) ? presentation : "inline"

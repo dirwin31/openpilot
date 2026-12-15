@@ -353,7 +353,7 @@ export const SettingsPage = {
     const navigation = route.view
     const navigationKey = `${props.initialPage}:${props.initialSection || ""}`
     const saved = navigation.settings?.key === navigationKey ? navigation.settings : null
-    const state = reactive({ status: "idle", data: null, pending: null, error: "", modeError: "", section: props.initialSection || "lateral", layoutOpen: false, layoutPanel: "widgets", favoritesOpen: false, soundChoicesDirty: false, testingSound: false, openCards: [], jerkOpen: false, parents: [], panelDirection: 1, settingsPreference, pageLevels: {} })
+    const state = reactive({ status: "idle", data: null, pending: null, error: "", modeError: "", section: props.initialSection || "lateral", layoutOpen: false, layoutPanel: "hub", favoritesOpen: false, soundChoicesDirty: false, testingSound: false, openCards: [], jerkOpen: false, parents: [], panelDirection: 1, settingsPreference, pageLevels: {} })
     if (saved) Object.assign(state, { section: saved.section, parents: saved.parents.slice() })
     const feed = new SettingsFeed({ publish: (update) => Object.assign(state, update), unauthorized: props.unauthorized })
     return { state, feed, sections: SETTINGS_SECTIONS, navigation, navigationKey, restoredPage: saved?.page }
@@ -514,7 +514,7 @@ export const SettingsPage = {
       this.state.panelDirection = 1
       if (page === "ui_layout" || page === "appearance") {
         this.feed.stop()
-        this.state.layoutPanel = page === "appearance" ? "display" : "widgets"
+        this.state.layoutPanel = page === "appearance" ? "display" : "hub"
         this.state.layoutOpen = true
       }
       else if (page === "favorites") { this.feed.stop(); this.state.favoritesOpen = true }

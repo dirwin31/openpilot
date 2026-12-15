@@ -1324,10 +1324,105 @@ display.vm.state.draft.showMaxSpeed = false
 assert.equal(display.vm.speedDisplay, "max")
 display.vm.resetToStock()
 assert.deepEqual(display.vm.state.draft, merged.defaults)
-assert.match(OnroadLayoutPage.template, /state\.inspectorPanel = 'display'">Options<\/button>/)
+assert.match(OnroadLayoutPage.template, /@click="openPage\(item\.id\)"/)
 assert.doesNotMatch(OnroadLayoutPage.template, /Follow Appearance Settings/)
 assert.equal(OnroadLayoutPage.setup({ mode: "local", unauthorized() {}, initialPanel: "display" }).state.inspectorPanel, "display")
-assert.equal(OnroadLayoutPage.setup({ mode: "local", unauthorized() {}, initialPanel: "display", projection: true }).state.inspectorPanel, "widgets")
+assert.equal(OnroadLayoutPage.setup({ mode: "local", unauthorized() {}, initialPanel: "display", projection: true }).state.inspectorPanel, "hub")
+assert.equal(OnroadLayoutPage.setup({ mode: "local", unauthorized() {} }).state.inspectorPanel, "hub")
+
+// The section hub maps onto the editor panels; wide editors open straight into Arrange.
+const hub = editor(), hubVm = hub.vm
+hubVm.state.inspectorPanel = "hub"
+assert.equal(hubVm.page, "hub")
+hubVm.state.wide = true
+assert.deepEqual([hubVm.panel, hubVm.page], ["widgets", "arrange"])
+hubVm.state.wide = false
+assert.deepEqual(hubVm.hubPages.map(page => page.id), ["arrange", "widgets", "look", "options", "scenarios"])
+for (const [page, panel] of [["arrange", "widgets"], ["widgets", "catalog"], ["look", "road"], ["options", "display"], ["scenarios", "scenes"]]) {
+  hubVm.openPage(page)
+  assert.deepEqual([hubVm.state.inspectorPanel, hubVm.page], [panel, page])
+}
+hubVm.selectWidget("current_speed")
+assert.deepEqual([hubVm.panel, hubVm.page, hubVm.pageTitle], ["edit", "widgets", hubVm.profile.widgets.current_speed.label])
+hubVm.pageBack()
+assert.equal(hubVm.panel, "catalog", "a widget's settings go back to the widget list")
+hubVm.pageBack()
+assert.equal(hubVm.panel, "hub")
+hubVm.openBorderEditor()
+assert.equal(hubVm.page, "look")
+hubVm.state.drag = { id: "current_speed" }
+hubVm.openPage("options")
+assert.equal(hubVm.page, "look", "sections stay put during a drag")
+hubVm.state.drag = null
+assert.equal(hubVm.dirty, false, "moving between sections never edits the draft")
+assert.deepEqual(hubVm.screens.map(screen => [screen.id, screen.target || null]), [["large", null], ["compact", null], ["projection", "projection"]])
+hubVm.state.data.activeProfile = "compact"
+assert.deepEqual(hubVm.screens.filter(screen => screen.active).map(screen => screen.id), ["compact"])
+const hubProjection = OnroadLayoutPage.computed.screens.call({ projection: true })
+assert.deepEqual(hubProjection.map(screen => screen.target || null), ["device", null])
+
+const backHub = editor()
+backHub.vm.state.inspectorPanel = "edit"
+backHub.vm.requestLeave("back")
+assert.deepEqual([backHub.vm.panel, backHub.emitted], ["catalog", []], "system back steps out of a widget's settings first")
+backHub.vm.requestLeave("back")
+assert.equal(backHub.vm.panel, "hub")
+backHub.vm.requestLeave("back")
+assert.deepEqual(backHub.emitted, [["close"]], "back from the hub leaves the editor")
+const backWide = editor()
+backWide.vm.state.wide = true
+backWide.vm.state.inspectorPanel = "road"
+backWide.vm.requestLeave("back")
+assert.deepEqual(backWide.emitted, [["close"]], "wide editors leave straight away")
+
+// Preview Scenarios groups every scene into tabs that follow the chosen scene.
+assert.deepEqual(hubVm.sceneTabs.map(tab => tab.id), ["driving", "cem", "slc"])
+assert.deepEqual(hubVm.sceneTabs.flatMap(tab => tab.scenes.map(scene => scene.id)).sort(), hubVm.availableScenes.map(scene => scene.id).sort())
+assert.equal(hubVm.sceneTabs[0].scenes[0].id, "general")
+hubVm.state.scene = "cem_lead"
+assert.equal(hubVm.sceneTab, "cem")
+hubVm.state.sceneTab = "eyes"
+assert.equal(hubVm.sceneTab, "eyes")
+hubVm.openPage("scenarios")
+assert.equal(hubVm.sceneTab, "cem", "reopening scenarios shows the chosen scene's tab")
+hubVm.state.scene = "general"
+
+// The widget list filters by name and state; its switch adds, or asks before removing.
+const offWidget = hubVm.widgets.find(widget => !widget.required && widget.available !== false)
+const switchEvent = checked => ({ target: { checked } })
+const offSwitch = switchEvent(false)
+hubVm.toggleWidget(offWidget.id, offSwitch)
+assert.deepEqual([hubVm.state.removeConfirm, hubVm.layout[offWidget.id].enabled, offSwitch.target.checked], [offWidget.id, true, true])
+hubVm.confirmRemove()
+assert.equal(hubVm.layout[offWidget.id].enabled, false)
+hubVm.state.widgetFilter = "off"
+assert.deepEqual(hubVm.catalogWidgets.map(widget => widget.id), [offWidget.id])
+hubVm.state.widgetFilter = "on"
+assert.ok(hubVm.catalogWidgets.length && hubVm.catalogWidgets.every(widget => hubVm.layout[widget.id].enabled))
+hubVm.state.widgetFilter = "all"
+hubVm.state.widgetQuery = "  SPEED "
+assert.ok(hubVm.catalogWidgets.length && hubVm.catalogWidgets.every(widget => /speed/i.test(widget.label)))
+hubVm.state.widgetQuery = ""
+hubVm.toggleWidget(offWidget.id, switchEvent(true))
+assert.equal(hubVm.layout[offWidget.id].enabled, true)
+
+// Snap spots and the trackpad move the selected widget, each as one undo step.
+hubVm.state.selected = "current_speed"
+const snapStart = hubVm.state.history.undo.length
+hubVm.snapSelected(0, 0)
+assert.deepEqual([hubVm.selectedPosition.x, hubVm.selectedPosition.y], [hubVm.limits.minX, hubVm.limits.minY])
+assert.equal(hubVm.state.history.undo.length, snapStart + 1)
+const pad = (clientX, clientY) => ({ pointerId: 7, clientX, clientY, currentTarget: { setPointerCapture() {} } })
+const padStart = { ...hubVm.selectedPosition }, padUndo = hubVm.state.history.undo.length
+hubVm.padDown(pad(0, 0))
+hubVm.padMove(pad(10, 5))
+hubVm.padMove(pad(20, 10))
+hubVm.padUp(pad(20, 10))
+const padScale = hubVm.profile.width / 540
+assert.deepEqual([hubVm.selectedPosition.x, hubVm.selectedPosition.y], [padStart.x + Math.round(20 * padScale), padStart.y + Math.round(10 * padScale)])
+assert.equal(hubVm.state.history.undo.length, padUndo + 1)
+hubVm.undo()
+assert.deepEqual([hubVm.selectedPosition.x, hubVm.selectedPosition.y], [padStart.x, padStart.y])
 
 // Target switches must not be swallowed while a layout loads or a drag flag lingers.
 const switching = editor()
@@ -1344,7 +1439,7 @@ switching.vm.state.status = "saving"
 switching.vm.requestLeave(() => { proceeded++ })
 assert.equal(proceeded, 2, "an in-flight save finishes first")
 assert.match(OnroadLayoutPage.template, /<section class="gx-settings gx-layout" aria-label="Colors and layout" :aria-busy/)
-assert.match(OnroadLayoutPage.template, /<div class="gx-layout__workspace" :inert="busy">/)
+assert.match(OnroadLayoutPage.template, /<div class="gx-layout__workspace gx-layout__workspace--hub" :inert="busy">/)
 
 // An explicit reload replaces a background poll instead of being dropped.
 const reloading = feedFixture()

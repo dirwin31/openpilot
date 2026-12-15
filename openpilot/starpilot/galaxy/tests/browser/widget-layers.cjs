@@ -126,6 +126,7 @@ const projection = JSON.parse(execFileSync(process.env.PYTHON || 'python3', ['-c
       await rows.first().waitFor()
       // Swiping names scrolls the page without rearranging widgets or starting an edit.
       await page.setViewportSize({width:390, height:844})
+      await page.locator('.gx-layout__hub-card', {hasText: 'Arrange'}).click()
       await client.send('Emulation.setTouchEmulationEnabled', {enabled:true})
       await rows.first().scrollIntoViewIfNeeded()
       const visibleId = await rows.evaluateAll(elements => {
