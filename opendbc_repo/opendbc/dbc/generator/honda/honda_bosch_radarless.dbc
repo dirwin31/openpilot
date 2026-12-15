@@ -25,8 +25,8 @@ BO_ 114120023 HUD_OBJECTS: 8 CAM
  SG_ IS_LEAD_CAR m1 : 17|1@0+ (1,0) [0|1] "" XXX
  SG_ CAR_TYPE m1 : 23|4@0- (1,0) [-8|7] "" XXX
  SG_ ROTATION m1 : 31|8@0- (1,0) [-128|127] "" XXX
- SG_ LONG_DIST m1 : 39|10@0+ (0.209,-16.9) [-16.9|196.9] "m" XXX
- SG_ LAT_DIST m1 : 43|12@0- (0.1,0) [-204.8|204.7] "m" XXX
+ SG_ LONG_DIST m1 : 39|10@0+ (0.1992,-13.85) [-13.85|189.9316] "m" XXX
+ SG_ LAT_DIST m1 : 43|12@0- (0.11,0) [-225.28|225.17] "m" XXX
  SG_ CHECKSUM : 59|4@0+ (1,0) [0|15] "" XXX
  SG_ COUNTER : 61|2@0+ (1,0) [0|3] "" XXX
 
@@ -71,7 +71,8 @@ CM_ SG_ 456 STANDSTILL "set to 1 when camera requests -4.0 m/s^2";
 CM_ SG_ 495 SPEED_LIMIT "Defaults to 0xFF if no speed limit found";
 CM_ SG_ 114120023 MUX "1-10, 17-26, 33-42, 49-58 map to the same 10 objects for 5Hz frequency each";
 CM_ SG_ 114120023 IS_LEAD_CAR "1 when this track is the lead car; the lead, when present, is always track index 1";
-CM_ SG_ 114120023 LAT_DIST "positive = left of ego, 204.7 (max value) when inactive";
+CM_ SG_ 114120023 LONG_DIST "from the front bumper: a constant ~1.75 m under the model lead's camera-frame distance from 40 to 200 m on 2022 Civic drives. 1023 (189.93) when inactive";
+CM_ SG_ 114120023 LAT_DIST "positive = left of ego, 2047 (225.17, max value) when inactive";
 CM_ SG_ 114120023 ROTATION "0 straight, negative left, positive right. Range of -3 to 3 seen so far. -128 when inactive.";
 
 VAL_ 477 GEAR_MT 14 "reverse" 6 "6th" 5 "5th" 4 "4th" 3 "3rd" 2 "2nd" 1 "1st" 0 "Clutch";
