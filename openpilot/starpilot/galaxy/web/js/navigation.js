@@ -339,8 +339,8 @@ export const NavigationPage = {
       return [{ value: "mapbox", label: "Mapbox", detail: "Turn-by-turn with lane arrows.", limit: "Counted against your Mapbox allowance." },
         { value: "google", label: "Google", detail: "Routes that follow live traffic, and place search by Google.", disabled: !this.googleReady, badge: !this.data || this.googleReady ? "" : "Needs key",
           limit: "Needs the Mapbox key too. No lane arrows. Falls back to Mapbox when its limits run out." },
-        { value: "phone", label: "Use navigation from phone", detail: "Follow turns forwarded from Google Maps or supported Waze guidance on Android.",
-          limit: "Needs the Galaxy Android app and notification access. Turn card only; an active comma route takes priority." }]
+        { value: "phone", label: "Use navigation from phone", detail: "Android: steady from Google Maps, now and then from Waze. iPhone: steady from Apple Maps, now and then from Google Maps, not Waze.",
+          limit: "Needs the Galaxy app with notification sharing on. Turn card only; an active comma route takes priority." }]
     },
     directionChoice() { return this.data?.phoneNavigation ? "phone" : this.data?.routeProvider || "mapbox" },
     gpsChoices() { return GPS_MODES.map((mode) => ({ value: mode.value, label: mode.label, detail: mode.hint })) },
@@ -701,7 +701,7 @@ export const NavigationPage = {
         <section class="gx-card gx-step">
           <div class="gx-step__head">
             <span class="gx-step__num" aria-hidden="true">3</span>
-            <div><h3>Choose your sources</h3><p>Google maps and routes need both keys. Phone guidance needs the Galaxy Android app.</p></div>
+            <div><h3>Choose your sources</h3><p>Google maps and routes need both keys. Phone guidance needs the Galaxy app on Android or iPhone.</p></div>
           </div>
           <div class="gx-step__body">
             <ChoiceGroup label="Map picture" :model-value="data?.mapProvider || 'mapbox'" :options="mapChoices" :disabled="!available || !data"
@@ -711,8 +711,9 @@ export const NavigationPage = {
             <section v-if="data?.phoneNavigation" class="gx-card gx-navigation__section" aria-labelledby="phone-navigation-heading">
               <h3 id="phone-navigation-heading">Use navigation from phone</h3>
               <p>Phone guidance needs no Mapbox key. An active comma route takes priority.</p>
-              <ol><li>In the Galaxy Android app, open Connections → Phone sharing → Share navigation with StarPilot.</li>
-            <li>Allow Galaxy notification access in Android settings, connect over local Wi-Fi or Bluetooth, and start Google Maps or supported English Waze text guidance.</li></ol>
+              <ol><li><strong>Android:</strong> in the Galaxy app, open Connections → Phone sharing → Share navigation with StarPilot. Allow Galaxy notification access in Android settings, connect over local Wi-Fi or Bluetooth, and start Google Maps (steady) or English Waze guidance (now and then).</li>
+            <li><strong>iPhone:</strong> pair the comma in iPhone Settings → Bluetooth (classic pairing, the same as for music), then turn on Phone notifications in the Galaxy app and allow sharing when iOS asks. Apple Maps guidance is steady, Google Maps is now and then, and Waze doesn't work.</li>
+            <li><strong>Google Maps on iPhone:</strong> allow its notifications with Time Sensitive on, allow Live Activities, and turn on Glanceable directions while navigating in Google Maps settings.</li></ol>
           <p>Open Connections → Debugging options → Notification details in the phone app to see detected text, parsed turns, permission state and delivery results.</p>
           <p>Phone guidance uses the instruction and distance provided by the notification. Downloaded maps can cross-check upcoming turns when available; missing or uncertain map data does not hide guidance. Missing distance and ETA stay unknown. No automatic steering or speed changes.</p>
           <template v-if="data?.phoneNavigationStatus">

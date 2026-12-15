@@ -159,8 +159,9 @@ export const PhoneNotifications = {
         <i class="bi bi-question-circle" aria-hidden="true"></i><span class="gx-section__title">Set up a phone</span>
         <i class="bi" :class="setupOpen ? 'bi-chevron-up' : 'bi-chevron-down'" aria-hidden="true"></i></button>
       <template v-if="setupOpen">
-        <p class="gx-empty"><strong>Android:</strong> StarPilot app → Connections → Phone sharing → Share notifications.</p>
-        <p class="gx-empty"><strong>iPhone:</strong> app → Connection settings → Phone notifications, then allow sharing when iOS asks.</p>
+        <p class="gx-empty"><strong>Android:</strong> StarPilot app → Connections → Phone sharing → Share notifications. Directions come steadily from Google Maps and now and then from Waze.</p>
+        <p class="gx-empty"><strong>iPhone:</strong> pair the comma in iPhone Settings → Bluetooth (classic pairing, the same as for music). Then app → Connection settings → Phone notifications, and allow sharing when iOS asks. Directions come steadily from Apple Maps and now and then from Google Maps. Waze doesn't work.</p>
+        <p class="gx-empty"><strong>Google Maps on iPhone:</strong> allow its notifications with Time Sensitive on, allow Live Activities, and turn on Glanceable directions while navigating in Google Maps settings.</p>
         <p class="gx-empty">Tap Send test notification in the phone app to check the whole path from your phone.</p>
       </template>
     </section>
