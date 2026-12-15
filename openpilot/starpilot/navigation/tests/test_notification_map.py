@@ -575,7 +575,7 @@ def test_plain_no_match_is_still_a_loss_that_keeps_a_hold():
   local_map = LocalMapCorroborator()
   update(local_map, approach([]))
   assert local_map.resolve(leaving()).status == 'mapUnavailable' and local_map.map_reason == 'noRoadMatched'
-  # Confirmed on the approach rows, then carried through mapd losing them in the last metres.
+  # Confirmed on the approach rows, then carried through mapd losing them in the last meters.
   held = LocalMapCorroborator()
   for second in range(4):
     update(held, approach(crossing(90 - 10 * second), second), now=BOOT + second * 1_000_000_000)

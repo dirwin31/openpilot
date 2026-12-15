@@ -59,7 +59,7 @@ def within_turn_window(speed, distance):
 
 
 def turn_side(nav, instruction, cs) -> str:
-  """The side the driver is signalling, when it is the instructed one. An arrow-only phone turn is confirmed
+  """The side the driver is signaling, when it is the instructed one. An arrow-only phone turn is confirmed
   at its junction but carries no side, so there the signal alone chooses it."""
   if instruction.maneuverType != 'turn' or cs.leftBlinker == cs.rightBlinker:
     return ''

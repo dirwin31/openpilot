@@ -46,7 +46,7 @@ class Resolution(NamedTuple):
   status: str
   kind: str = ''
   side: str = ''
-  distance: float = 0.            # metres to the matched junction at anchor_ns
+  distance: float = 0.            # meters to the matched junction at anchor_ns
   anchor_ns: int = 0              # CLOCK_MONOTONIC time of the GPS fix that measured it
   reason: str = ''                # diagnostic detail; never grants control
 
@@ -110,8 +110,8 @@ class LocalMapCorroborator:
     self.updated_boot_ns = 0
     self.fresh = False
     self.held = None
-    self.step = None    # (session, sequence, junction metres, anchor ns, passed) for an iPhone step
-    self.leg = None     # [session, sequence, ramp metres, last ns, last road class, left the named road, passed]
+    self.step = None    # (session, sequence, junction meters, anchor ns, passed) for an iPhone step
+    self.leg = None     # [session, sequence, ramp meters, last ns, last road class, left the named road, passed]
     self.display_turn = None
     self.merge_anchor_ns = None
     self.ramp_entry_ns = None
@@ -119,7 +119,7 @@ class LocalMapCorroborator:
     self.drive = 0
     self.speed = 0.
     self.speed_ns = 0
-    self.odometer = deque(maxlen=128)   # (monotonic ns, metres) at each resolve
+    self.odometer = deque(maxlen=128)   # (monotonic ns, meters) at each resolve
     self.map_reason = 'noMapFrame'
 
   def reset(self):
@@ -226,7 +226,7 @@ class LocalMapCorroborator:
       return result
     if self.held is not None:
       held_key, held, since = self.held
-      # A live mapd drops the road (or the junction falls behind) in the last metres of an approach it already
+      # A live mapd drops the road (or the junction falls behind) in the last meters of an approach it already
       # confirmed. Carry the junction forward by the distance driven while the phone still agrees with it.
       moved = 0. if held.anchor_ns >= now_ns else self._driven_since(held.anchor_ns)
       # An iPhone step has no phone distance to check against, so its junction rides out mapd stalls on the odometer.
@@ -334,30 +334,30 @@ class LocalMapCorroborator:
 
   def _drive(self, speed, now_ns):
     known = speed is not None and math.isfinite(speed)
-    then, metres = self.odometer[-1] if self.odometer else (now_ns, 0.)
+    then, meters = self.odometer[-1] if self.odometer else (now_ns, 0.)
     if known:
       self.speed_ns = now_ns
     if not 0 <= now_ns - then <= ODOMETER_GAP_NS or not 0 <= now_ns - self.speed_ns <= ODOMETER_GAP_NS:
       self.odometer.clear()
-      then, metres = now_ns, 0.
+      then, meters = now_ns, 0.
     if not known and not self.odometer:
       return
     # A missed speed reading coasts on the last one for up to ODOMETER_GAP_NS, then the odometer restarts.
     self.speed = max(0., speed) if known else self.speed
-    self.odometer.append((now_ns, metres + self.speed * (now_ns - then) * 1e-9))
+    self.odometer.append((now_ns, meters + self.speed * (now_ns - then) * 1e-9))
 
   def _driven_since(self, stamp_ns):
-    """Metres driven since a moment, from the speed seen at each call; a stop at a light counts as none.
+    """Meters driven since a moment, from the speed seen at each call; a stop at a light counts as none.
     None when the odometer does not reach back that far."""
     if not self.odometer:
       return None
     now_ns, total = self.odometer[-1]
     after_ns, after = now_ns, total
-    for at_ns, metres in reversed(self.odometer):
+    for at_ns, meters in reversed(self.odometer):
       if at_ns <= stamp_ns:
         span = after_ns - at_ns
-        return total - (metres + (after - metres) * (stamp_ns - at_ns) / span if span > 0 else metres)
-      after_ns, after = at_ns, metres
+        return total - (meters + (after - meters) * (stamp_ns - at_ns) / span if span > 0 else meters)
+      after_ns, after = at_ns, meters
     # Shortly before the odometer started (its first call): assume the speed then was the speed now.
     if after_ns - stamp_ns > ODOMETER_GAP_NS:
       return None

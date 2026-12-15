@@ -51,7 +51,7 @@ EXIT = re.compile(r'\bexit\s+(\d+\s?[A-Z]?)\b', re.IGNORECASE)
 
 
 # Match a direction into a ramp, not a ramp mentioned later as a landmark.
-RAMP_TURN = re.compile(r'\b(?:(sharp|hard|slight|bear|turn|keep)\s+)(left|right)\s+(?:onto|on to|to take)\s+'
+RAMP_TURN = re.compile(r'\b(?:(sharp|hard|slight|bear|turn|keep)\s+)(left|right)\s+(?:onto|on to|to take)\s+' +
                        r'(?:the\s+)?(?:(?!(?:past|after|before|near|then|towards?|at|for)\b)[\w-]+\s+){0,6}ramp\b', re.IGNORECASE)
 
 
@@ -113,7 +113,8 @@ def parse(sender, text):
   if not kind and distance is None:
     return None
   # Lane advice is worth reading, so a lane prompt keeps its whole sentence.
-  result = {'instruction': (rest if exit_number or lanes and not ANY_LANE.match(rest) else road or rest)[:500], 'maneuverType': kind, 'maneuverModifier': modifier}
+  result = {'instruction': (rest if exit_number or lanes and not ANY_LANE.match(rest) else road or rest)[:500],
+            'maneuverType': kind, 'maneuverModifier': modifier}
   if distance is not None and kind != 'arrive':
     result['distanceMeters'] = distance
   if road:

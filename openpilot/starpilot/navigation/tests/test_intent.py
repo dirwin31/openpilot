@@ -397,7 +397,7 @@ def test_cue_tells_the_driver_what_the_turn_is_waiting_for(sm):
   from openpilot.starpilot.navigation.intent import turn_cue
   cs = engaged(sm)['carState']
   assert turn_cue(sm, CP, NOW) == 'assist'
-  # Signalled but not yet where the turn desire acts.
+  # Signaled but not yet where the turn desire acts.
   sm['starpilotNavigation'].navigation.instruction.distanceMeters = 70.
   assert turn_desire(sm, NOW, log.Desire.none, supported=True) == log.Desire.none
   assert turn_cue(sm, CP, NOW) == 'ready'

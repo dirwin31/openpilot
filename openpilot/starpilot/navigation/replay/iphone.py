@@ -152,10 +152,10 @@ def main():
   print('Seconds from route start. Excess = clear minus estimated completion. ? = unavailable or route ended.')
   print('step kind       logged/match sim/match  logged-on clear  sim-on clear  completed  excess(log/sim)')
   for i, row in enumerate(rows, 1):
-    def stamp(key):
+    def stamp(key, row=row):
       t = row.get(key)
       return '-' if t is None else f'{(t - origin) / SECOND:.1f}'
-    def clear(prefix):
+    def clear(prefix, row=row):
       return row.get(prefix + '_off', row.get('replaced') if prefix + '_on' in row else None)
     def delta(t, base):
       return '?' if t is None or base is None else f'{(t - base) / SECOND:.1f}'

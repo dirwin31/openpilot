@@ -20,11 +20,11 @@ def replay_route(rows, speed_source):
   maneuvers: list[dict[str, Any]] = []
   current: dict[str, Any] | None = None
   frame = car = fix = None
-  metres, odometer = 0., []
+  meters, odometer = 0., []
 
   def driven_since(stamp_ns):
     index = bisect.bisect_left(odometer, (stamp_ns, 0.))
-    return metres - odometer[min(index, len(odometer) - 1)][1] if odometer else 0.
+    return meters - odometer[min(index, len(odometer) - 1)][1] if odometer else 0.
 
   for row in rows:
     if row['k'] == 'map':
@@ -33,9 +33,9 @@ def replay_route(rows, speed_source):
       fix = row if row['fix'] else fix
     elif row['k'] == 'cs':
       if car:
-        metres += car['v'] * (row['t'] - car['t']) / 1e9
+        meters += car['v'] * (row['t'] - car['t']) / 1e9
       car = row
-      odometer.append((row['t'], metres))
+      odometer.append((row['t'], meters))
     elif row['k'] == 'nav':
       # iOS publishes the matched junction distance back into this stream.
       text = row['text'] if is_phone(row) and row['src'] != 'phone:iphoneGoogleMaps' else None

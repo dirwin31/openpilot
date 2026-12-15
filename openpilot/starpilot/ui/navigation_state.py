@@ -4,8 +4,6 @@ import re
 
 from openpilot.starpilot.navigation.wire import is_iphone_navigation, is_phone_navigation
 
-from openpilot.starpilot.navigation.wire import is_iphone_navigation, is_phone_navigation
-
 ARRIVED_DISPLAY_M = 10.0   # this close to the final "arrive" maneuver, the card reads "Arrived"
 EXIT_NUMBER = re.compile(r'\bexits?\s+(\d{1,3}[A-Za-z]?(?:-[A-Za-z])?)\b', re.IGNORECASE)
 
