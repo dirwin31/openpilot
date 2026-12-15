@@ -460,6 +460,30 @@ def test_native_road_strips_match_numpy(monkeypatch, road_fill):
       np.testing.assert_allclose(_op_points(a), _op_points(b), atol=1e-4)
 
 
+@pytest.mark.parametrize('native', [True, False])
+def test_soft_ends_keep_only_the_rows_that_change_the_shape(monkeypatch, native):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  if not native:
+    monkeypatch.setattr(ber, '_native_strips', None)
+  elif ber._native_strips is None:
+    pytest.skip('the native ribbon helper is not built')
+  view = _curved_scene()
+  thin, _ = _layers(view)
+  view._cache.clear()
+  monkeypatch.setattr(ber, 'THIN_SOFT_ENDS', False)
+  full, _ = _layers(view)
+  thin_ops, full_ops = _draw_ops(thin.road + thin.lines), _draw_ops(full.road + full.lines)
+  assert [op[3] for op in thin_ops] == [op[3] for op in full_ops], 'the same strips in the same colours'
+  assert sum(op[2] for op in thin_ops) < sum(op[2] for op in full_ops), 'with fewer points'
+  for a, b in zip(thin_ops, full_ops, strict=True):
+    kept, every = _op_points(a).reshape(-1, 2, 2), _op_points(b).reshape(-1, 2, 2)
+    np.testing.assert_array_equal(kept[[0, -1]], every[[0, -1]])  # each strip starts and ends on the same rows
+    for side in (0, 1):  # every dropped row lies on the edge between the rows kept around it
+      x = every[:, side, 0]
+      inside = (x >= kept[0, side, 0]) & (x <= kept[-1, side, 0])
+      np.testing.assert_allclose(np.interp(x[inside], kept[:, side, 0], kept[:, side, 1]), every[inside, side, 1], atol=2e-3)
+
+
 def test_native_ground_triangles_match_numpy(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   if ber._native_ground is None:
