@@ -197,6 +197,28 @@ def test_each_line_ends_at_its_own_uncertainty_distance():
   assert bem.std_end(grid, np.zeros(grid.size)) == math.inf, 'all-zero stds (not filled) fall back'
 
 
+@pytest.mark.parametrize('fallback', [False, True])
+@pytest.mark.parametrize('map_edges', [True, False])
+def test_road_fill_ends_before_crossed_boundaries(monkeypatch, map_edges, fallback):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  if fallback:
+    monkeypatch.setattr(ber, '_native_strips', None)
+  view, _ = _renderer_with_scene()
+  view.road_fill = True
+  scene = view.scene
+  grid = scene.grid
+  # A bad extrapolation behind the car and a brief inversion ahead of it.
+  left = np.full_like(grid, -3.0)
+  left[(grid < -3) | ((grid >= 20) & (grid < 25))] = 4.0
+  scene.edges = [left, np.full_like(grid, 3.0)]
+  road = view._build_road(scene, view._reference(720.0, view.config.x_max), 60.0, (ber.OWN_ROAD, 255), map_edges)
+  points = np.concatenate([_op_points(op) for op in _draw_ops(road.road)])
+  assert -3 <= points[:, 0].min() <= 0
+  assert 15 < points[:, 0].max() < 20
+  assert np.all(points[::2, 1] < points[1::2, 1])
+  assert max(_op_points(op)[:, 0].max() for op in _draw_ops(road.lines)) > 25
+
+
 def test_far_lines_are_widened_to_a_minimum_pixel_width():
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   view, _ = _renderer_with_scene()
