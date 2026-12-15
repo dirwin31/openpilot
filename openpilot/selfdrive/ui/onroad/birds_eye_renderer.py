@@ -1171,6 +1171,25 @@ def _tile_pick(tile: _TileTriangles, shown: np.ndarray) -> tuple:
   return pick
 
 
+_tile_palettes: dict = {}  # (tile layer keys, id(colours), above) -> (colours, palette, deck flags, deck palette)
+
+
+def _tile_palette(keys: tuple, colours: dict, fallback, above: int) -> tuple:
+  """A tile's packed colors per layer key, which keys are bridge decks above level `above`, and their see-through
+  colors. The colours dict is rebuilt whenever the map's alpha changes, so a palette is kept until then."""
+  slot = (keys, id(colours), above)
+  held = _tile_palettes.get(slot)
+  if held is None or held[0] is not colours:
+    if len(_tile_palettes) >= 64:
+      _tile_palettes.clear()
+    palette = np.array([_packed_color(colours.get(key, fallback)) for key in keys], np.uint32)
+    alpha = (palette >> 24) * MAP_OVERPASS_ALPHA
+    see_through = (palette & 0xFFFFFF) | (alpha.astype(np.uint32) << 24)
+    over = np.array([key // MAP_DECK_KEY > above for key in keys], np.uint8)
+    held = _tile_palettes[slot] = (colours, palette, over, see_through)
+  return held[1:]
+
+
 def _on_screen(pixels: np.ndarray, index: np.ndarray, keys: np.ndarray, clip: tuple) -> tuple:
   """A triangle list (index: rows of pixels, three per triangle; keys parallel to it) less the triangles whose three
   corners are all past the same edge of clip (left, top, right, bottom): those cover no pixel inside it."""
@@ -3390,10 +3409,7 @@ class BirdsEyeRenderer(Widget):
         vertices, index, keys = _tile_pick(tile, shown)
         if not len(index):
           continue
-        palette = np.array([_packed_color(colours.get(key, fallback)) for key in tile.keys], np.uint32)
-        alpha = (palette >> 24) * MAP_OVERPASS_ALPHA
-        see_through = (palette & 0xFFFFFF) | (alpha.astype(np.uint32) << 24)
-        over = np.array([key // MAP_DECK_KEY > above for key in tile.keys], np.uint8)
+        palette, over, see_through = _tile_palette(tile.keys, colours, fallback, above)
         points, colors, deck_points, deck_colors = _native_map_tile(
           np.ascontiguousarray(vertices, np.float32), index, keys, ground.matrix @ car, clip, palette, over, see_through)
         if len(deck_points):
