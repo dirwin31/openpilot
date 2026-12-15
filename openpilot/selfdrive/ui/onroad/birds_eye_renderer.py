@@ -323,6 +323,7 @@ EDGE_MIN_PX = 3.5
 PATH_MIN_PX = 3.0
 WIDTH_REFERENCE_STEP = 8.0  # m of zoom per width reference: the minimum widths are sized for the zoom rounded up to it
 TAIL_STEP = 0.5             # m between rows in a ribbon's soft end
+THIN_SOFT_ENDS = True       # inside each constant-alpha strip of a soft end, keep only grid rows and its end rows
 SOFT_ENDS = False           # the path ends with a hard cut: it shows how far the car will go
 ROAD_SOFT_ENDS = True       # lane lines, edges and the road fill fade out where they end instead of cutting off
 ROAD_MIN_REACH = 55.0       # m: lane lines and edges reach at least this far (the model reports them when stopped),
@@ -2473,7 +2474,8 @@ class BirdsEyeRenderer(Widget):
         ok_b = np.isfinite(b)
         yb = np.interp(xs, grid[ok_b], b[ok_b]) if np.count_nonzero(ok_b) >= 2 else np.full(xs.shape, np.nan)
         road_ops = self._faded_strips(np.stack((xs, ya), axis=1), np.stack((xs, yb), axis=1), ok & np.isfinite(yb),
-                                      bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP), fill[0], fill[1] * self.opacity)
+                                      bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP), fill[0], fill[1] * self.opacity,
+                                      np.isin(xs, grid) if THIN_SOFT_ENDS else None)
     # Lines with the same rows (the usual case: one model frame, one end) share one ribbon pass.
     styles = self._line_styles(scene, map_edges)
     rows = [bem.line_rows(grid, line[0], min(reach, bem.std_end(grid, line[5])), start, TAIL_STEP, top) for line in styles]
@@ -2491,13 +2493,14 @@ class BirdsEyeRenderer(Widget):
       half = np.maximum(width_m[:, None], min_px[:, None] * bem.meters_per_pixel(xs, reference.view)[None, :]) / 2
       left, right = bem.ribbon_sides(centre, half, ok)
       groups = bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP)
+      joints = np.isin(xs, grid) if THIN_SOFT_ENDS else None
       for k, i in enumerate(members):
-        sides[i] = (left[k], right[k], ok[k], groups)
+        sides[i] = (left[k], right[k], ok[k], groups, joints)
     line_ops: list = []
     for i, line in enumerate(styles):
       if i in sides:
-        left, right, ok, groups = sides[i]
-        line_ops += self._faded_strips(left, right, ok, groups, line[3], line[4])
+        left, right, ok, groups, joints = sides[i]
+        line_ops += self._faded_strips(left, right, ok, groups, line[3], line[4], joints)
     return RoadDraw(road_ops, line_ops)
 
   def _native_road(self, scene, reference: Reference, reach: float, fill, pair, styles, start: float, top: float) -> RoadDraw:
@@ -2514,7 +2517,7 @@ class BirdsEyeRenderer(Widget):
       colours.append(rgb)
     depth = reference.view.matrix[3]
     points, item, first, count, alpha = _native_strips(grid, ribbons, start, TAIL_STEP, top, depth[0], depth[3],
-                                                       reference.view.focal, LINE_ALPHA_STEP, False)
+                                                       reference.view.focal, LINE_ALPHA_STEP, THIN_SOFT_ENDS)
     base, strip, road = points.ctypes.data, _raw.DrawTriangleStrip, 0 if pair else -1
     road_ops: list = []
     line_ops: list = []
@@ -2526,9 +2529,13 @@ class BirdsEyeRenderer(Widget):
     return RoadDraw(road_ops, line_ops)
 
   @staticmethod
-  def _faded_strips(left, right, valid, groups, rgb, alpha) -> list:
+  def _faded_strips(left, right, valid, groups, rgb, alpha, joints=None) -> list:
     """Strip ops for one ribbon: rows in the constant-alpha groups of its soft end (bem.alpha_groups), each split
-    at gaps."""
+    at gaps.
+
+    joints marks the rows on the model's grid. The soft end's rows between them (every TAIL_STEP, far away about a
+    pixel apart) lie on the straight chord between two grid rows, so inside one strip they add triangles but no
+    shape: only the rows where a strip starts or ends are kept there."""
     runs, colors = [], []
     for s, e, f in groups:
       if f * alpha < 1.0:
@@ -2537,6 +2544,14 @@ class BirdsEyeRenderer(Widget):
         if hi - lo >= 2:
           runs.append((lo, hi))
           colors.append((*rgb, f * alpha))
+    if joints is not None and runs:
+      keep = np.array(joints, dtype=bool)
+      for lo, hi in runs:
+        keep[lo] = keep[hi - 1] = True
+      if not keep.all():
+        at = np.cumsum(keep) - 1
+        runs = [(int(at[lo]), int(at[hi - 1]) + 1) for lo, hi in runs]
+        left, right = left[keep], right[keep]
     return _strips(bem.strip_points(left, right), runs, colors)
 
   # ---- path -------------------------------------------------------------------------------------
