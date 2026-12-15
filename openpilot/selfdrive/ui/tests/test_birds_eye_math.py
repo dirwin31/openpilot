@@ -428,6 +428,63 @@ def test_batched_shadows_keep_closed_rings_and_central_fan_in_car_order():
     np.testing.assert_allclose(_op_points(layers[-1]), outlines[-1], atol=1e-5)
 
 
+def _curved_scene():
+  """A curving road whose lines end at different distances, one with a gap and one fading out by its yStd."""
+  view, radar = _renderer_with_scene()
+  scene, grid = view.scene, view.scene.grid
+  bend = 0.002 * grid ** 2
+  scene.lanes = [lane + bend for lane in scene.lanes]
+  scene.edges = [edge + bend for edge in scene.edges]
+  scene.lanes[0][(grid > 20) & (grid < 30)] = np.nan
+  scene.lanes[3][grid > 70] = np.nan
+  scene.lane_ystds = [None, np.clip((grid - 40) / 30, 0, 2), None, None]
+  return view
+
+
+@pytest.mark.parametrize('road_fill', [True, False])
+def test_native_road_strips_match_numpy(monkeypatch, road_fill):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  if ber._native_strips is None:
+    pytest.skip('the native ribbon helper is not built')
+  view = _curved_scene()
+  view.road_fill = road_fill
+  native, _ = _layers(view)
+  view._cache.clear()
+  monkeypatch.setattr(ber, '_native_strips', None)
+  numpy, _ = _layers(view)
+  for mine, theirs in ((native.road, numpy.road), (native.lines, numpy.lines)):
+    mine, theirs = _draw_ops(mine), _draw_ops(theirs)
+    assert len(mine) == len(theirs) > 0 or not theirs
+    for a, b in zip(mine, theirs, strict=True):
+      assert a[0] is b[0] and a[2] == b[2] and a[3] is b[3], 'same call, point count and colour'
+      np.testing.assert_allclose(_op_points(a), _op_points(b), atol=1e-4)
+
+
+def test_native_ground_triangles_match_numpy(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  if ber._native_ground is None:
+    pytest.skip('the native ribbon helper is not built')
+  view = _curved_scene()
+  road, path = _layers(view)
+  ops = road.road + road.lines + path.strips + view._shadows([(30.0, 1.0, 0.1), (50.0, -3.0, 0.0)])
+  ground = bem.view_params(RECT, view.config, yaw=0.05)
+
+  def filled():
+    calls = []
+    cpu = SimpleNamespace(software=True, TRIANGLE_LIST=0, target_raylib=lambda: None,
+                          triangles=lambda points, colors, mode: calls.append((np.array(points), np.array(colors))))
+    monkeypatch.setattr(ber, 'rl', SimpleNamespace(cpu=cpu))
+    ber._run_ground(ops, ground)
+    return calls
+
+  native = filled()
+  monkeypatch.setattr(ber, '_native_ground', None)
+  numpy = filled()
+  assert len(native) == len(numpy) == 1, 'one fill for the whole ground'
+  np.testing.assert_allclose(native[0][0], numpy[0][0], atol=1e-3)
+  np.testing.assert_array_equal(native[0][1], numpy[0][1])
+
+
 def test_the_ego_tail_lights_follow_braking(monkeypatch):
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   view, _ = _renderer_with_scene()
