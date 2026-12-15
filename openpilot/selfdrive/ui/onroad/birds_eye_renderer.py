@@ -47,6 +47,10 @@ try:
   from openpilot.starpilot.ui.native._ribbon import ground_triangles as _native_ground, ribbon_strips as _native_strips
 except ImportError:
   _native_ground = _native_strips = None
+try:
+  from openpilot.starpilot.ui.native._ribbon import map_cells_shown as _native_cells_shown, map_tile_triangles as _native_map_tile
+except ImportError:
+  _native_cells_shown = _native_map_tile = None
 
 
 class _CColor(ctypes.Structure):
@@ -3375,6 +3379,29 @@ class BirdsEyeRenderer(Widget):
     for anchor, pose in placed:
       cells = anchor.drawn
       if not isinstance(cells, MapCells) or not len(cells.centres):
+        continue
+      if _native_map_tile is not None and clip is not None:
+        car = pose_matrix(*pose, lateral=lateral, turn=turn)
+        shown = _native_cells_shown(np.ascontiguousarray(cells.centres, np.float64), np.ascontiguousarray(cells.radii, np.float64),
+                                    (car[0, 0], car[0, 1], car[0, 3], car[1, 0], car[1, 1], car[1, 3]), x_max, MAP_BEHIND)
+        if shown is None:
+          continue
+        tile = _cells_triangles(cells)
+        vertices, index, keys = _tile_pick(tile, shown)
+        if not len(index):
+          continue
+        palette = np.array([_packed_color(colours.get(key, fallback)) for key in tile.keys], np.uint32)
+        alpha = (palette >> 24) * MAP_OVERPASS_ALPHA
+        see_through = (palette & 0xFFFFFF) | (alpha.astype(np.uint32) << 24)
+        over = np.array([key // MAP_DECK_KEY > above for key in tile.keys], np.uint8)
+        points, colors, deck_points, deck_colors = _native_map_tile(
+          np.ascontiguousarray(vertices, np.float32), index, keys, ground.matrix @ car, clip, palette, over, see_through)
+        if len(deck_points):
+          decks.points.append(deck_points)
+          decks.colors.append(deck_colors)
+        if len(points):
+          fill.points.append(points)
+          fill.colors.append(colors)
         continue
       x, y = to_car(cells.centres, *pose, lateral, turn).T
       r = cells.radii

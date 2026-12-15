@@ -1089,3 +1089,40 @@ def test_map_triangles_wholly_past_one_edge_of_the_clip_are_left_out():
   inside = index[:3]
   same, _ = ber._on_screen(pixels[:3], inside, keys[:3], (0.0, 0.0, 100.0, 100.0))
   assert same is inside, 'nothing to drop: the list is passed through'
+
+
+def test_native_map_tiles_match_numpy():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
+  if ber._native_map_tile is None:
+    pytest.skip('native module not built for this platform')
+  rng = np.random.default_rng(3)
+  centres, radii = rng.uniform(-400, 400, (300, 2)), rng.uniform(5, 40, 300)
+  pose, x_max = (12.0, -30.0, 0.4), 90.0
+  car = pose_matrix(*pose, lateral=0.7, turn=0.01)
+  shown = ber._native_cells_shown(centres, radii, (car[0, 0], car[0, 1], car[0, 3], car[1, 0], car[1, 1], car[1, 3]),
+                                  x_max, ber.MAP_BEHIND)
+  x, y = to_car(centres, *pose, 0.7, 0.01).T
+  expected = (x > -ber.MAP_BEHIND - radii) & (x < x_max + radii) & (np.abs(y) < ber.MAP_BEHIND + x_max * 0.9 + radii)
+  assert shown is not None and shown.dtype == bool and np.array_equal(shown, expected)
+
+  view = bem.view_params(RECT)
+  vertices = rng.uniform(-60, 160, (400, 2)).astype(np.float32)
+  index = rng.integers(0, 400, 900).astype(np.intp)
+  keys = np.repeat(rng.integers(0, 3, 300), 3).astype(np.int16)
+  palette = np.array([0xff0000ff, 0x8000ff00, 0x40ff0000], np.uint32)
+  see_through = palette ^ 0x10000000
+  over = np.array([0, 1, 0], np.uint8)
+  clip = (RECT.x, bem.far_edge_y(RECT, bem.DEFAULT_CONFIG), RECT.x + RECT.width, RECT.y + RECT.height)
+  matrix = view.matrix @ car
+  points, colors, deck_points, deck_colors = ber._native_map_tile(vertices, index, keys, matrix, clip, palette, over, see_through)
+  pixels = ber._ground_screen(matrix, vertices)
+  kept, kept_keys = ber._on_screen(pixels, index, keys, clip)
+  deck = over[kept_keys].astype(bool)
+  assert 0 < len(points) and 0 < len(deck_points) and len(kept) < len(index)
+  assert np.array_equal(points, pixels[kept[~deck]].astype(np.float32)) and np.array_equal(colors, palette[kept_keys[~deck]])
+  assert np.array_equal(deck_points, pixels[kept[deck]].astype(np.float32))
+  assert np.array_equal(deck_colors, see_through[kept_keys[deck]])
+  far = np.ascontiguousarray(centres + 1e5)
+  assert ber._native_cells_shown(far, radii, (car[0, 0], car[0, 1], car[0, 3], car[1, 0], car[1, 1], car[1, 3]),
+                                 x_max, ber.MAP_BEHIND) is None, 'no cell in view'

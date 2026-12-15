@@ -740,3 +740,107 @@ def ground_triangles(const float[:, ::1] world, const double[:, ::1] matrix, con
         v += 3
       ends[i] = v
   return points_array, colors_array, ends_array
+
+
+# ---- bird's-eye map tiles ----------------------------------------------------------------------
+# A map tile's road ribbons for the software renderer (birds_eye_renderer._map_tiles_cpu), in the NumPy path's order
+# and arithmetic (to_car, _ground_screen, _on_screen): which cells are in view, then the triangles of those cells
+# through the camera, those wholly past one edge of the ground pass's scissor left out, with each one's color.
+
+from libc.math cimport fabs
+
+
+@boundscheck(False)
+@wraparound(False)
+def map_cells_shown(const double[:, ::1] centres, const double[::1] radii, car, double x_max, double behind):
+  """Which of a tile's cells (centre, radius) are in view, as _map_tiles_cpu decides; car: the tile's to_car
+  transform as (m00, m01, m03, m10, m11, m13). Returns a bool array, or None when none is."""
+  cdef Py_ssize_t cells = centres.shape[0], i
+  cdef double c00, c01, c03, c10, c11, c13, x, y, reach, wide = behind + x_max * 0.9
+  cdef bint any_shown = False
+  if radii.shape[0] != cells or centres.shape[1] != 2:
+    raise ValueError("Map cells must match")
+  c00, c01, c03, c10, c11, c13 = car
+  shown_array = np.empty(cells, dtype=np.bool_)
+  cdef unsigned char[::1] shown = shown_array.view(np.uint8)
+  with nogil:
+    for i in range(cells):
+      x = centres[i, 0] * c00 + centres[i, 1] * c01 + c03
+      y = centres[i, 0] * c10 + centres[i, 1] * c11 + c13
+      reach = radii[i]
+      shown[i] = (x > -behind - reach) and (x < x_max + reach) and (fabs(y) < wide + reach)
+      any_shown = any_shown or shown[i]
+  return shown_array if any_shown else None
+
+
+@boundscheck(False)
+@wraparound(False)
+def map_tile_triangles(const float[:, ::1] vertices, const Py_ssize_t[::1] index, const short[::1] key,
+                       const double[:, ::1] matrix, clip, const unsigned int[::1] palette, const unsigned char[::1] deck,
+                       const unsigned int[::1] deck_palette):
+  """The triangle list of a tile's cells in view (index: rows of vertices, three per triangle; key: the color of
+  each entry) through a camera matrix (4x4, as _ground_screen takes it), less the triangles wholly past one edge of
+  clip (left, top, right, bottom). Triangles of a key with deck set go to the second list, colored from deck_palette.
+  Returns (points (M, 2) float32, colors (M,) uint32, deck points, deck colors)."""
+  cdef Py_ssize_t n = vertices.shape[0], entries = index.shape[0], keys = palette.shape[0]
+  cdef Py_ssize_t i, j, t, a, fills = 0, decks = 0
+  cdef double x, y, z, left, top, right, bottom
+  cdef double m00, m01, m03, m10, m11, m13, m30, m31, m33
+  cdef unsigned char code, all_codes
+  cdef short k
+  if vertices.shape[1] != 2 or key.shape[0] != entries or entries % 3 or matrix.shape[0] != 4 or \
+     matrix.shape[1] != 4 or deck.shape[0] != keys or deck_palette.shape[0] != keys:
+    raise ValueError("Map tile arrays must match")
+  for i in range(entries):
+    if index[i] < 0 or index[i] >= n or key[i] < 0 or key[i] >= keys:
+      raise ValueError("Map tile triangle outside its tile")
+  left, top, right, bottom = clip
+  m00, m01, m03 = matrix[0, 0], matrix[0, 1], matrix[0, 3]
+  m10, m11, m13 = matrix[1, 0], matrix[1, 1], matrix[1, 3]
+  m30, m31, m33 = matrix[3, 0], matrix[3, 1], matrix[3, 3]
+  pixels_array = np.empty((n, 2), dtype=np.float64)
+  codes_array = np.empty(n, dtype=np.uint8)
+  points_array = np.empty((entries, 2), dtype=np.float32)
+  colors_array = np.empty(entries, dtype=np.uint32)
+  deck_points_array = np.empty((entries, 2), dtype=np.float32)
+  deck_colors_array = np.empty(entries, dtype=np.uint32)
+  cdef double[:, ::1] px = pixels_array
+  cdef unsigned char[::1] codes = codes_array
+  cdef float[:, ::1] out = points_array
+  cdef unsigned int[::1] out_colors = colors_array
+  cdef float[:, ::1] deck_out = deck_points_array
+  cdef unsigned int[::1] deck_colors = deck_colors_array
+  with nogil:
+    for i in range(n):
+      x, y = vertices[i, 0], vertices[i, 1]
+      z = x * m30 + y * m31 + m33
+      if z < GROUND_NEAR_DEPTH:
+        z = GROUND_NEAR_DEPTH
+      px[i, 0] = (x * m00 + y * m01 + m03) / z
+      px[i, 1] = (x * m10 + y * m11 + m13) / z
+      code = 0
+      if px[i, 0] < left:
+        code |= 1
+      if px[i, 0] > right:
+        code |= 2
+      if px[i, 1] < top:
+        code |= 4
+      if px[i, 1] > bottom:
+        code |= 8
+      codes[i] = code
+    for t in range(0, entries, 3):
+      all_codes = codes[index[t]] & codes[index[t + 1]] & codes[index[t + 2]]
+      if all_codes:
+        continue
+      for j in range(3):
+        a = index[t + j]
+        k = key[t + j]
+        if deck[k]:
+          deck_out[decks, 0], deck_out[decks, 1] = <float>px[a, 0], <float>px[a, 1]
+          deck_colors[decks] = deck_palette[k]
+          decks += 1
+        else:
+          out[fills, 0], out[fills, 1] = <float>px[a, 0], <float>px[a, 1]
+          out_colors[fills] = palette[k]
+          fills += 1
+  return points_array[:fills], colors_array[:fills], deck_points_array[:decks], deck_colors_array[:decks]
