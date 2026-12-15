@@ -116,6 +116,7 @@ class TestSettingsManifest(unittest.TestCase):
       _clean=lambda: None,
       _context=lambda _page: SimpleNamespace(cp=SimpleNamespace(carFingerprint="TESLA_MODEL_Y"), cp_raw=b"cp"),
       _state=lambda page, _ctx: states[page],
+      _state_marks=lambda page, _ctx: (states[page], frozenset(), {}, False, frozenset()),
     )
     result = namespace["page"](owner, "hub", "session", b"generation")
     self.assertIn("manifest", result)
