@@ -314,3 +314,334 @@ def shade_pip(const float[:, :] luma, const float[:, :] cb, const float[:, :] cr
           out[y,x,c] = <unsigned char>lrintf(a * fminf(1, fmaxf(0, value)))
         out[y,x,3] = <unsigned char>lrintf(a)
   return pixels
+
+
+# ---- bird's-eye ground ribbons ---------------------------------------------------------------------
+# The lane lines, road edges and road fill of the bird's-eye view (birds_eye_renderer._build_road), and the triangle
+# lists the software renderer fills them with (_run_ground). Each step repeats its NumPy original operation for
+# operation in double precision (bem.line_rows, bem.ribbon_sides, bem.taper, bem.alpha_groups, _faded_strips,
+# _ground_screen), so the native and NumPy paths give the same ops.
+
+from libc.math cimport NAN, ceil, floor, sqrt
+from libc.stdlib cimport free, malloc
+
+cdef double GROUND_NEAR_DEPTH = 0.5
+cdef Py_ssize_t SPARE_ROWS = 64  # room past the grid's rows for a soft end's rows (at most 12 m / step)
+
+
+cdef inline double np_interp(double x, const double* xp, const double* fp, Py_ssize_t n) noexcept nogil:
+  """np.interp for one x over n >= 1 increasing xp."""
+  cdef Py_ssize_t lo, hi, mid
+  cdef double slope, value
+  if x > xp[n - 1]:
+    return fp[n - 1]
+  if x < xp[0]:
+    return fp[0]
+  if x == xp[n - 1]:
+    return fp[n - 1]
+  lo, hi = 0, n - 1
+  while hi - lo > 1:
+    mid = (lo + hi) >> 1
+    if xp[mid] <= x:
+      lo = mid
+    else:
+      hi = mid
+  if xp[lo] == x:
+    return fp[lo]
+  slope = (fp[lo + 1] - fp[lo]) / (xp[lo + 1] - xp[lo])
+  value = slope * (x - xp[lo]) + fp[lo]
+  if value != value:
+    value = slope * (x - xp[lo + 1]) + fp[lo + 1]
+    if value != value and fp[lo] == fp[lo + 1]:
+      value = fp[lo]
+  return value
+
+
+cdef inline bint on_grid(double x, const double* grid, Py_ssize_t n) noexcept nogil:
+  """x is one of the grid's rows exactly."""
+  cdef Py_ssize_t lo = 0, hi = n - 1, mid
+  if x < grid[0] or x > grid[n - 1]:
+    return False
+  while hi - lo > 1:
+    mid = (lo + hi) >> 1
+    if grid[mid] <= x:
+      lo = mid
+    else:
+      hi = mid
+  return grid[lo] == x or grid[hi] == x
+
+
+cdef struct Rows:
+  Py_ssize_t rows, runs
+  double* xs
+  double* lx
+  double* ly
+  double* rx
+  double* ry
+  unsigned char* keep
+  Py_ssize_t* run_lo
+  Py_ssize_t* run_hi
+  double* run_alpha
+
+
+cdef Py_ssize_t ribbon_rows(Rows* o, const double* grid, Py_ssize_t G, const double* a, const double* b, bint pair,
+                            double end, double start, double step, double top, double width, double min_px,
+                            double depth_x, double depth_c, double focal, double alpha, double alpha_step, bint thin,
+                            double* scratch) noexcept nogil:
+  """One ribbon's rows, sides and strips into o (sized for G + SPARE_ROWS rows); returns the rows kept, 0 for none.
+  pair: a and b are its two sides (the road fill); otherwise a is a centreline, widened to max(width, min_px pixels of
+  the reference view) about its tangent. scratch holds 8 * (G + SPARE_ROWS) doubles; o's arrays of run ends and keep
+  flags are twice that many entries long, the second halves scratch too."""
+  cdef Py_ssize_t n_ok = 0, n_b = 0, i, k, r, rows, fades, g, groups = 0, s, e, lo, runs = 0, kept
+  cdef double first, fade, stop, delta, d, half, tx, ty, norm, low, high, prev
+  cdef bint has_fwd, has_bwd
+  cdef Py_ssize_t R = G + SPARE_ROWS
+  cdef double* gx = scratch
+  cdef double* gy = scratch + R
+  cdef double* bx = scratch + 2 * R
+  cdef double* by = scratch + 3 * R
+  cdef double* okf = scratch + 4 * R
+  cdef double* ya = scratch + 5 * R
+  cdef double* taper = scratch + 6 * R
+  cdef double* group = scratch + 7 * R  # each group's alpha
+  cdef Py_ssize_t* group_s = <Py_ssize_t*>o.run_lo + R  # spare halves of the run arrays (sized 2 R)
+  cdef Py_ssize_t* group_e = <Py_ssize_t*>o.run_hi + R
+  cdef unsigned char* valid = o.keep + R
+  o.rows = o.runs = 0
+  # bem.line_rows: the rows that are finite (for the road fill, where both sides are)
+  for i in range(G):
+    okf[i] = 1.0 if (isfinite(a[i]) and (not pair or isfinite(b[i]))) else 0.0
+    if okf[i] > 0:
+      gx[n_ok] = grid[i]
+      gy[n_ok] = a[i]
+      n_ok += 1
+    if pair and isfinite(b[i]):
+      bx[n_b] = grid[i]
+      by[n_b] = b[i]
+      n_b += 1
+  if n_ok < 2:
+    return 0
+  end = min(end, gx[n_ok - 1])
+  first = gx[0]
+  if end - first < 1e-3:
+    return 0
+  if end >= grid[G - 1] - 1e-6:
+    fade = 0.0
+  else:  # bem.end_fade_length
+    d = end - max(start, first)
+    fade = max(0.0, min(min(max(0.25 * d, 4.0), 12.0), d))
+  if end - fade >= top:
+    fade = 0.0
+  rows = 0
+  stop = end - fade
+  for i in range(G):
+    if grid[i] >= first and grid[i] < stop:
+      o.xs[rows] = grid[i]
+      rows += 1
+  # np.arange(end - fade, end, step): its length, and its values as NumPy fills them
+  fades = <Py_ssize_t>ceil((end - stop) / step)
+  if fades > R - rows - 1:
+    fades = R - rows - 1
+  delta = (stop + step) - stop
+  for k in range(fades):
+    o.xs[rows] = stop if k == 0 else (stop + step if k == 1 else stop + k * delta)
+    rows += 1
+  o.xs[rows] = end
+  rows += 1
+  for r in range(rows):
+    ya[r] = np_interp(o.xs[r], gx, gy, n_ok)
+    valid[r] = np_interp(o.xs[r], grid, okf, G) > 0.999
+    if pair:
+      o.lx[r], o.ly[r], o.rx[r] = o.xs[r], ya[r], o.xs[r]
+      o.ry[r] = np_interp(o.xs[r], bx, by, n_b) if n_b >= 2 else NAN
+      valid[r] = valid[r] and isfinite(o.ry[r])
+  if not pair:  # bem.ribbon_sides over the centreline (xs, ya)
+    for r in range(rows):
+      half = max(width, min_px * max(depth_x * o.xs[r] + depth_c, GROUND_NEAR_DEPTH) / focal) / 2
+      has_fwd = r + 1 < rows and valid[r + 1] and valid[r]
+      has_bwd = r > 0 and valid[r] and valid[r - 1]
+      if has_fwd and has_bwd:
+        tx = ((o.xs[r + 1] - o.xs[r]) + (o.xs[r] - o.xs[r - 1])) / 2
+        ty = ((ya[r + 1] - ya[r]) + (ya[r] - ya[r - 1])) / 2
+      elif has_fwd:
+        tx, ty = o.xs[r + 1] - o.xs[r], ya[r + 1] - ya[r]
+      elif r > 0:
+        tx, ty = o.xs[r] - o.xs[r - 1], ya[r] - ya[r - 1]
+      else:
+        tx, ty = 0.0, 0.0
+      norm = sqrt(tx * tx + ty * ty)
+      if norm < 1e-6:
+        norm = 1.0
+      half = half / norm
+      o.lx[r], o.ly[r] = o.xs[r] + ty * half, ya[r] + -tx * half
+      o.rx[r], o.ry[r] = o.xs[r] - ty * half, ya[r] - -tx * half
+  # bem.taper, then bem.alpha_groups: segments binned by alpha_step, each group at the middle of its range
+  for r in range(rows):
+    if fade <= 1e-6:
+      taper[r] = 1.0 if o.xs[r] <= end else 0.0
+    else:
+      taper[r] = min(max((end - o.xs[r]) / fade, 0.0), 1.0)
+  for i in range(rows - 1):
+    d = (taper[i] + taper[i + 1]) / 2
+    if i == 0 or floor(d / alpha_step) != floor(prev / alpha_step):
+      group_s[groups] = i
+      groups += 1
+    prev = d
+  for g in range(groups):
+    s = group_s[g]
+    e = group_s[g + 1] if g + 1 < groups else rows - 1
+    low = high = (taper[s] + taper[s + 1]) / 2
+    for i in range(s, e):
+      d = (taper[i] + taper[i + 1]) / 2
+      low = min(low, d)
+      high = max(high, d)
+    group[g] = (low + high) / 2
+    group_e[g] = e + 1
+  # _faded_strips: each group's rows split at gaps; runs of two rows or more
+  for g in range(groups):
+    if group[g] * alpha < 1.0:
+      continue
+    i, e = group_s[g], group_e[g]
+    while i < e:
+      if not valid[i]:
+        i += 1
+        continue
+      lo = i
+      while i < e and valid[i]:
+        i += 1
+      if i - lo >= 2:
+        o.run_lo[runs], o.run_hi[runs], o.run_alpha[runs] = lo, i, group[g] * alpha
+        runs += 1
+  o.rows, o.runs = rows, runs
+  if not runs:
+    return 0
+  # Inside one strip, a soft end's rows between two grid rows lie on the straight chord between them: they add
+  # triangles but no shape, so with thin only grid rows and the rows a strip starts or ends on are kept.
+  kept = 0
+  for r in range(rows):
+    o.keep[r] = (not thin) or on_grid(o.xs[r], grid, G)
+  for k in range(runs):
+    o.keep[o.run_lo[k]] = o.keep[o.run_hi[k] - 1] = 1
+  for r in range(rows):
+    kept += o.keep[r]
+  return kept
+
+
+@boundscheck(False)
+@wraparound(False)
+def ribbon_strips(grid, ribbons, double start, double step, double top, double depth_x, double depth_c, double focal,
+                  double alpha_step, bint thin):
+  """The strips of a list of ribbons on the bird's-eye grid, in order: ribbons are (a, b, end, width, min_px, alpha),
+  with b None for a centreline a widened to max(width, min_px pixels) (a lane line or road edge), or the road fill's
+  two sides a and b (width and min_px unused). Pixels are measured on the reference view: depth_x * x + depth_c is
+  the ground's depth at x, focal its focal length.
+
+  Returns (points (P, 2) float32 in meters: every ribbon's [L0, R0, L1, R1, ..] rows one after another; and per strip
+  its ribbon, first point, point count and alpha)."""
+  cdef const double[::1] g = np.ascontiguousarray(grid, dtype=np.float64)
+  cdef Py_ssize_t G = g.shape[0], R = G + SPARE_ROWS, n = len(ribbons), item, r, k, kept, total = 0, strips = 0, at
+  cdef const double[::1] sa
+  cdef const double[::1] sb
+  cdef Rows o
+  if G < 2:
+    raise ValueError("The grid needs two rows")
+  cdef double* scratch = <double*>malloc(sizeof(double) * (14 * R))
+  cdef unsigned char* keep = <unsigned char*>malloc(2 * R)
+  cdef Py_ssize_t* lo = <Py_ssize_t*>malloc(sizeof(Py_ssize_t) * 2 * R)
+  cdef Py_ssize_t* hi = <Py_ssize_t*>malloc(sizeof(Py_ssize_t) * 2 * R)
+  cdef Py_ssize_t* pos = <Py_ssize_t*>malloc(sizeof(Py_ssize_t) * R)
+  pieces, items, firsts, counts, alphas = [], [], [], [], []
+  cdef float[:, ::1] out
+  try:
+    if scratch == NULL or keep == NULL or lo == NULL or hi == NULL or pos == NULL:
+      raise MemoryError()
+    o.xs, o.lx, o.ly, o.rx, o.ry = scratch + 8 * R, scratch + 9 * R, scratch + 10 * R, scratch + 11 * R, scratch + 12 * R
+    o.keep, o.run_lo, o.run_hi, o.run_alpha = keep, lo, hi, scratch + 13 * R
+    for item in range(n):
+      a, b, end, width, min_px, alpha = ribbons[item]
+      sa = np.ascontiguousarray(a, dtype=np.float64)
+      sb = sa if b is None else np.ascontiguousarray(b, dtype=np.float64)
+      if sa.shape[0] != G or sb.shape[0] != G:
+        raise ValueError("Ribbon sides must be sampled on the grid")
+      kept = ribbon_rows(&o, &g[0], G, &sa[0], &sb[0], b is not None, end, start, step, top, width, min_px, depth_x,
+                         depth_c, focal, alpha, alpha_step, thin, scratch)
+      if not kept:
+        continue
+      points = np.empty((2 * kept, 2), dtype=np.float32)
+      out = points
+      k = 0
+      for r in range(o.rows):
+        pos[r] = k
+        if o.keep[r]:
+          out[2 * k, 0], out[2 * k, 1] = <float>o.lx[r], <float>o.ly[r]
+          out[2 * k + 1, 0], out[2 * k + 1, 1] = <float>o.rx[r], <float>o.ry[r]
+          k += 1
+      for r in range(o.runs):
+        at = pos[o.run_lo[r]]
+        items.append(item)
+        firsts.append(total + 2 * at)
+        counts.append(2 * (pos[o.run_hi[r] - 1] - at + 1))
+        alphas.append(o.run_alpha[r])
+      pieces.append(points)
+      total += 2 * kept
+  finally:
+    free(scratch)
+    free(keep)
+    free(lo)
+    free(hi)
+    free(pos)
+  points = np.concatenate(pieces) if pieces else np.empty((0, 2), dtype=np.float32)
+  return (points, np.asarray(items, dtype=np.intp), np.asarray(firsts, dtype=np.intp), np.asarray(counts, dtype=np.intp),
+          np.asarray(alphas, dtype=np.float64))
+
+
+@boundscheck(False)
+@wraparound(False)
+def ground_triangles(const float[:, ::1] world, const double[:, ::1] matrix, const Py_ssize_t[::1] starts,
+                     const Py_ssize_t[::1] counts, const unsigned char[::1] strips, const unsigned int[::1] colors):
+  """The software renderer's ground triangles (_run_ground): ground points (N, 2) in meters through a camera matrix
+  (4x4, as view.matrix) to pixels, clamped at the near plane, and each strip or fan (its first point and point count
+  among them) as a triangle list with its packed ABGR on every vertex. Returns (points (M, 2) float32, colors (M,)
+  uint32, ends (ops,): where each op's vertices end)."""
+  cdef Py_ssize_t n = world.shape[0], ops = starts.shape[0], i, t, v = 0, total = 0, start, count, a, b, c
+  cdef double m00, m01, m03, m10, m11, m13, m30, m31, m33, x, y, z
+  if matrix.shape[0] != 4 or matrix.shape[1] != 4 or counts.shape[0] != ops or strips.shape[0] != ops or colors.shape[0] != ops:
+    raise ValueError("Ground ops must match")
+  for i in range(ops):
+    if starts[i] < 0 or counts[i] < 0 or starts[i] + counts[i] > n:
+      raise ValueError("Ground op outside its points")
+    if counts[i] >= 3:
+      total += 3 * (counts[i] - 2)
+  m00, m01, m03 = matrix[0, 0], matrix[0, 1], matrix[0, 3]
+  m10, m11, m13 = matrix[1, 0], matrix[1, 1], matrix[1, 3]
+  m30, m31, m33 = matrix[3, 0], matrix[3, 1], matrix[3, 3]
+  pixels_array = np.empty((n, 2), dtype=np.float64)
+  points_array = np.empty((total, 2), dtype=np.float32)
+  colors_array = np.empty(total, dtype=np.uint32)
+  ends_array = np.empty(ops, dtype=np.intp)
+  cdef double[:, ::1] pixels = pixels_array
+  cdef float[:, ::1] out = points_array
+  cdef unsigned int[::1] out_colors = colors_array
+  cdef Py_ssize_t[::1] ends = ends_array
+  with nogil:
+    for i in range(n):
+      x, y = world[i, 0], world[i, 1]
+      z = x * m30 + y * m31 + m33
+      if z < GROUND_NEAR_DEPTH:
+        z = GROUND_NEAR_DEPTH
+      pixels[i, 0] = (x * m00 + y * m01 + m03) / z
+      pixels[i, 1] = (x * m10 + y * m11 + m13) / z
+    for i in range(ops):
+      start, count = starts[i], counts[i]
+      for t in range(count - 2 if count >= 3 else 0):
+        if strips[i]:
+          a, b, c = start + t, start + t + 1, start + t + 2
+        else:
+          a, b, c = start, start + t + 1, start + t + 2
+        out[v, 0], out[v, 1] = <float>pixels[a, 0], <float>pixels[a, 1]
+        out[v + 1, 0], out[v + 1, 1] = <float>pixels[b, 0], <float>pixels[b, 1]
+        out[v + 2, 0], out[v + 2, 1] = <float>pixels[c, 0], <float>pixels[c, 1]
+        out_colors[v] = out_colors[v + 1] = out_colors[v + 2] = colors[i]
+        v += 3
+      ends[i] = v
+  return points_array, colors_array, ends_array

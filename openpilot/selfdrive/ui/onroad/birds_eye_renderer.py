@@ -42,6 +42,12 @@ from openpilot.starpilot.ui.raylib import native_library_path, rl
 from openpilot.system.ui.lib.shader_polygon import Gradient
 from openpilot.system.ui.widgets import Widget
 
+try:
+  # The road's ribbons and the ground's triangle lists in one native pass each; the NumPy below is the fallback.
+  from openpilot.starpilot.ui.native._ribbon import ground_triangles as _native_ground, ribbon_strips as _native_strips
+except ImportError:
+  _native_ground = _native_strips = None
+
 
 class _CColor(ctypes.Structure):
   _fields_ = [(channel, ctypes.c_ubyte) for channel in "rgba"]
@@ -1036,6 +1042,9 @@ def _run_ground(ops, view: bem.ViewParams) -> None:
       starts.append(rows)
       sources.append(np.frombuffer(pointer, dtype=np.float32, count=2 * op[2]).reshape(-1, 2))
       rows += op[2]
+  if _native_ground is not None:
+    _fill_ground(ops, starts, np.concatenate(sources) if sources else np.empty((0, 2), np.float32), view)
+    return
   pixels = _ground_screen(view.matrix, np.concatenate(sources)) if sources else np.empty((0, 2))
   other: list = []
   fill = _CpuFill()
@@ -1053,6 +1062,45 @@ def _run_ground(ops, view: bem.ViewParams) -> None:
     if start is not None:
       fill.add(pixels[start:start + op[2]], function is strip, op[3])
   fill.flush()
+  if other:
+    with _software_ground(view):
+      _run(other)
+
+
+def _fill_ground(ops, starts: list, world: np.ndarray, view: bem.ViewParams) -> None:
+  """_run_ground's fill with every strip and fan projected and triangulated in one native pass: the triangles of
+  consecutive ops are filled in one call, and other ops replay through the ground camera between them, in order."""
+  strip, fan = _raw.DrawTriangleStrip, _raw.DrawTriangleFan
+  drawn = [(op, start) for op, start in zip(ops, starts, strict=True) if start is not None]
+  points, colors, ends = _native_ground(
+    np.ascontiguousarray(world, dtype=np.float32), np.ascontiguousarray(view.matrix, dtype=np.float64),
+    np.array([start for _, start in drawn], dtype=np.intp), np.array([op[2] for op, _ in drawn], dtype=np.intp),
+    np.array([op[0] is strip for op, _ in drawn], dtype=np.uint8),
+    np.array([_packed_color(op[3]) for op, _ in drawn], dtype=np.uint32))
+  ends = ends.tolist()
+  lo = hi = 0  # the vertices waiting to be filled
+  other: list = []
+  k = 0
+  for op, start in zip(ops, starts, strict=True):
+    function = op[0]
+    if function is not strip and function is not fan:
+      if function is not _keep:
+        other.append(op)
+      continue
+    if other:
+      if hi > lo:
+        rl.cpu.target_raylib()
+        rl.cpu.triangles(points[lo:hi], colors[lo:hi], rl.cpu.TRIANGLE_LIST)
+        lo = hi
+      with _software_ground(view):
+        _run(other)
+      other = []
+    if start is not None:
+      hi = ends[k]
+      k += 1
+  if hi > lo:
+    rl.cpu.target_raylib()
+    rl.cpu.triangles(points[lo:hi], colors[lo:hi], rl.cpu.TRIANGLE_LIST)
   if other:
     with _software_ground(view):
       _run(other)
@@ -2414,6 +2462,8 @@ class BirdsEyeRenderer(Widget):
     start, top = self.config.x_min, reference.view.x_max if SOFT_ENDS or ROAD_SOFT_ENDS else -math.inf
     road_ops: list = []
     pair = self._road_pair(scene, fill, map_edges)
+    if _native_strips is not None:
+      return self._native_road(scene, reference, reach, fill, pair, self._line_styles(scene, map_edges), start, top)
     if pair:
       (a, a_std), (b, b_std) = pair
       end = min(reach, bem.std_end(grid, a_std), bem.std_end(grid, b_std))
@@ -2448,6 +2498,31 @@ class BirdsEyeRenderer(Widget):
       if i in sides:
         left, right, ok, groups = sides[i]
         line_ops += self._faded_strips(left, right, ok, groups, line[3], line[4])
+    return RoadDraw(road_ops, line_ops)
+
+  def _native_road(self, scene, reference: Reference, reach: float, fill, pair, styles, start: float, top: float) -> RoadDraw:
+    """_build_road's ops from one native pass (_ribbon.ribbon_strips): the same rows, sides, soft-end groups and
+    strips, all in one shared point buffer."""
+    grid = scene.grid
+    ribbons, colours = [], []
+    if pair:
+      (a, a_std), (b, b_std) = pair
+      ribbons.append((a, b, min(reach, bem.std_end(grid, a_std), bem.std_end(grid, b_std)), 0.0, 0.0, fill[1] * self.opacity))
+      colours.append(fill[0])
+    for offsets, width, min_px, rgb, alpha, ystd in styles:
+      ribbons.append((offsets, None, min(reach, bem.std_end(grid, ystd)), width, min_px, alpha))
+      colours.append(rgb)
+    depth = reference.view.matrix[3]
+    points, item, first, count, alpha = _native_strips(grid, ribbons, start, TAIL_STEP, top, depth[0], depth[3],
+                                                       reference.view.focal, LINE_ALPHA_STEP, False)
+    base, strip, road = points.ctypes.data, _raw.DrawTriangleStrip, 0 if pair else -1
+    road_ops: list = []
+    line_ops: list = []
+    for i, f, n, a in zip(item.tolist(), first.tolist(), count.tolist(), alpha.tolist(), strict=True):
+      (road_ops if i == road else line_ops).append((strip, base + 8 * f, n, _ccolor((*colours[i], a))))
+    for ops in (road_ops, line_ops):
+      if ops:
+        ops.append((_keep, points))
     return RoadDraw(road_ops, line_ops)
 
   @staticmethod
