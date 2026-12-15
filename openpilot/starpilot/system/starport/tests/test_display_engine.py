@@ -381,6 +381,7 @@ def test_reset_turns_second_rectangles_off_before_their_pipes():
   engine = object.__new__(de.DisplayEngine)
   engine.second_rects, engine.video_planes, engine.rgb_planes = {4: 14}, [1], [4, 6]
   engine.crtc, engine.connector, engine._fence = 7, 8, -1
+  engine._active, engine._shown = True, {4, 14}
   commits = []
   engine._commit = lambda items, flags: commits.append({obj for obj, *_ in items}) or 0
   engine.reset()
@@ -526,3 +527,61 @@ def test_the_ui_plane_shows_raylibs_rows_upside_down_inside_uneven_margins():
   shown = ui[::-1]  # what the plane shows
   assert list(shown[1:5, 1, 0]) == [3, 2, 1, 0] and (shown[0, :, 0] == 9).all() and (shown[5:, :, 0] == 9).all()
   assert (shown[1:5, 0, 0] == 9).all() and (shown[1:5, 7:, 0] == 9).all()
+
+
+def test_writeback_acquires_display_state_without_requesting_a_display_fence():
+  from unittest.mock import Mock
+  engine = object.__new__(de.DisplayEngine)
+  engine._lib = Mock()
+  engine._lib.drmModeAtomicCommit.return_value = 0
+  engine._master = 10
+  engine._display_locks = [(109, de._OBJ_CRTC, "OUT_FENCE_PTR", 0)]
+  engine._prop = lambda obj, kind, name: name
+  properties = []
+  engine._add_property = lambda request, obj, prop, value: properties.append((obj, prop, value)) or len(properties)
+  assert engine._commit([(161, de._OBJ_CRTC, "OUT_FENCE_PTR", 123)], de._NONBLOCK) == 0
+  assert properties == [(109, "OUT_FENCE_PTR", 0), (161, "OUT_FENCE_PTR", 123)]
+  engine._add_property = lambda *args: -1
+  with pytest.raises(OSError):
+    engine._commit([], de._NONBLOCK)
+  engine._lib.drmModeAtomicCommit.assert_called_once()
+  assert engine._lib.drmModeAtomicFree.call_count == 2
+
+
+def test_video_retirement_waits_for_successful_writeback_and_shutdown_detaches_before_release():
+  from unittest.mock import Mock
+  comp = _compositor()
+  comp._videos = Mock()
+  target = de.Rect(0, 0, 8, 8)
+  comp.layers = [de.Layer(1, 21, target, target, csc=1)]
+  screen = np.zeros((24, 60, 4), np.uint8)
+  comp.engine.wait.side_effect = [False, True]
+  assert comp.compose(screen)
+  assert comp.finish() is None
+  comp._videos.evict.assert_not_called()
+  assert comp.compose(screen)
+  comp.begin()
+  assert comp.finish() is not None
+  comp._videos.evict.assert_called_once_with({21})
+  order = []
+  comp.engine.reset.side_effect = lambda: order.append("reset")
+  comp._videos.close.side_effect = lambda: order.append("close")
+  comp.close()
+  assert order == ["reset", "close"]
+
+
+def test_writeback_lock_retries_handoff_but_leaves_a_persistent_owner_alone(tmp_path, monkeypatch):
+  import fcntl
+  path = tmp_path / "display.lock"
+  with path.open("w") as owner, path.open("r+") as other:
+    de._lock_writeback(owner.fileno())
+    now = [0.0]
+    monkeypatch.setattr(de.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(de.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    with pytest.raises(BlockingIOError, match="previous renderer"):
+      de._lock_writeback(other.fileno())
+    assert 0.5 <= now[0] < 0.55
+    monkeypatch.setattr(de.time, "sleep", lambda delay: fcntl.flock(owner, fcntl.LOCK_UN))
+    de._lock_writeback(other.fileno())
+    with pytest.raises(BlockingIOError):
+      fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
