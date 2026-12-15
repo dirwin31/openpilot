@@ -88,10 +88,11 @@ class RenderSummary:
   (update_ms: ui_state.update, prepare_ms: layout.prepare, draw_ms: the content target pass, submit_ms: NV12/RGBA
   conversion plus readback start, readback_wait_ms: time inside the readback's finish), ``dropped`` (frames whose
   readback failed), ``content`` and ``paced`` ("camera" when most frames waited on a camera, else "interval").
-  The renderer only adds monotonic() pairs around each phase, so this costs nothing measurable.
+  draw_cpu_ms is the render thread's CPU time within draw_ms, excluding waits and descheduling.
+  layout_cpu_ms is the portion of draw_cpu_ms spent in layout.render(). These nested times are not additive.
   """
 
-  PHASES = ("update", "prepare", "draw", "submit", "readback_wait")
+  PHASES = ("update", "prepare", "draw", "draw_cpu", "layout_cpu", "submit", "readback_wait")
 
   def __init__(self, now: float, interval: float = SUMMARY_INTERVAL, content: str | None = None):
     self.interval = interval
