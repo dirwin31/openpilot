@@ -106,35 +106,6 @@ def test_turn_ceiling_and_override(sm):
   assert cruise_ceiling(sm, cp, NOW, 20.) is None
 
 
-def civic_cp(fingerprint='HONDA_CIVIC_2022'):
-  return NS(openpilotLongitudinalControl=True, passive=False, dashcamOnly=False, minSteerSpeed=0., brand='honda',
-            carFingerprint=fingerprint)
-
-
-def test_civic_turn_ceiling_advances_between_route_fixes(sm):
-  nav = sm['starpilotNavigation'].navigation
-  nav.instruction.distanceMeters = 300.
-  nav.locationMonoTime = NOW - 1_000_000_000
-  sm['carState'].vEgo = 15.
-  expected = ((14 * CV.MPH_TO_MS) ** 2 + 2 * .75 * (300 - 15 - 20)) ** .5
-  assert cruise_ceiling(sm, civic_cp(), NOW, 30.) == pytest.approx(expected)
-  stale = ((14 * CV.MPH_TO_MS) ** 2 + 2 * .75 * (300 - 20)) ** .5
-  assert cruise_ceiling(sm, civic_cp('HONDA_CIVIC_BOSCH'), NOW, 30.) == pytest.approx(stale)
-
-
-def test_civic_turn_ceiling_brakes_only_as_hard_as_needed_above_profile(sm):
-  nav = sm['starpilotNavigation'].navigation
-  nav.instruction.distanceMeters = 174.
-  sm['carState'].vEgo = 19.
-  target = 14 * CV.MPH_TO_MS
-  needed = (19. ** 2 - target ** 2) / (2 * (174 - 20))
-  assert cruise_ceiling(sm, civic_cp(), NOW, 30.) == pytest.approx(19. - needed)
-  profile = (target ** 2 + 2 * .75 * (174 - 20)) ** .5
-  assert cruise_ceiling(sm, civic_cp('HONDA_CIVIC_BOSCH'), NOW, 30.) == pytest.approx(profile)
-  sm['carState'].vEgo = profile - 1.
-  assert cruise_ceiling(sm, civic_cp(), NOW, 30.) == pytest.approx(profile)
-
-
 @pytest.mark.parametrize('kind,modifier,mph', [('turn', 'left', 14), ('turn', 'sharpRight', 10), ('turn', 'uturn', 5),
                                              ('roundabout', 'right', 12), ('fork', 'right', None)])
 def test_turn_target_matches_dom_table(kind, modifier, mph):
@@ -454,6 +425,7 @@ def test_stop_cleared_one_sample_after_pulling_away_does_not_hold_the_turn(sm):
   # c6 Grand Teton: standstill cleared while the planner still said stop, which held the turn for the whole approach.
   from openpilot.starpilot.navigation.intent import TurnIntent
   owner = TurnIntent()
+  owner.guidance, owner.steering_capable = NS(sample=lambda *args, **kwargs: True), True
   sm['longitudinalPlan'] = NS(modelMonoTime=NOW, shouldStop=True)
   sm.logMonoTime['longitudinalPlan'] = NOW
   sm.valid['longitudinalPlan'] = sm.alive['longitudinalPlan'] = True

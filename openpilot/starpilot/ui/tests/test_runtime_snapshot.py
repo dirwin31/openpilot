@@ -1345,11 +1345,10 @@ def test_home_jetlink_model_name_and_gpu_share_existing_feed(phase, label, prese
   assert home.gpu_active is (phase == 'active')
 
 
-def test_navigation_cue_reaches_the_onroad_card():
+def test_navigation_cue_reaches_the_onroad_card(tmp_path):
   from openpilot.cereal import messaging
   drive = NOW // 2
-  ui = ui_fake()
-  ui.CP = NS(openpilotLongitudinalControl=True, passive=False, dashcamOnly=False, minSteerSpeed=0., brand='', carFingerprint='')
+  ui = vehicle_ui(tmp_path, openpilotLongitudinalControl=True)
   ui.sm.put("deviceState", NS(started=True, startedMonoTime=drive, networkType=NS(raw=1), networkStrength=NS(raw=2),
                               lastAthenaPingTime=NOW, maxTempC=65.6, thermalStatus=log.DeviceState.ThermalStatus.ok))
   ui.sm.put("carState", NS(vEgoCluster=8.0, vEgo=8.0, vCruiseCluster=80.0, canValid=True, canTimeout=False, gearShifter='drive',
