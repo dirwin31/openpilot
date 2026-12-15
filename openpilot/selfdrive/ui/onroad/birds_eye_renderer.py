@@ -3506,9 +3506,12 @@ class BirdsEyeRenderer(Widget):
     if held is None or held[0] is not anchor or abs(held[1] - pose[0]) + abs(held[2] - pose[1]) > MAP_NEAR_STEP:
       segments = anchor.segments
       reach = MAP_NEAR + MAP_NEAR_STEP
-      lo, hi = segments.min(axis=1), segments.max(axis=1)  # a long straight segment counts when its box is near
-      car = np.array(pose[:2])
-      mask = np.all((lo - reach < car) & (car < hi + reach), axis=1)
+      # A long straight segment counts when its box is near. Elementwise over the two ends: NumPy's reductions along
+      # a length-2 middle axis take milliseconds for a tile's segments on the comma.
+      start, end = segments[:, 0], segments[:, 1]
+      lo, hi = np.minimum(start, end), np.maximum(start, end)
+      north, east = np.float64(pose[0]), np.float64(pose[1])
+      mask = (lo[:, 0] - reach < north) & (north < hi[:, 0] + reach) & (lo[:, 1] - reach < east) & (east < hi[:, 1] + reach)
       cls, level = _class_level(anchor)
       held = self._map_near[id(anchor)] = (anchor, pose[0], pose[1], segments[mask], _oneway(anchor)[mask], cls[mask], level[mask])
     return held[3]
