@@ -1072,3 +1072,20 @@ def test_the_software_renderer_projects_the_ground_itself(monkeypatch):
   assert np.allclose(calls[1][1].reshape(4, 4).T, bem.ground_matrix(view), atol=1e-4)
   ber._end_ground(None)
   assert 'rlSetMatrixModelview' not in [name for name, _ in calls]
+
+
+def test_map_triangles_wholly_past_one_edge_of_the_clip_are_left_out():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  pixels = np.array([[10, 10], [50, 10], [10, 50],          # inside
+                     [-30, 10], [-5, 40], [-20, 90],         # all left of the box
+                     [-30, 20], [130, 20], [50, -40],        # corners on every side, the middle inside
+                     [20, 150], [60, 140], [80, 300],        # all below
+                     [-10, -10], [50, -20], [150, 30]], np.float32)  # each corner past a different edge: kept
+  index = np.arange(15)
+  keys = np.arange(15, dtype=np.int16) // 3
+  kept, kept_keys = ber._on_screen(pixels, index, keys, (0.0, 0.0, 100.0, 100.0))
+  assert kept_keys[::3].tolist() == [0, 2, 4]
+  assert kept.tolist() == [0, 1, 2, 6, 7, 8, 12, 13, 14]
+  inside = index[:3]
+  same, _ = ber._on_screen(pixels[:3], inside, keys[:3], (0.0, 0.0, 100.0, 100.0))
+  assert same is inside, 'nothing to drop: the list is passed through'

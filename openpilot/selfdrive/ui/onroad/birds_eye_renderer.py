@@ -1167,6 +1167,21 @@ def _tile_pick(tile: _TileTriangles, shown: np.ndarray) -> tuple:
   return pick
 
 
+def _on_screen(pixels: np.ndarray, index: np.ndarray, keys: np.ndarray, clip: tuple) -> tuple:
+  """A triangle list (index: rows of pixels, three per triangle; keys parallel to it) less the triangles whose three
+  corners are all past the same edge of clip (left, top, right, bottom): those cover no pixel inside it."""
+  left, top, right, bottom = clip
+  x, y = pixels[:, 0], pixels[:, 1]
+  code = (x < left).view(np.uint8) | ((x > right).view(np.uint8) << 1) | ((y < top).view(np.uint8) << 2) | \
+    ((y > bottom).view(np.uint8) << 3)
+  corners = code[index].reshape(-1, 3)
+  keep = (corners[:, 0] & corners[:, 1] & corners[:, 2]) == 0
+  if keep.all():
+    return index, keys
+  keep = np.repeat(keep, 3)
+  return index[keep], keys[keep]
+
+
 def _packed_color(color) -> int:
   """A Color struct as rl.cpu.triangles' packed ABGR."""
   return (color.a << 24) | (color.b << 16) | (color.g << 8) | color.r
@@ -1476,6 +1491,7 @@ class BirdsEyeRenderer(Widget):
     self._map_level_at = -math.inf  # when _own_level last ran (MAP_LEVEL_EVERY)
     self._map_level = 0           # the highest deck level of that road just ahead (_own_level)
     self._map_decks = None        # _CpuFill of the bridge decks above the car, filled after its road
+    self._ground_clip = None      # (left, top, right, bottom) of the software ground pass's scissor, in its pixels
     self._street_names: list = []       # [(name, anchor, point index, shown since)] of the streets named on the map
     self._street_names_at = -math.inf
     self._building_gpu: dict = {}  # id(BuildingMesh) -> its uploaded buffers
@@ -1811,6 +1827,7 @@ class BirdsEyeRenderer(Widget):
       # The ground stops at the far edge (bem.far_edge_y): map tiles reaching past x_max stay out of the band above.
       field = bem.far_edge_y(rect, self.config)
       clip.begin_scissor_mode(rect.x, field, rect.width, rect.y + rect.height - field)
+      self._ground_clip = (rect.x, field, rect.x + rect.width, rect.y + rect.height)
       if not composed:
         self._ground_plane(rect, field)
       saved = _begin_ground(view)
@@ -3304,7 +3321,8 @@ class BirdsEyeRenderer(Widget):
     fallback = colours[4]
     if ground is not None:
       self._map_decks = self._map_tiles_cpu(placed, lateral, turn, x_max, ground, colours, fallback,
-                                            above=self._map_level if self._map_road is not None else 0)
+                                            above=self._map_level if self._map_road is not None else 0,
+                                            clip=self._ground_clip)
       return
     _raw.rlDrawRenderBatchActive()
     camera = _raw.rlGetMatrixModelview()
@@ -3331,11 +3349,13 @@ class BirdsEyeRenderer(Widget):
 
   @staticmethod
   def _map_tiles_cpu(placed, lateral: float, turn: float, x_max: float, ground: bem.ViewParams, colours, fallback,
-                     above: int = MAP_DECK_LEVELS) -> '_CpuFill | None':
+                     above: int = MAP_DECK_LEVELS, clip: tuple | None = None) -> '_CpuFill | None':
     """_map_tiles for the software renderer, whose matrix stack rlSetMatrixModelview never reaches: each tile's
     vertices go through the camera and its pose on the CPU once a frame, and the cells in view are filled as one
     triangle list (_CpuFill), in the same order. Bridge decks above level `above` (the car's) are held back and
-    returned, for the caller to fill after the car's own road, which they cross over."""
+    returned, for the caller to fill after the car's own road, which they cross over. Triangles wholly past one edge
+    of clip (the pass's scissor, left, top, right, bottom) are left out: most of a cell in view lies off the screen,
+    and the rasterizer still pays for each of its triangles."""
     from openpilot.starpilot.ui.birds_eye_map import pose_matrix, to_car
     fill, decks = _CpuFill(), _CpuFill()
     for anchor, pose in placed:
@@ -3352,6 +3372,10 @@ class BirdsEyeRenderer(Widget):
       if not len(index):
         continue
       pixels = _ground_screen(ground.matrix @ pose_matrix(*pose, lateral=lateral, turn=turn), vertices)
+      if clip is not None:
+        index, keys = _on_screen(pixels, index, keys, clip)
+        if not len(index):
+          continue
       palette = np.array([_packed_color(colours.get(key, fallback)) for key in tile.keys], np.uint32)
       over = np.array([key // MAP_DECK_KEY > above for key in tile.keys], bool)[keys]
       if over.any():
