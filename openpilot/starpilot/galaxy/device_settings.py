@@ -5,7 +5,6 @@ from openpilot.starpilot.longitudinal.enhanced_stop_hold import KEY as HOLD_KEY,
 from openpilot.starpilot.ui.calibration_reset import calibration_reset
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
-from openpilot.starpilot import vision_dsp
 from openpilot.starpilot.system.starport import head_unit_fixes
 from openpilot.starpilot.ui.feature_settings_state import HEADING_PREFIX, FeatureRow, FeatureSettingsState, SettingLevel
 
@@ -135,16 +134,7 @@ class DeviceSettingsOwner:
               if parked else "Park the vehicle to change this setting.")
     safe_row = FeatureRow(SAFE_MODE, "Safe Mode", ("On" if safe == b"1" else "Off") if valid else "Unavailable",
                           safe, available=parked and valid, reason=reason if valid else "Invalid saved value", level=SettingLevel.ADVANCED)
-    return (row, hold_row, safe_row) + tuple(self._bool_row(vision_dsp.KEYS[feature], vision_dsp.LABELS[feature], vision_dsp.DESCRIPTIONS[feature], parked)
-                                   for feature in ("VASM", "SIGNS"))
-
-  def _bool_row(self, key, label, description, parked):
-    raw, readable = read_saved(self.params, key, 8)
-    valid = readable and raw in (None, b"0", b"1")
-    return FeatureRow(key, label, ("On" if raw == b"1" else "Off") if valid else "Invalid saved value",
-                      raw, ("Off", "On") if valid else (), available=parked and valid,
-                      reason=(description if parked else "Park the vehicle to change this setting.") if valid else
-                             "Invalid saved value", default_value="Off", level=SettingLevel.ADVANCED)
+    return row, hold_row, safe_row
 
   def _reset_rows(self):
     rhd_raw, rhd_readable = read_saved(self.params, "IsRhdDetected", 8)
@@ -215,7 +205,7 @@ class DeviceSettingsOwner:
       return self._apply_experiment_rule(request)
     if request.key == SAFE_MODE and not request.confirmation:
       return False
-    if request.key not in (KEY, HOLD_KEY, SAFE_MODE, *vision_dsp.KEYS.values()) or request.value not in ("Off", "On") or request.expected not in (None, b"0", b"1"):
+    if request.key not in (KEY, HOLD_KEY, SAFE_MODE) or request.value not in ("Off", "On") or request.expected not in (None, b"0", b"1"):
       return False
     result = commit_exact(self.params, key=request.key, max_bytes=8, raw=b"1" if request.value == "On" else b"0",
                           expected=request.expected, authorized=self.authorized, temp_prefix=".device-settings-")
