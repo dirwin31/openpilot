@@ -26,7 +26,7 @@ class RadarInterface(RadarInterfaceBase):
       self.trigger_msg = self.bosch_a.trigger_msg
       return
 
-    # The 2022+ Civic has no radar, but its camera lists up to three vehicles
+    # The 2022+ Civic has no radar, but its camera lists the vehicles it tracks
     self.camera_objects = None
     if self.radar_off_can and CP.carFingerprint == CAR.HONDA_CIVIC_2022:
       from opendbc.car.honda.camera_objects import CameraObjects
