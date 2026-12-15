@@ -1,8 +1,8 @@
 """2022+ Civic camera object list (0x6CD5557 on the camera bus) as radar points.
 
 Decoded from drives with the camera's stock ACC; distance and lateral were checked against the camera's ACC target
-(0x1C9) and against road video. Byte 0 is group << 6 | slot << 2: slots 1-3 each hold one vehicle and are refreshed
-every 0.2 s (groups 0-3 are successive refreshes). Bytes 1-6, read as one big-endian 48-bit value:
+(0x1C9) and against road video. Byte 0 is group << 6 | slot << 2: slots 1-10 each hold one vehicle (2022 Civic drives
+use 1-4) and are refreshed every 0.2 s (groups 0-3 are successive refreshes). Bytes 1-6, read as one big-endian 48-bit value:
   bits 47-43  camera track id, kept while the camera follows the same vehicle
   bits 42-24  flags (not decoded; no speed field was found in them)
   bits 23-12  distance: 0.0498 * raw - 13.85 m matches 0x1C9, which is ~1 m short of radard's camera - 1.52 m
@@ -16,7 +16,7 @@ from opendbc.car import structs
 CAMERA_OBJECTS_ADDR = 0x6CD5557
 CAMERA_BUS = 2
 CAMERA_TRACK_ID_BASE = 1_000_000  # radard and the UI tell camera points from radar points by this offset
-SLOTS = (1, 2, 3)
+SLOTS = tuple(range(1, 11))
 IDLE = bytes.fromhex("00f080ffc7ff")
 
 DIST_SCALE, DIST_OFFSET = 0.0498, -13.85
@@ -68,7 +68,7 @@ class _Track:
 
 
 class CameraObjects:
-  """Keeps the camera's three vehicle slots and returns them as RadarData points."""
+  """Keeps the camera's vehicle slots and returns them as RadarData points."""
 
   def __init__(self):
     self.slots: dict[int, tuple[int, int, float, float]] = {}  # slot -> (nanos, camera id, dRel, yRel)
