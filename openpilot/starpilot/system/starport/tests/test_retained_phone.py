@@ -12,7 +12,7 @@ from openpilot.starpilot.system.starport.frame_source import FORMAT_NV12
 def setup_phone():
   compositor = Mock(lock=threading.RLock(), video_count=1)
   compositor.refresh_phone.return_value = b"picture"
-  readback = SimpleNamespace(compositor=compositor, broken=False, misses=0)
+  readback = SimpleNamespace(compositor=compositor, lock=compositor.lock, broken=False, misses=0)
   request = SimpleNamespace(interval_us=33333)
   producer = Mock()
   producer.pending_request.return_value = request
@@ -59,7 +59,8 @@ def test_invalid_refresh_is_never_published(change):
     worker.hold_until = 0
   worker._refresh(camera.client, time.monotonic_ns())
   worker.producer.publish.assert_not_called()
-  assert worker.stop.is_set() == (change == "failed")
+  assert not worker.stop.is_set()
+  assert (worker.resume_at > time.monotonic_ns()) == (change == "failed")
 
 
 def test_skip_writeback_when_road_scene_is_about_to_expire(monkeypatch):
@@ -198,3 +199,67 @@ def test_cabin_reconfiguration_drops_retained_scene():
   worker._refresh(camera.client, time.monotonic_ns())
   assert worker.snapshot is None
   worker.producer.publish.assert_not_called()
+
+
+def test_a_failed_refresh_rests_with_backoff_then_resumes():
+  worker, camera = setup_phone()
+  camera.client.timestamp_eof = 2
+  worker.compositor.refresh_phone.return_value = None
+  worker._refresh(camera.client, time.monotonic_ns())
+  assert worker.snapshot is None and worker.failures == 1 and not worker.stop.is_set()
+  first = worker.resume_at - time.monotonic_ns()
+  assert 0 < first <= rp.RETRY_NS
+  with worker.condition:
+    worker.retain(camera, 3, worker.resume_at - 2, worker.resume_at - 1)
+  assert worker.snapshot is None  # still resting: the full frames carry the phone
+  with worker.condition:
+    worker.retain(camera, 4, worker.resume_at, worker.resume_at)
+  assert worker.snapshot is not None
+  camera.client.timestamp_eof = 5
+  worker.hold_until = time.monotonic_ns() + rp.MAX_HOLD_NS
+  worker._refresh(camera.client, time.monotonic_ns())
+  assert worker.failures == 2 and worker.resume_at - time.monotonic_ns() > rp.RETRY_NS  # failed again: a longer rest
+  for _ in range(10):
+    worker._suspend("again")
+  assert worker.resume_at - time.monotonic_ns() <= rp.MAX_RETRY_NS
+  worker.compositor.refresh_phone.return_value = b"picture"
+  with worker.condition:
+    worker.retain(camera, 6, worker.resume_at, worker.resume_at)
+  camera.client.timestamp_eof = 7
+  worker.hold_until = time.monotonic_ns() + rp.MAX_HOLD_NS
+  worker._refresh(camera.client, time.monotonic_ns())
+  assert worker.failures == 0
+  worker.producer.publish.assert_called_once()
+
+
+def test_worker_thread_survives_an_error_and_refreshes_again(monkeypatch):
+  worker, camera = setup_phone()
+  sent = threading.Event()
+  worker.producer.publish.side_effect = lambda *args, **kwargs: sent.set() or True
+  camera.client.timestamp_eof = 2
+  clients = iter([RuntimeError("vipc gone")])
+
+  def connect(stream):
+    error = next(clients, None)
+    if error is not None:
+      raise error
+    return camera.client
+
+  monkeypatch.setattr(rp, "phone_client", connect)
+  monkeypatch.setattr(rp, "RETRY_NS", 1)
+  worker.expires = worker.hold_until = time.monotonic_ns() + 2_000_000_000
+  worker.start()
+  try:
+    deadline = time.monotonic() + 2
+    while worker.failures == 0 and time.monotonic() < deadline:
+      time.sleep(0.01)
+    assert worker.failures == 1 and worker.thread.is_alive()
+    with worker.condition:
+      now = time.monotonic_ns()
+      worker.retain(camera, 3, now, now)
+      worker.expires = worker.hold_until = now + 2_000_000_000
+    camera.client.timestamp_eof = 4
+    assert sent.wait(2)
+  finally:
+    worker.close()
+  assert not worker.thread.is_alive()

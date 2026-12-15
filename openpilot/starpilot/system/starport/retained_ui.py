@@ -98,7 +98,9 @@ class RetainedUI:
       composer.camera_pending = False
 
   def camera_drawn(self, rect, state):
-    composer = self.readback.compositor
+    composer = getattr(self.readback, 'compositor', None)
+    if composer is None:
+      return
     composer.camera_pending = False
     if (self.cabin is None or not self.enabled or self.document is None or not composer.overlays or
         state.alert.size != 'none' or state.reverse_driver_camera):

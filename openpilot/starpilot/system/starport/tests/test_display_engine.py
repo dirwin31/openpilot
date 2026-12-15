@@ -1,5 +1,6 @@
 import ctypes
 import struct
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from dataclasses import astuple
@@ -102,11 +103,113 @@ def test_video_buffers_reuse_and_never_drop_a_shown_buffer():
   assert engine.released == [(first, 1001)]
 
 
-def test_failed_marker_turns_the_engine_off(tmp_path, monkeypatch):
+def test_unreadable_failed_marker_turns_the_engine_off(tmp_path, monkeypatch):
   marker = tmp_path / "failed"
   marker.write_text("compose failed")
   monkeypatch.setattr(de, "FAILED_PATH", marker)
-  assert not de.supported()
+  assert not de.recovery_due(1e9) and de.gave_up()  # unreadable: off until boot
+
+
+def test_failures_back_off_then_stay_off_until_boot(tmp_path, monkeypatch):
+  monkeypatch.setattr(de, "FAILED_PATH", tmp_path / "failed")
+  assert de.recovery_due(0.0)
+  now = 100.0
+  for delay in (30, 60, 120, 240):
+    retry_at = de.record_failure("compose failed", now)
+    assert retry_at == now + delay
+    assert not de.recovery_due(retry_at - 1) and de.recovery_due(retry_at)
+    now = retry_at + 1  # failed again soon after its retry
+  assert de.record_failure("compose failed", now) is None
+  assert not de.recovery_due(now + 1e6)
+
+
+def test_a_stable_engine_starts_its_failure_count_over(tmp_path, monkeypatch):
+  monkeypatch.setattr(de, "FAILED_PATH", tmp_path / "failed")
+  retry_at = de.record_failure("compose failed", 0.0)
+  assert de.record_failure("compose failed", retry_at + 1) == retry_at + 1 + 60
+  later = retry_at + 1 + 60 + de.STABLE_S
+  assert de.record_failure("compose failed", later) == later + 30
+
+
+class _RecoveryEngine:
+  last_error = 0
+
+  def __init__(self):
+    self.resets = 0
+
+  def reset(self):
+    self.resets += 1
+
+  def close(self):
+    pass
+
+  def ready(self):
+    return True
+
+
+class _RecoveryCompositor:
+  frame_bytes = 4 * 4 * 3 // 2
+
+  def __init__(self):
+    self.engine, self.layers, self.ok, self.composed = _RecoveryEngine(), [], False, 0
+    self.lock = threading.RLock()
+    self.closed = False
+    self._written = None
+    self.pixels = np.full(self.frame_bytes, 7, np.uint8)
+
+  def begin(self):
+    self.layers = []
+
+  def compose(self, screen):
+    self.composed += 1
+    return self.ok
+
+  def finish(self, *, refresh=False):
+    return memoryview(self.pixels)
+
+  def close(self):
+    self.closed = True
+
+
+class _RecoverySoftware:
+  direct = True
+
+  def __init__(self):
+    self._frame = np.zeros((4, 4, 4), np.uint8)
+    self._visible = self._frame
+    self._screen = np.zeros((4, 4, 4), np.uint8)
+
+
+def test_a_broken_engine_is_tried_again_with_backoff(tmp_path, monkeypatch):
+  monkeypatch.setattr(de, "FAILED_PATH", tmp_path / "failed")
+  now = [0.0]
+  compositor = _RecoveryCompositor()
+  readback = de.ComposedReadback(cast(de.Compositor, compositor), _RecoverySoftware(), None, clock=lambda: now[0])
+
+  def frame():
+    readback.clear()
+    readback.start(None)
+    pixels = bytes(readback.finish())
+    readback.release()
+    return pixels
+
+  for _ in range(de.MAX_MISSES):
+    frame()
+  assert readback.broken and compositor.engine.resets == 1
+  now[0] = 29.0
+  frame()
+  assert readback.broken and compositor.composed == de.MAX_MISSES  # not tried before its backoff
+  now[0] = 30.0
+  frame()  # tried again: the first miss breaks it at once, and the next wait is longer
+  assert readback.broken and compositor.composed == de.MAX_MISSES + 1
+  assert not de.recovery_due(30.0 + 59) and de.recovery_due(30.0 + 60)
+  now[0] = 90.0
+  compositor.ok = True
+  assert frame() == bytes(compositor.pixels)
+  assert not readback.broken and not readback._probation
+  compositor.ok = False
+  frame()  # past probation, a single miss is not a failure
+  assert not readback.broken and readback.misses == 1
 
 
 def test_rgba_to_nv12_matches_the_encoder_on_flat_colors():
@@ -585,3 +688,91 @@ def test_writeback_lock_retries_handoff_but_leaves_a_persistent_owner_alone(tmp_
     de._lock_writeback(other.fileno())
     with pytest.raises(BlockingIOError):
       fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _frame(readback):
+  readback.clear()
+  readback.start(None)
+  pixels = bytes(readback.finish())
+  readback.release()
+  return pixels
+
+
+def _engine_platform(tmp_path, monkeypatch, outcomes):
+  """Writeback status in a file, and a DisplayEngine that fails with each exception in outcomes, then opens."""
+  monkeypatch.setattr(de, "FAILED_PATH", tmp_path / "failed")
+  monkeypatch.setattr(de, "available", lambda: True)
+  status = tmp_path / "status"
+  status.write_text("connected")
+  monkeypatch.setattr(de, "WRITEBACK_STATUS", status)
+  compositor = _RecoveryCompositor()
+  compositor.ok = True
+  opened = []
+
+  def engine(width, height):
+    opened.append((width, height))
+    if outcomes:
+      raise outcomes.pop(0)
+    return compositor.engine
+
+  monkeypatch.setattr(de, "DisplayEngine", engine)
+  monkeypatch.setattr(de, "Compositor", lambda engine, *args: compositor)
+  return status, compositor, opened
+
+
+def _settle(readback):
+  if readback._opening is not None:
+    readback._opening[0].join(timeout=5)
+
+
+def test_an_engine_that_fails_to_open_at_startup_is_opened_in_the_background(tmp_path, monkeypatch):
+  status, compositor, opened = _engine_platform(tmp_path, monkeypatch, [FileNotFoundError("no DRM master socket yet")])
+  status.write_text("disconnected")  # not ready at startup: still a readback, on the CPU
+  now = [0.0]
+  readback = de.compose_readback(_RecoverySoftware(), 0, 0, None, log=lambda message: None, clock=lambda: now[0])
+  assert readback is not None and readback.broken and readback.compositor is None and opened == []
+  assert len(_frame(readback)) == readback.size  # NV12 from the CPU meanwhile
+  status.write_text("connected")
+  now[0] = 29.0
+  _frame(readback)
+  assert readback._opening is None
+  now[0] = 30.0
+  _frame(readback)  # starts an open on its own thread; this frame is still drawn on the CPU
+  assert readback.broken and readback._opening is not None
+  _settle(readback)
+  _frame(readback)  # the socket was missing: the next wait is longer
+  assert len(opened) == 1 and readback.broken and readback._retry_at == 30.0 + 60
+  now[0] = 90.0
+  _frame(readback)
+  _settle(readback)
+  assert _frame(readback) == bytes(compositor.pixels)
+  assert readback.compositor is compositor and compositor.lock is readback.lock and not readback.broken
+  assert not de.FAILED_PATH.exists()  # opens that fail are this renderer's backoff, not a broken engine
+  readback.close()
+  assert compositor.closed and readback.compositor is None
+
+
+def test_opens_that_keep_failing_stop_for_the_session_only(tmp_path, monkeypatch):
+  _, _, opened = _engine_platform(tmp_path, monkeypatch, [BlockingIOError("previous renderer")] * 10)
+  now = [0.0]
+  readback = de.compose_readback(_RecoverySoftware(), 0, 0, None, log=lambda message: None, clock=lambda: now[0])
+  assert readback is not None
+  while readback._retry_at is not None:
+    now[0] = readback._retry_at
+    _frame(readback)
+    _settle(readback)
+    _frame(readback)
+  assert len(opened) == de.MAX_RECOVERIES + 1 and readback.broken
+  assert not de.gave_up()  # the next renderer tries again
+
+
+def test_a_new_renderer_waits_out_a_compose_failure_and_stops_after_giving_up(tmp_path, monkeypatch):
+  _, _, opened = _engine_platform(tmp_path, monkeypatch, [])
+  de.record_failure("compose failed", 0.0)
+  readback = de.compose_readback(_RecoverySoftware(), 0, 0, None, log=lambda message: None, clock=lambda: 10.0)
+  assert readback is not None and readback.broken and opened == []
+  now = 30.0
+  for _ in range(de.MAX_RECOVERIES):
+    now = de.record_failure("compose failed", now + 1) or now
+  assert de.gave_up()
+  assert de.compose_readback(_RecoverySoftware(), 0, 0, None, clock=lambda: 1e9) is None
