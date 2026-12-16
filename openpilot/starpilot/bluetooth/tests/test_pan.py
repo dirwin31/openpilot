@@ -8,6 +8,7 @@ import pytest
 from openpilot.starpilot.bluetooth.owner import BluetoothRejected, BluetoothUnavailable
 from openpilot.starpilot.bluetooth.pan import (
   BACKOFF_SECONDS,
+  GIVEN_UP_RETRY_S,
   HEALTH_FAIL_THRESHOLD,
   HEALTH_PROBE_INTERVAL_S,
   IAP2_UUID,
@@ -172,7 +173,7 @@ class FakePanBus:
 
 
 def make_owner(tmp_path, *, bus=None, parked=None, clock=None, routes=None, tcp_ok=None, dns_ok=None,
-               radio_on: bool = True, policy_cmds=None, logs=None, supported=True):
+               radio_on: bool = True, policy_cmds=None, logs=None, supported=True, order=('wifi', 'cellular', 'bluetooth')):
   bus = bus or FakePanBus()
   parked = parked or (lambda: True)
   now = [100.0]
@@ -207,6 +208,7 @@ def make_owner(tmp_path, *, bus=None, parked=None, clock=None, routes=None, tcp_
     clock=clock,
     log=lambda event, **fields: log_list.append((event, fields)),
     supported=lambda: supported,
+    uplink_order=lambda: list(order),
   )
   return owner, bus, now, pref_path, policy_calls, log_list
 
@@ -393,33 +395,41 @@ def test_route_preference_dead_primary_policy_and_hysteresis(tmp_path):
     policy_cmds=policy_cmds,
   )
   owner.enable(PHONE_A)
-  # Working wlan0 -> PAN stays connected standby (Ready), no policy rules
+  # Working wlan0 ranked above the hotspot -> standby without ever linking to the iPhone
   s1 = _reconcile_settled(owner)
-  assert s1['state'] == 'connected'
-  assert s1['carryingDefault'] is False
-  assert s1['internetOk'] is True
+  assert s1['state'] == 'standby'
+  assert s1['connected'] is False and s1['detail'] == 'Standing by; Wi-Fi is in use.'
+  assert bus.activations == []
   assert not any('table' in cmd and '18083' in cmd and 'add' in cmd for cmd in policy_cmds)
 
-  # Dead wlan0 default route remains -> policy table 18083 overrides default without touching local routes
+  # Dead wlan0 default route remains -> one failed check is not enough to dial
   healthy['wlan0'] = False
+  assert owner.reconcile_once()['state'] == 'standby'
+  assert bus.activations == []
+  # Confirmed dead -> dial, then the policy table 18083 overrides default without touching local routes
+  assert owner.reconcile_once()['state'] == 'connecting'
   s2 = owner.reconcile_once()
   assert s2['state'] == 'active'
   assert s2['carryingDefault'] is True
   assert any('17990' in cmd and 'suppress_prefixlength' in cmd for cmd in policy_cmds)
   assert any('17991' in cmd and '18083' in cmd for cmd in policy_cmds)
 
-  # Primary wlan0 recovers -> policy removed, PAN back to connected standby
+  # Primary wlan0 recovers -> policy removed and the iPhone link dropped, back to standby
   healthy['wlan0'] = True
   s3 = owner.reconcile_once()
-  assert s3['state'] == 'connected'
+  assert s3['state'] == 'standby'
   assert s3['carryingDefault'] is False
+  assert bus.active is None and len(bus.deactivations) == 1
   assert any('del' in cmd and '17991' in cmd for cmd in policy_cmds)
 
   # Primary dead again, PAN DNS fails -> hysteresis requires HEALTH_FAIL_THRESHOLD failures
   healthy['wlan0'] = False
-  now[0] += HEALTH_PROBE_INTERVAL_S + 1
+  owner.reconcile_once()
+  owner.reconcile_once()
   s4 = owner.reconcile_once()
-  assert s4['state'] == 'active'  # Single probe blip shouldn't flap
+  assert s4['state'] == 'active'
+  now[0] += HEALTH_PROBE_INTERVAL_S + 1
+  assert owner.reconcile_once()['state'] == 'active'  # Single probe blip shouldn't flap
 
   dns_healthy['bnep0'] = False
   for _ in range(HEALTH_FAIL_THRESHOLD):
@@ -429,6 +439,103 @@ def test_route_preference_dead_primary_policy_and_hysteresis(tmp_path):
   assert s5['errorCode'] == 'internet_unavailable'
   assert s5['carryingDefault'] is False
   assert pan_interface_unhealthy('bnep0', tmp_path / 'status.json', lambda: now[0]) is True
+
+
+@pytest.mark.parametrize('order, up, expected', [
+  (['bluetooth', 'wifi', 'cellular'], {'wlan0', 'ppp0'}, 'active'),    # ranked first: used whenever the iPhone is there
+  (['wifi', 'bluetooth', 'cellular'], {'ppp0'}, 'active'),             # above cellular, Wi-Fi absent
+  (['wifi', 'bluetooth', 'cellular'], {'wlan0', 'ppp0'}, 'standby'),   # below working Wi-Fi
+  (['wifi', 'cellular', 'bluetooth'], {'ppp0'}, 'standby'),            # last: cellular covers it
+  (['bluetooth', 'wifi', 'cellular'], {'eth0'}, 'standby'),            # Ethernet always outranks the hotspot
+])
+def test_ranking_decides_when_the_hotspot_carries_traffic(tmp_path, order, up, expected):
+  metrics = {'wlan0': 600, 'ppp0': 1000, 'eth0': 100}
+  routes = [{'dst': 'default', 'dev': dev, 'metric': metrics[dev]} for dev in sorted(up)]
+  policy_cmds = []
+  owner, bus, *_ = make_owner(tmp_path, routes=lambda: routes, tcp_ok=lambda iface: iface in up or iface == 'bnep0',
+                              policy_cmds=policy_cmds, order=order)
+  owner.enable(PHONE_A)
+  state = _reconcile_settled(owner)
+  assert state['state'] == expected
+  if expected == 'active':
+    assert state['carryingDefault'] is True and len(bus.activations) == 1
+    assert any('17991' in cmd and '18083' in cmd for cmd in policy_cmds)  # overrides the lower-ranked route
+  else:
+    assert bus.activations == []
+
+
+def test_an_attempt_the_iphone_drops_backs_off_instead_of_redialing(tmp_path):
+  logs = []
+  parked = [True]
+  owner, bus, now, *_ = make_owner(tmp_path, logs=logs, parked=lambda: parked[0])
+  # NetworkManager fails and forgets the attempt before the next pass, as when Allow Others to Join is off.
+  bus.on_activate = lambda _path: setattr(bus, 'active', None)
+  owner.enable(PHONE_A)
+  assert owner.reconcile_once()['state'] == 'connecting'
+  dropped = owner.reconcile_once()
+  assert dropped['state'] == 'error' and dropped['errorCode'] == 'hotspot_unavailable' and dropped['retrying'] is True
+  assert 'Allow Others to Join' in dropped['detail']
+  for _ in range(5):
+    owner.reconcile_once()
+  assert len(bus.activations) == 1
+
+  gaps = []
+  for delay in BACKOFF_SECONDS[:-1]:
+    now[0] += delay - 0.5
+    owner.reconcile_once()
+    attempts = len(bus.activations)
+    now[0] += 1.0
+    owner.reconcile_once()
+    owner.reconcile_once()
+    gaps.append(len(bus.activations) - attempts)
+  assert gaps == [1] * (len(BACKOFF_SECONDS) - 1)
+  assert sum(event == 'bt_pan_attempt_dropped' for event, _ in logs) == 1  # logged once per streak, not per retry
+
+  # One last try after the longest wait, then the iPhone is left alone: every try flashes its hotspot indicator.
+  now[0] += BACKOFF_SECONDS[-1] + 1
+  owner.reconcile_once()
+  owner.reconcile_once()
+  assert len(bus.activations) == len(BACKOFF_SECONDS) + 1
+  given_up = owner.reconcile_once()
+  assert given_up['state'] == 'error' and given_up['retrying'] is False and 'within the hour' in given_up['detail']
+  tries = len(BACKOFF_SECONDS) + 1
+  now[0] += GIVEN_UP_RETRY_S - 1
+  owner.reconcile_once()
+  assert len(bus.activations) == tries
+
+  # Overnight: one quiet try an hour, each refusal going straight back to waiting, and no Retry needed.
+  for _ in range(3):
+    now[0] += 2
+    owner.reconcile_once()
+    owner.reconcile_once()
+    tries += 1
+    assert len(bus.activations) == tries
+    assert owner.reconcile_once()['retrying'] is False
+    now[0] += GIVEN_UP_RETRY_S / 2
+    owner.reconcile_once()
+    assert len(bus.activations) == tries
+    now[0] += GIVEN_UP_RETRY_S / 2 - 2
+
+  # A new drive, the iPhone reconnecting over Bluetooth, and Retry each earn a fresh try at once.
+  now[0] += 60
+  parked[0] = False
+  owner.reconcile_once()
+  assert len(bus.activations) == tries + 1
+  bus.devices[PHONE_A]['connected'] = False
+  owner.reconcile_once()
+  bus.devices[PHONE_A]['connected'] = True
+  owner.reconcile_once()
+  assert len(bus.activations) == tries + 2
+  owner.retry()
+  owner.reconcile_once()
+  assert len(bus.activations) == tries + 3
+
+  # Once the phone accepts, the next refusal starts from the shortest wait again.
+  bus.on_activate = None
+  owner.retry()
+  assert _reconcile_settled(owner)['state'] == 'active'
+  assert owner._failed_attempts == 0
+
 
 
 def test_actionable_failures_backoff_and_manual_retry(tmp_path):

@@ -4,15 +4,17 @@ import { compile } from '../web/vendor/vue/vue.esm-browser.js'
 import { NetworksPage, validNetworks } from '../web/js/networks.js'
 const network = (uuid, name, extra = {}) => ({ uuid, name, autoJoin: true, whileDriving: true, connected: false, metered: 'Auto', signal: null, ...extra })
 const first = '11111111-1111-4111-8111-111111111111', second = '22222222-2222-4222-8222-222222222222'
-const value = { version: 1, editable: true, prefer: 'wifi', pauseHotspot: true, cellular: { enabled: true, connected: true, type: 'lte', operator: 'Carrier' },
+const value = { version: 1, editable: true, prefer: 'wifi', order: ['wifi', 'cellular', 'bluetooth'], pauseHotspot: true, cellular: { enabled: true, connected: true, type: 'lte', operator: 'Carrier' },
   link: { link: 'wifi', changedAt: 0, changes: 0 }, networks: [network(first, 'Home', { connected: true }), network(second, 'Phone', { signal: 60 })] }
 assert.equal(validNetworks(value), true)
 assert.equal(validNetworks({ ...value, prefer: 'both' }), false)
+assert.equal(validNetworks({ ...value, order: ['wifi', 'cellular'] }), false)
+assert.equal(validNetworks({ ...value, order: ['wifi', 'wifi', 'bluetooth'] }), false)
 assert.equal(validNetworks({ ...value, networks: [{ ...value.networks[0], metered: 'Sometimes' }] }), false)
 compile(NetworksPage.template, { decodeEntities: text => text })
 assert.ok(NetworksPage.template.includes('<GalaxyHotspot'))
 assert.ok(NetworksPage.template.includes('<GxDialog v-if="joinOpen"'))
-for (const label of ['Cellular data', 'Prefer', 'Join while StarPort is on', 'Pause Galaxy hotspot while joining Wi-Fi'])
+for (const label of ['Cellular data', 'Priority', 'Join while StarPort is on', 'Pause Galaxy hotspot while joining Wi-Fi'])
   assert.ok(NetworksPage.template.includes(label), label)
 function instance() {
   const vm = { ...NetworksPage.data(), mode: 'local', unauthorized() {} }
@@ -35,6 +37,11 @@ globalThis.fetch = async (_url, options) => { sent.push(options?.body ? JSON.par
 await vm.move(1, -1)
 assert.deepEqual(sent.at(-1), { action: 'order', uuids: [second, first] })
 assert.equal(vm.move(0, -1), undefined)
+await vm.moveUplink(2, -1)
+assert.deepEqual(sent.at(-1), { action: 'uplinks', order: ['wifi', 'bluetooth', 'cellular'] })
+assert.equal(vm.moveUplink(2, 1), undefined)
+assert.equal(vm.uplinkDetail('wifi'), 'Connected to Home.')
+assert.match(vm.uplinkDetail('bluetooth'), /^Off/)
 await vm.setNetwork(value.networks[1], 'whileDriving', false)
 assert.deepEqual(sent.at(-1), { action: 'network', uuid: second, setting: 'whileDriving', value: false })
 await vm.openScan()
@@ -75,6 +82,7 @@ const phoneDetail = () => NetworksPage.computed.phoneDetail.call({
   panReady: NetworksPage.computed.panReady.call(vm),
   panWaiting: NetworksPage.computed.panWaiting.call(vm),
   panWaitingText: NetworksPage.computed.panWaitingText.call(vm),
+  panRole: NetworksPage.computed.panRole.call(vm),
 })
 assert.equal(phoneDetail(), "Active · Android companion · 12.6 MB of the phone's mobile data today")
 vm.phone = { ...companion, active: false }
@@ -84,7 +92,15 @@ assert.equal(phoneDetail(), '')
 vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'active', connected: true, internetOk: true, carryingDefault: true, errorCode: null }
 assert.equal(phoneDetail(), 'Active · iPhone Bluetooth hotspot')
 vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'connected', connected: true, internetOk: true, carryingDefault: false, errorCode: null }
-assert.match(phoneDetail(), /^Ready · iPhone Bluetooth hotspot\./)
+assert.match(phoneDetail(), /^Ready · iPhone Bluetooth hotspot\. The comma uses it only when Wi-Fi and Cellular have no internet\.$/)
+vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'standby', connected: false, internetOk: false, carryingDefault: false, errorCode: null, detail: 'Standing by; Wi-Fi is in use.' }
+assert.equal(vm.panStatusText({ address: 'AA:BB:CC:DD:EE:FF' }), 'Standing by · Standing by; Wi-Fi is in use.')
+assert.match(phoneDetail(), /^Standing by · iPhone Bluetooth hotspot\./)
+vm.snapshot = { ...vm.snapshot, order: ['bluetooth', 'wifi', 'cellular'] }
+assert.equal(NetworksPage.computed.panRole.call(vm), 'The comma uses it first whenever the iPhone is nearby.')
+vm.snapshot = { ...vm.snapshot, order: ['wifi', 'bluetooth', 'cellular'] }
+assert.equal(NetworksPage.computed.panRole.call(vm), 'The comma uses it only when Wi-Fi has no internet.')
+vm.snapshot = { ...vm.snapshot, order: value.order }
 vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'error', connected: false, internetOk: false, carryingDefault: false, errorCode: 'hotspot_unavailable' }
 assert.match(phoneDetail(), /^Waiting for hotspot/)
 vm.phone = companion

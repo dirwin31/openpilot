@@ -271,10 +271,12 @@ class BluetoothLarge(Widget):
   @staticmethod
   def _pan_description(pan: dict | None, selected: bool) -> str:
     if not selected or not pan or not pan.get("enabled"):
-      return "Keeps the hotspot connected while nearby. Uses iPhone data when the comma has no Wi-Fi or cellular internet."
+      return "Uses iPhone data in the order set on Galaxy's Networks page."
     state = pan.get("state")
     if state == "active":
       return "Connected · Using this iPhone for comma internet."
+    if state == "standby":
+      return f"Standing by · {pan.get('detail') or 'A higher-ranked connection is in use.'}"
     if state == "connected":
       return ("Connected · Ready (Wi-Fi or cellular is currently primary)."
               if pan.get("internetOk") else "Connected · Checking internet.")

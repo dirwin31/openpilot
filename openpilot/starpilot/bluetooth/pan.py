@@ -76,13 +76,25 @@ OWNED_PATH = Path('/dev/shm/starpilot-bt-pan.policy')
 BNEP_PROC = Path('/proc/net/bnep')
 DEFAULT_CONFIG = {'version': 1, 'enabled': False, 'address': '', 'profileUuid': ''}
 
-BACKOFF_SECONDS = (5.0, 10.0, 20.0, 40.0, 60.0)
+# Every attempt links to the iPhone, which flashes its hotspot indicator, so a hotspot that keeps refusing is tried less and less.
+BACKOFF_SECONDS = (5.0, 10.0, 20.0, 40.0, 60.0, 120.0, 300.0)
 RECONCILE_INTERVAL_S = 2.0
 ACTIVATION_TIMEOUT_S = 30.0
 HEALTH_PROBE_INTERVAL_S = 15.0
 HEALTH_FAIL_THRESHOLD = 2
 LEASE_SECONDS = 35.0
 IGNORED_PRIMARY_PREFIXES = ('lo', 'spuplink', 'galaxy', 'aa', 'bnep')
+UPLINK_PREFIXES = (('wlan', 'wifi'), ('ppp', 'cellular'), ('wwan', 'cellular'), ('rmnet', 'cellular'))
+UPLINK_NAMES = {'wifi': 'Wi-Fi', 'cellular': 'Cellular'}
+DEFAULT_UPLINK_ORDER = ('wifi', 'cellular', 'bluetooth')
+# After this many refusals in a row the iPhone is left alone until Retry, its Bluetooth reconnecting, or a radio toggle.
+MAX_FAILED_ATTEMPTS = len(BACKOFF_SECONDS) + 1
+# Left alone, the iPhone still gets one quiet try an hour, so a phone fixed overnight needs no Retry.
+GIVEN_UP_RETRY_S = 3600.0
+GIVEN_UP_DETAIL = ('Personal Hotspot kept refusing. Turn on Allow Others to Join on your iPhone; '
+                   + 'the comma asks again within the hour, on the next drive or when the iPhone reconnects.')
+# A higher-ranked connection whose route stays up must fail this many checks in a row before the iPhone is dialed.
+OUTRANKED_DOWN_CHECKS = 2
 
 _STATUS_CACHE: dict[str, tuple[tuple[int, int, int], dict[str, Any]]] = {}
 _OWNER_LOCK = threading.Lock()
@@ -160,6 +172,20 @@ def pan_interface_unhealthy(interface: str, path: Path | None = None, clock: Cal
     return False
   state = _read_cached_status(STATUS_PATH if path is None else path)
   return bool(state and _fresh(state, clock()) and state.get('interface') == interface and state.get('internetOk') is False)
+
+
+def uplink_kind(interface: str) -> str | None:
+  """'wifi' or 'cellular' for a default route's interface; None for anything else, such as Ethernet, which always outranks the hotspot."""
+  return next((kind for prefix, kind in UPLINK_PREFIXES if interface.startswith(prefix)), None)
+
+
+def read_uplink_order() -> list[str]:
+  """The Networks page ranking of Wi-Fi, cellular and the Bluetooth hotspot, best first."""
+  try:
+    from openpilot.starpilot.galaxy.network_prefs import read_prefs
+    return list(read_prefs()['order'])
+  except Exception:
+    return list(DEFAULT_UPLINK_ORDER)
 
 
 def config_path(root: Path | None = None) -> Path:
@@ -679,7 +705,8 @@ class BluetoothPanOwner:
                probe_dns_fn: Callable[[str, list[str]], bool] = probe_dns,
                clock: Callable[[], float] = time.monotonic,
                log: Callable[..., None] | None = None,
-               supported: Callable[[], bool] = bnep_supported) -> None:
+               supported: Callable[[], bool] = bnep_supported,
+               uplink_order: Callable[[], list[str]] = read_uplink_order) -> None:
     self.parked = parked
     self.supported = supported
     self.root = root
@@ -694,6 +721,7 @@ class BluetoothPanOwner:
     self.probe_dns_fn = probe_dns_fn
     self.clock = clock
     self._log = log
+    self.uplink_order = uplink_order
 
     self._lock = threading.RLock()
     self._wake = threading.Event()
@@ -706,6 +734,7 @@ class BluetoothPanOwner:
     self._bluez_owner = ''
     self._nm_owner = ''
     self._backoff_index = 0
+    self._failed_attempts = 0
     self._next_attempt_at = 0.0
     self._activating_since: float | None = None
     self._last_probe_at = -HEALTH_PROBE_INTERVAL_S
@@ -715,6 +744,10 @@ class BluetoothPanOwner:
     self._startup_cleaned = False
     self._last_error_code: str | None = None
     self._reconcile_error = ''
+    self._outranked_down_checks = 0
+    self._peer_was_connected = False
+    self._was_parked = True
+    self._gave_up_at: float | None = None
     self._state: dict[str, Any] = self._build_state()
     with _OWNER_LOCK:
       global _ACTIVE_OWNER
@@ -839,7 +872,7 @@ class BluetoothPanOwner:
         with self._lock:
           if not self._config['enabled'] and not self._config['profileUuid']:
             delay = None
-          elif state['connected']:
+          elif state['connected'] or (state['state'] == 'standby' and not self._outranked_down_checks):
             delay = HEALTH_PROBE_INTERVAL_S
       except Exception as error:
         if type(error).__name__ != self._reconcile_error:  # log a repeating failure once
@@ -874,6 +907,7 @@ class BluetoothPanOwner:
       switching = bool(previous_address and previous_address != address)
       self._generation += 1
       self._backoff_index = 0
+      self._failed_attempts = 0
       self._next_attempt_at = 0.0
       self._last_error_code = None
       self._reset_health()
@@ -892,6 +926,7 @@ class BluetoothPanOwner:
       previous_address = self._config.get('address', '')
       self._generation += 1
       self._backoff_index = 0
+      self._failed_attempts = 0
       self._next_attempt_at = 0.0
       self._last_error_code = None
       self._reset_health()
@@ -920,6 +955,7 @@ class BluetoothPanOwner:
         raise BluetoothRejected('Bluetooth hotspot is not enabled', code='not_enabled')
       self._generation += 1
       self._backoff_index = 0
+      self._failed_attempts = 0
       self._next_attempt_at = 0.0
       self._last_error_code = None
       self._reset_health()
@@ -947,6 +983,7 @@ class BluetoothPanOwner:
     return bool(bluez.get('adapter_path') and bluez.get('powered'))
 
   def _advance_backoff(self) -> None:
+    self._failed_attempts += 1
     delay = BACKOFF_SECONDS[min(self._backoff_index, len(BACKOFF_SECONDS) - 1)]
     self._next_attempt_at = self.clock() + delay
     if self._backoff_index < len(BACKOFF_SECONDS) - 1:
@@ -973,6 +1010,26 @@ class BluetoothPanOwner:
     else:
       self._internet_ok = False
     return self._internet_ok
+
+  def _outranked_by(self, primaries: list[dict[str, Any]], read) -> str:
+    """The name of a working connection ranked above the hotspot, or '' when the hotspot should carry traffic."""
+    order = read(self.uplink_order)
+    rank = order.index('bluetooth') if 'bluetooth' in order else len(order)
+    above = [str(route['dev']) for route in primaries
+             if (kind := uplink_kind(str(route['dev']))) is None or kind not in order or order.index(kind) < rank]
+    working = next((dev for dev in above if read(self.probe_tcp_fn, dev)), '')
+    if working:
+      self._outranked_down_checks = 0
+      kind = uplink_kind(working)
+      return UPLINK_NAMES.get(kind, 'Another connection') if kind else 'Another connection'
+    if not above:
+      self._outranked_down_checks = 0
+      return ''
+    # A route that is still there but fails one check may be a blip: confirm before linking to the iPhone.
+    self._outranked_down_checks += 1
+    if self._outranked_down_checks < OUTRANKED_DOWN_CHECKS:
+      return 'Another connection'
+    return ''
 
   def reconcile_once(self) -> dict[str, Any]:
     with self._reconcile_lock:
@@ -1028,6 +1085,7 @@ class BluetoothPanOwner:
         self._emit_log('bt_pan_daemon_restarted', bluez_changed=bluez_owner != self._bluez_owner,
                        nm_changed=nm_owner != self._nm_owner)
         self._backoff_index = 0
+        self._failed_attempts = 0
         self._next_attempt_at = 0.0
         self._reset_health()
       self._bluez_owner = bluez_owner
@@ -1067,6 +1125,9 @@ class BluetoothPanOwner:
       if not self._radio_powered(bluez):
         self._deactivate_owned(bus, self._config['profileUuid'], delete=False)
         self._reset_health()
+        self._backoff_index = 0
+        self._failed_attempts = 0
+        self._next_attempt_at = 0.0
         state = self._build_state(state='radio_off', detail='Bluetooth is turned off.')
         self._publish_status(state)
         return dict(state)
@@ -1087,11 +1148,38 @@ class BluetoothPanOwner:
         return dict(self._state)
 
       peer_name = peer['name']
+      peer_connected = bool(peer.get('connected'))
+      if peer_connected and not self._peer_was_connected and self._failed_attempts:
+        # The iPhone just came back over Bluetooth (say, getting into the car): worth asking it again.
+        self._backoff_index = 0
+        self._failed_attempts = 0
+        self._next_attempt_at = 0.0
+      self._peer_was_connected = peer_connected
+      parked = bool(self.parked())
+      if self._was_parked and not parked and self._failed_attempts:
+        # A new drive starts the ladder over too.
+        self._backoff_index = 0
+        self._failed_attempts = 0
+        self._next_attempt_at = 0.0
+      self._was_parked = parked
       if peer.get('blocked'):
         self._deactivate_owned(bus, profile_uuid, delete=False)
         self._reset_health()
         state = self._build_state(state='waiting_phone', peer_name=peer_name,
                                   detail='Waiting for phone availability.')
+        self._publish_status(state)
+        return dict(state)
+
+      primaries = _primary_routes(read(self.routes_reader))
+      outranked_by = self._outranked_by(primaries, read)
+      if outranked_by:
+        # Stay off the iPhone entirely while a better connection works: linking shows its hotspot indicator and costs its battery.
+        active = read(bus.nm_active_connection, profile_uuid)
+        if active is not None:
+          bus.deactivate_connection(active['path'])
+        self.route_policy.clear_stale()
+        self._reset_health()
+        state = self._build_state(state='standby', peer_name=peer_name, detail=f'Standing by; {outranked_by} is in use.')
         self._publish_status(state)
         return dict(state)
 
@@ -1138,6 +1226,7 @@ class BluetoothPanOwner:
         if active['state'] == NM_ACTIVE_STATE_ACTIVATED:
           self._activating_since = None
           self._backoff_index = 0
+          self._failed_attempts = 0
           self._next_attempt_at = 0.0
           iface = active['ip_interface'] or peer.get('network_interface', '')
           if not is_pan_interface(iface):
@@ -1147,21 +1236,6 @@ class BluetoothPanOwner:
             return dict(state)
 
           internet_ok = self._probe_pan_health(iface, active.get('nameservers', []), read)
-          routes = read(self.routes_reader)
-          primaries = _primary_routes(routes)
-          primary_up = any(read(self.probe_tcp_fn, str(route['dev'])) for route in primaries)
-
-          if primary_up:
-            self.route_policy.clear_stale()
-            self._last_error_code = None
-            state = self._build_state(
-              state='connected', peer_name=peer_name, connected=True, internet_ok=internet_ok,
-              carrying_default=False, interface=iface,
-              detail='Ready; Wi-Fi or cellular is currently primary.' if internet_ok else 'Connected without internet.',
-            )
-            self._publish_status(state)
-            return dict(state)
-
           if internet_ok:
             self.route_policy.apply(iface, active.get('gateway', ''), override_ipv4=bool(primaries))
             carrying = read(self.route_interface) == iface
@@ -1186,8 +1260,35 @@ class BluetoothPanOwner:
 
       # Not active in NetworkManager
       self.route_policy.clear_stale()
+      attempted = self._activating_since is not None
       self._reset_health()
+      if attempted:
+        # NetworkManager dropped the attempt unfinished (the iPhone refused the link): back off instead of redialing.
+        if not self._failed_attempts:
+          self._emit_log('bt_pan_attempt_dropped', peer=redact_address(address))
+        self._advance_backoff()
+        self._last_error_code = 'hotspot_unavailable'
+        state = self._build_state(state='error', peer_name=peer_name, error_code='hotspot_unavailable',
+                                  detail='Personal Hotspot ended the connection. Turn on Allow Others to Join on your iPhone.',
+                                  retrying=True)
+        self._publish_status(state)
+        return dict(state)
       now = self.clock()
+      if self._failed_attempts < MAX_FAILED_ATTEMPTS:
+        self._gave_up_at = None
+      else:
+        if self._gave_up_at is None:
+          self._gave_up_at = now
+        if now - self._gave_up_at < GIVEN_UP_RETRY_S:
+          # Each attempt flashes the iPhone's hotspot indicator, so stop asking a phone that keeps refusing.
+          state = self._build_state(state='error', peer_name=peer_name, error_code=self._last_error_code or 'hotspot_unavailable',
+                                    detail=GIVEN_UP_DETAIL)
+          self._publish_status(state)
+          return dict(state)
+        # One quiet try: a refusal gives up for another hour rather than restarting the ladder.
+        self._gave_up_at = None
+        self._failed_attempts = MAX_FAILED_ATTEMPTS - 1
+        self._next_attempt_at = 0.0
       if now < self._next_attempt_at:
         retry_code = self._last_error_code
         state = self._build_state(

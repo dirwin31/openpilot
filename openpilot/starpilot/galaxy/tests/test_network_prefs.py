@@ -104,6 +104,25 @@ def test_preferring_cellular_raises_only_the_wifi_route_cost(tmp_path):
   assert network_prefs.apply_preference(tmp_path, NetworkManagerCli(fake_run(calls, '2000'))) == 0 and changes(calls) == []
 
 
+def test_a_saved_wifi_cellular_choice_upgrades_with_the_hotspot_ranked_last(tmp_path):
+  network_prefs.atomic_json(network_prefs.prefs_path(tmp_path), {'prefer': 'cellular', 'pauseHotspot': True, 'parkedOnly': [PHONE]})
+  assert network_prefs.read_prefs(tmp_path) == {'order': ['cellular', 'wifi', 'bluetooth'], 'pauseHotspot': True, 'parkedOnly': [PHONE]}
+
+
+def test_ranking_the_bluetooth_hotspot_keeps_the_wifi_cellular_route_cost(tmp_path):
+  calls = []
+  made, _ = settings(tmp_path, calls)
+  snapshot = made.apply({'action': 'uplinks', 'order': ['bluetooth', 'cellular', 'wifi']}, lambda: True)
+  assert snapshot['order'] == ['bluetooth', 'cellular', 'wifi'] and snapshot['prefer'] == 'cellular'
+  assert ['connection', 'modify', HOME, 'ipv4.route-metric', '2000', 'ipv6.route-metric', '2000'] in changes(calls)
+  # The older Wi-Fi/cellular switch (StarPort's Tools tab) leaves the hotspot where it was ranked.
+  assert made.apply({'action': 'prefer', 'value': 'wifi'}, lambda: True)['order'] == ['bluetooth', 'wifi', 'cellular']
+  for bad in (['wifi', 'cellular'], ['wifi', 'wifi', 'bluetooth'], 'wifi', ['wifi', 'cellular', 'bluetooth', 'bluetooth']):
+    with pytest.raises(ValueError):
+      made.apply({'action': 'uplinks', 'order': bad}, lambda: True)
+  assert network_prefs.read_prefs(tmp_path)['order'] == ['bluetooth', 'wifi', 'cellular']
+
+
 def test_cellular_switch_uses_the_existing_setting_and_changes_need_park(tmp_path):
   calls = []
   made, params = settings(tmp_path, calls)
