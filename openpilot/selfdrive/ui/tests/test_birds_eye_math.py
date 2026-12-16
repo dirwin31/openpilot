@@ -97,6 +97,20 @@ def test_resample_line_extends_back_and_marks_missing():
   assert np.isnan(stopped).all()
 
 
+@pytest.mark.skipif(bem._native_slope_profile is None, reason="native _ribbon not built")
+def test_native_slope_profile_matches_numpy_bit_for_bit():
+  grid = bem.sample_grid()
+  rng = np.random.default_rng(2)
+  for _ in range(300):
+    ys = rng.normal(0, 3, grid.size)
+    ys[rng.random(grid.size) < rng.uniform(0, 1)] = np.nan
+    got, want = bem.slope_profile(grid, ys), bem._slope_profile(grid, ys)
+    assert (got is None) == (want is None)
+    if got is not None:
+      for a, b in zip(got, want, strict=True):
+        assert np.array_equal(a.view(np.uint64), b.view(np.uint64))
+
+
 @pytest.mark.skipif(bem._native_resample is None, reason="native _ribbon not built")
 def test_native_resample_matches_numpy():
   # Bit-identical on the comma; a NumPy built with fused multiply-adds (macOS) can differ in the last bit.
@@ -430,6 +444,31 @@ def test_batched_car_colors_keep_each_palette_and_skip_invisible_cars(monkeypatc
     for actual, expected in zip(_draw_ops(ops), _draw_ops(single), strict=True):
       np.testing.assert_allclose(actual[1], expected[1], atol=1e-4)
       np.testing.assert_array_equal(actual[2], expected[2])
+
+
+def test_native_car_pass_matches_the_numpy_one(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  if ber._native_cars is None:
+    pytest.skip("native _ribbon not built")
+  monkeypatch.setattr(ber, 'rl', SimpleNamespace(cpu=SimpleNamespace(software=True)))
+  rng = np.random.default_rng(5)
+  for fine in (False, True):
+    mesh = ber._car_mesh(ber.LEAD_LENGTH, ber.LEAD_WIDTH, fine=fine)
+    for _ in range(40):
+      view = bem.view_params(RECT, SPEED_ZOOM_CONFIG, yaw=float(rng.uniform(-0.2, 0.2)))
+      poses = [(float(rng.uniform(-3, 90)), float(rng.uniform(-8, 8)), float(rng.uniform(-0.6, 0.6))) for _ in range(rng.integers(0, 5))]
+      palettes = [(((int(rng.integers(0, 32)) * 8,) * 3, float(rng.choice([255, 178.5, 0]))), ((10, 20, 30), 255), ((255, 0, 0), 255))
+                  for _ in poses]
+      native = ber.BirdsEyeRenderer._cars(view, poses, mesh, palettes)
+      monkeypatch.setattr(ber, '_native_cars', None)
+      expected = ber.BirdsEyeRenderer._cars(view, poses, mesh, palettes)
+      monkeypatch.undo()
+      monkeypatch.setattr(ber, 'rl', SimpleNamespace(cpu=SimpleNamespace(software=True)))
+      np.testing.assert_allclose(native[1], expected[1], atol=1e-4)
+      for got, want in zip(native[0], expected[0], strict=True):
+        for a, b in zip(_draw_ops(got), _draw_ops(want), strict=True):
+          np.testing.assert_allclose(a[1], b[1], atol=1e-4)
+          np.testing.assert_array_equal(a[2], b[2])
 
 
 def test_batched_shadows_keep_closed_rings_and_central_fan_in_car_order():

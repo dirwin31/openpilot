@@ -19,10 +19,10 @@ import math
 
 import numpy as np
 
-try:
-  from openpilot.starpilot.ui.native._ribbon import resample as _native_resample  # resample_line in one native pass
+try:  # resample_line and slope_profile in one native pass each
+  from openpilot.starpilot.ui.native._ribbon import resample as _native_resample, slope_profile as _native_slope_profile
 except ImportError:
-  _native_resample = None
+  _native_resample = _native_slope_profile = None
 
 
 @dataclass(frozen=True)
@@ -234,6 +234,12 @@ def gradient(y: np.ndarray, x: np.ndarray) -> np.ndarray:
 
 def slope_profile(grid: np.ndarray, ys: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
   """(distances, dy/dx) of a resampled line's finite points, or None with fewer than two."""
+  if _native_slope_profile is not None:
+    return _native_slope_profile(grid, ys)
+  return _slope_profile(grid, ys)
+
+
+def _slope_profile(grid: np.ndarray, ys: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
   ok = np.isfinite(ys)
   if np.count_nonzero(ok) < 2:
     return None

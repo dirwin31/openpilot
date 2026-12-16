@@ -51,6 +51,10 @@ try:
   from openpilot.starpilot.ui.native._ribbon import map_cells_shown as _native_cells_shown, map_tile_triangles as _native_map_tile
 except ImportError:
   _native_cells_shown = _native_map_tile = None
+try:
+  from openpilot.starpilot.ui.native._ribbon import cars as _native_cars  # _cars' software pass in one native call
+except ImportError:
+  _native_cars = None
 
 
 class _CColor(ctypes.Structure):
@@ -1328,6 +1332,20 @@ def _loft(rings: np.ndarray, parts) -> list:
   stations, points = rings.shape[:2]
   return [(rings[i, b], rings[i + 1, b], rings[i + 1, b + 1], rings[i, b + 1], parts(i, b))
           for b in range(points - 1) for i in range(stations - 1)]
+
+
+def _mesh_arrays(mesh: CarMesh) -> tuple:
+  """A mesh's arrays in the layout _ribbon.cars reads, kept per mesh (_car_mesh caches the meshes)."""
+  held = _MESH_ARRAYS.get(id(mesh))
+  if held is None or held[0] is not mesh:
+    held = _MESH_ARRAYS[id(mesh)] = (mesh, (
+      np.ascontiguousarray(mesh.vertices, dtype=np.float64), np.ascontiguousarray(mesh.normals, dtype=np.float64),
+      np.ascontiguousarray(mesh.face_offsets, dtype=np.float64), np.ascontiguousarray(mesh.parts, dtype=np.int64),
+      np.ascontiguousarray(mesh.starts, dtype=np.int64)))
+  return held[1]
+
+
+_MESH_ARRAYS: dict = {}
 
 
 @lru_cache(maxsize=8)
@@ -3167,6 +3185,8 @@ class BirdsEyeRenderer(Widget):
     The vertices go through the camera on the CPU, and each face that looks toward the camera is drawn as one fan,
     flat-shaded by its normal. The mesh's face order is a painter's order for a camera above, so no depth buffer is
     needed."""
+    if _native_cars is not None and _software():
+      return BirdsEyeRenderer._native_car_ops(view, poses, mesh, palettes)
     screen, visible, shade = BirdsEyeRenderer._car_frames(view, poses, mesh)
     if not len(screen):
       return [], screen
@@ -3201,6 +3221,20 @@ class BirdsEyeRenderer(Widget):
       for c, f, color in zip(car.tolist(), face.tolist(), rgba.tolist(), strict=True):
         offset = base + (c * per_car + starts[f]) * vector2
         cars[c].append((_raw.DrawTriangleFan, offset, counts[f], _ccolor(color)))
+    for ops in cars:
+      ops.append((_keep, screen))
+    return cars, screen
+
+  @staticmethod
+  def _native_car_ops(view, poses, mesh: CarMesh, palettes) -> tuple[list[list], np.ndarray]:
+    """_cars' software branch from one native pass (_ribbon.cars): the same projection, culling, shading and fans."""
+    poses = np.ascontiguousarray(np.asarray(poses, dtype=np.float64).reshape(-1, 3))
+    rgb = np.ascontiguousarray([[color for color, _ in palette] for palette in palettes], dtype=np.float64).reshape(-1, 3, 3)
+    alpha = np.ascontiguousarray([[a for _, a in palette] for palette in palettes], dtype=np.float64).reshape(-1, 3)
+    screen, fans = _native_cars(np.ascontiguousarray(view.matrix, dtype=np.float64),
+                                np.ascontiguousarray(view.position, dtype=np.float64), poses, *_mesh_arrays(mesh), rgb, alpha,
+                                LIGHT_DIRECTION, AMBIENT, DIFFUSE, bem.NEAR_DEPTH, LIGHT)
+    cars = [[(_cpu_triangles, *fan)] if fan is not None else [] for fan in fans]
     for ops in cars:
       ops.append((_keep, screen))
     return cars, screen
