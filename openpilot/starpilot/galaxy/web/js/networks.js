@@ -13,9 +13,12 @@ const SECURITY = ['open', 'wpa', 'unsupported']
 const JOIN_STATES = ['joining', 'joined', 'failed']
 const SLOW_ACTIONS = ['scan', 'join', 'connect']
 const LINKS = { wifi: 'Wi-Fi', cellular: 'Cellular', none: 'Offline', other: 'Other', unknown: 'Unknown' }
+const UPLINKS = { wifi: 'Wi-Fi', cellular: 'Cellular', bluetooth: 'iPhone Bluetooth hotspot' }
+
+export const validOrder = order => Array.isArray(order) && order.length === 3 && Object.keys(UPLINKS).every(uplink => order.includes(uplink))
 
 export function validNetworks(value) {
-  return value?.version === 1 && typeof value.editable === 'boolean' && ['wifi', 'cellular'].includes(value.prefer) &&
+  return value?.version === 1 && typeof value.editable === 'boolean' && ['wifi', 'cellular'].includes(value.prefer) && validOrder(value.order) &&
     typeof value.pauseHotspot === 'boolean' && typeof value.cellular?.enabled === 'boolean' &&
     typeof value.link?.link === 'string' && Array.isArray(value.networks) && value.networks.every(network =>
       /^[0-9a-f-]{36}$/.test(network.uuid) && typeof network.name === 'string' && typeof network.autoJoin === 'boolean' &&
@@ -37,7 +40,13 @@ export const NetworksPage = {
   computed: {
     linkName() { return LINKS[this.snapshot?.link.link] || 'Unknown' },
     panActive() { return !!(this.pan?.enabled && this.pan.carryingDefault && this.pan.internetOk) },
-    panReady() { return !!(this.pan?.enabled && this.pan.connected && this.pan.internetOk && !this.pan.carryingDefault) },
+    panReady() { return !!(this.pan?.enabled && (this.pan.state === 'standby' || (this.pan.connected && this.pan.internetOk && !this.pan.carryingDefault))) },
+    // When the comma reaches for the iPhone hotspot, from where it sits in the ranking.
+    panRole() {
+      const order = this.snapshot?.order || ['wifi', 'cellular', 'bluetooth'], above = order.slice(0, order.indexOf('bluetooth'))
+      if (!above.length) return 'The comma uses it first whenever the iPhone is nearby.'
+      return `The comma uses it only when ${above.map(uplink => UPLINKS[uplink]).join(' and ')} ${above.length > 1 ? 'have' : 'has'} no internet.`
+    },
     panWaiting() { return !!(this.pan?.enabled && !this.panActive && !this.panReady) },
     panPhones() { return Array.isArray(this.pan?.phones) ? this.pan.phones : [] },
     panUnsupported() { return this.pan?.supported === false },
@@ -63,7 +72,7 @@ export const NetworksPage = {
         return this.panWaiting ? `${base} · ${this.panWaitingText}` : base
       }
       if (this.panReady) {
-        return 'Ready · iPhone Bluetooth hotspot. The comma uses it only when it has no Wi-Fi or cellular internet of its own.'
+        return (this.pan.state === 'standby' ? 'Standing by' : 'Ready') + ' · iPhone Bluetooth hotspot. ' + this.panRole
       }
       if (this.panWaiting) return this.panWaitingText
       return ''
@@ -207,11 +216,28 @@ export const NetworksPage = {
       uuids.splice(target, 0, ...uuids.splice(index, 1))
       return this.send({ action: 'order', uuids })
     },
+    uplinkName(uplink) { return UPLINKS[uplink] },
+    uplinkDetail(uplink) {
+      if (uplink === 'cellular') return this.cellularDetail
+      if (uplink === 'wifi') {
+        const joined = this.snapshot.networks.find(network => network.connected)
+        return joined ? `Connected to ${joined.name}.` : 'Not connected right now.'
+      }
+      if (!this.pan?.enabled) return 'Off · turn it on for an iPhone under Bluetooth hotspot.'
+      return this.panActive ? 'Carrying internet now.' : this.panReady ? 'Standing by.' : this.panWaitingText
+    },
+    moveUplink(index, step) {
+      const order = [...this.snapshot.order], target = index + step
+      if (target < 0 || target >= order.length) return
+      order.splice(target, 0, ...order.splice(index, 1))
+      return this.send({ action: 'uplinks', order })
+    },
     setNetwork(network, setting, value) { return this.send({ action: 'network', uuid: network.uuid, setting, value }) },
     isPanPeer(phone) { return !!(this.pan?.enabled && this.pan.address === phone?.address) },
     panStatusText(phone) {
       const pan = this.pan
-      if (!this.isPanPeer(phone)) return this.panUnsupported ? 'Not supported on this comma.' : 'Uses iPhone data when the comma has no Wi-Fi or cellular internet. Turn on Allow Others to Join on the iPhone.'
+      if (!this.isPanPeer(phone)) return this.panUnsupported ? 'Not supported on this comma.' : 'Uses iPhone data in the order set under Connection. Turn on Allow Others to Join on the iPhone.'
+      if (pan.state === 'standby') return `Standing by · ${pan.detail || 'A higher-ranked connection is in use.'}`
       if (pan.state === 'active') return 'Connected · Using this iPhone for comma internet'
       if (pan.state === 'connected') return pan.internetOk ? 'Connected · Ready (Wi-Fi or cellular is currently primary)' : 'Connected · Checking internet'
       if (pan.state === 'connecting') return 'Connecting to Personal Hotspot…'
@@ -258,8 +284,14 @@ export const NetworksPage = {
       <GxNotice v-else-if="snapshot.lastJoin?.state === 'failed'" tone="danger">Couldn't join {{ snapshot.lastJoin.ssid }}. {{ snapshot.lastJoin.error }}</GxNotice>
       <section class="gx-card gx-settings__section"><div class="gx-section__header"><i class="bi bi-arrow-left-right" aria-hidden="true"></i><span class="gx-section__title">Connection</span><span v-if="panActive" class="gx-starport-pill gx-starport-pill--ready" role="status"><i class="bi bi-bluetooth" aria-hidden="true"></i> Internet from iPhone hotspot</span><span v-else-if="phone?.active" class="gx-starport-pill gx-starport-pill--ready" role="status"><i class="bi bi-phone" aria-hidden="true"></i> Internet from Android app</span><span v-else class="gx-chip">{{ linkName }}<template v-if="changed"> · {{ changed }}</template></span></div>
         <div v-if="phoneDetail" class="gx-row gx-networks__phone"><div class="gx-row__info"><span class="gx-row__label">Phone internet</span><span class="gx-row__desc">{{ phoneDetail }}</span></div></div>
-        <GalaxySettingRow :row="choiceRow('Prefer', snapshot.prefer === 'cellular' ? 'Cellular' : 'Wi-Fi', ['Wi-Fi', 'Cellular'], 'Used when both are available; apps reconnect automatically.')" :index="0"
-          :busy="busy" :disabled="!snapshot.editable" :save-value="(index, value) => send({ action: 'prefer', value: value === 'Cellular' ? 'cellular' : 'wifi' })" />
+        <p class="gx-note gx-networks__caption">Priority · the comma goes online over the first one that works; apps reconnect automatically.</p>
+        <div v-for="(uplink, index) in snapshot.order" :key="uplink" class="gx-row gx-networks__row">
+          <div class="gx-row__info"><span class="gx-row__label">{{ index + 1 }}. {{ uplinkName(uplink) }}</span><span class="gx-row__desc">{{ uplinkDetail(uplink) }}</span></div>
+          <div class="gx-actions">
+            <button type="button" class="gx-icon-btn" :aria-label="'Move ' + uplinkName(uplink) + ' up'" :disabled="busy || !snapshot.editable || index === 0" @click="moveUplink(index, -1)"><i class="bi bi-arrow-up" aria-hidden="true"></i></button>
+            <button type="button" class="gx-icon-btn" :aria-label="'Move ' + uplinkName(uplink) + ' down'" :disabled="busy || !snapshot.editable || index === snapshot.order.length - 1" @click="moveUplink(index, 1)"><i class="bi bi-arrow-down" aria-hidden="true"></i></button>
+          </div>
+        </div>
         <GalaxySettingRow :row="switchRow('Cellular data', snapshot.cellular.enabled, cellularDetail)" :index="1"
           :busy="busy" :disabled="!snapshot.editable" :save-value="(index, value) => send({ action: 'cellular', value: value === 'On' })" />
       </section>

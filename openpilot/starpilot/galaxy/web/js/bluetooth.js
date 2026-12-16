@@ -11,7 +11,7 @@ import { GxDialog } from "./dialog.js"
 
 const ADDRESS = /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/
 const OPERATIONS = new Set(["power", "scan", "stop_scan", "connect", "disconnect", "forget", "pair", "accept_pair", "pairing_response", "cancel_pair"])
-const PAN_STATES = new Set(["disabled", "waiting_phone", "connecting", "connected", "active", "radio_off", "error"])
+const PAN_STATES = new Set(["disabled", "waiting_phone", "standby", "connecting", "connected", "active", "radio_off", "error"])
 const PAIR_STATES = new Set(["pairing", "paired", "failed", "canceled"])
 const BLUETOOTH_ERRORS = {
   radio_unavailable: "Bluetooth radio support is unavailable on this device.",

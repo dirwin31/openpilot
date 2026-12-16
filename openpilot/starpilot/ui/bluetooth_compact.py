@@ -389,6 +389,8 @@ class BluetoothCompact(NavScroller):
     state = pan.get("state")
     if state == "active":
       return "active - carrying traffic"
+    if state == "standby":
+      return "standby - better link in use"
     if state == "connected":
       return "connected - ready" if pan.get("internetOk") else "connected - checking internet"
     if state == "connecting":
