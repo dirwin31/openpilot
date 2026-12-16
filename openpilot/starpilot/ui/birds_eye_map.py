@@ -15,6 +15,11 @@ import numpy as np
 from openpilot.starpilot.navigation.road_tiles import BRIDGE, DATA_ZOOM, EXTENT, LINK, MAJOR, MINOR, MOTORWAY, ONEWAY, \
   STREET, STREET_LINK, lat_lon, meters_per_tile, tiles_in_radius, world_xy
 
+try:  # to_car and road_at in one native pass each, bit-identical on the comma
+  from openpilot.starpilot.ui.native._ribbon import road_at as _native_road_at, to_car as _native_to_car
+except ImportError:
+  _native_road_at = _native_to_car = None
+
 RADIUS_M = 400.0          # tiles touching this radius around the car are loaded
 NEAR_M = 300.0            # tiles this close to the car are drawn
 MAX_DEAD_RECKON_S = 1.5
@@ -191,6 +196,8 @@ def segments_of(lines) -> np.ndarray:
 
 def to_car(points, north: float, east: float, bearing: float, lateral: float = 0.0, turn: float = 0.0) -> np.ndarray:
   """North/east metres -> the car frame (x forward, y right), turned by `turn` and shifted `lateral` right."""
+  if _native_to_car is not None:
+    return _native_to_car(points, north, east, bearing, lateral, turn)
   m = pose_matrix(north, east, bearing, lateral, turn)
   p = np.asarray(points, dtype=np.float64)
   return p @ m[:2, :2].T + m[:2, 3]
@@ -216,6 +223,9 @@ def road_at(segments: np.ndarray, x: float = ALIGN_X, max_y: float = ALIGN_MAX_Y
   (y, heading, segment index)."""
   if not len(segments):
     return None
+  if _native_road_at is not None:
+    road = _native_road_at(segments, x, max_y, max_angle, oneway)
+    return road if index or road is None else road[:2]
   p0, p1 = segments[:, 0], segments[:, 1]
   dx, dy = p1[:, 0] - p0[:, 0], p1[:, 1] - p0[:, 1]
   with np.errstate(divide='ignore', invalid='ignore'):

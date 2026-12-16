@@ -21,9 +21,9 @@ import numpy as np
 
 try:  # resample_line, slope_profile and smooth in one native pass each
   from openpilot.starpilot.ui.native._ribbon import resample as _native_resample, slope_profile as _native_slope_profile
-  from openpilot.starpilot.ui.native._ribbon import smooth as _native_smooth
+  from openpilot.starpilot.ui.native._ribbon import lateral_at as _native_lateral_at, smooth as _native_smooth
 except ImportError:
-  _native_resample = _native_slope_profile = _native_smooth = None
+  _native_resample = _native_slope_profile = _native_smooth = _native_lateral_at = None
 
 
 @dataclass(frozen=True)
@@ -377,6 +377,8 @@ def heading_at(grid: np.ndarray, ys: np.ndarray, x: float) -> float:
 
 
 def lateral_at(grid: np.ndarray, ys: np.ndarray, x: float, default: float = 0.0) -> float:
+  if _native_lateral_at is not None:
+    return _native_lateral_at(grid, ys, x, default)
   ok = np.isfinite(ys)
   if np.count_nonzero(ok) < 2 or x < grid[ok][0] or x > grid[ok][-1]:
     return default
