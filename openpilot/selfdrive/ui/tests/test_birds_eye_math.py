@@ -97,6 +97,21 @@ def test_resample_line_extends_back_and_marks_missing():
   assert np.isnan(stopped).all()
 
 
+@pytest.mark.skipif(bem._native_lateral_at is None, reason="native _ribbon not built")
+def test_native_lateral_at_matches_numpy(monkeypatch):
+  grid = np.linspace(-5.0, 190.0, 80)
+  rng = np.random.default_rng(9)
+  for _ in range(300):
+    ys = np.cumsum(rng.normal(0, 0.3, grid.size))
+    ys[rng.random(grid.size) < rng.uniform(0, 0.97)] = np.nan
+    x = float(rng.choice([rng.uniform(-15, 200), grid[rng.integers(grid.size)], np.nan]))
+    got = bem.lateral_at(grid, ys, x, -7.5)
+    monkeypatch.setattr(bem, '_native_lateral_at', None)
+    want = bem.lateral_at(grid, ys, x, -7.5)
+    monkeypatch.undo()
+    np.testing.assert_allclose(got, want, rtol=1e-12)  # bit-identical on the comma; macOS interp uses FMA
+
+
 @pytest.mark.skipif(bem._native_smooth is None, reason="native _ribbon not built")
 def test_native_smooth_matches_numpy_bit_for_bit(monkeypatch):
   rng = np.random.default_rng(8)

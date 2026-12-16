@@ -650,3 +650,26 @@ def test_tile_anchor_marks_one_way_segments_and_draws_turn_lanes_as_streets():
   assert anchor.oneway_mask().tolist() == [True, True, False, True]
   plain = bm.tile_anchor(_north_south_tile())
   assert not plain.oneway_mask().any() and plain.info == ((0, 0),)
+
+
+@pytest.mark.skipif(bm._native_to_car is None, reason="native _ribbon not built")
+def test_native_to_car_and_road_at_match_numpy(monkeypatch):
+  # Bit-identical on the comma; macOS NumPy's matmul may round differently in the last bit.
+  rng = np.random.default_rng(5)
+  for k in range(200):
+    points = rng.normal(0, 3000, (int(rng.integers(0, 50)), 2, 2))
+    pose = (*rng.normal(0, 5000, 2), rng.uniform(-4, 4), rng.normal(0, 2), rng.normal(0, 0.01))
+    segments = rng.normal(0, 30, (int(rng.integers(1, 80)), 2, 2))
+    segments[rng.random(len(segments)) < 0.05] = np.nan
+    oneway = rng.random(len(segments)) < 0.5 if k % 2 else None
+    got = bm.to_car(points, *pose), bm.road_at(segments, x=8.0, max_y=25.0, max_angle=0.8, oneway=oneway, index=True)
+    monkeypatch.setattr(bm, '_native_to_car', None)
+    monkeypatch.setattr(bm, '_native_road_at', None)
+    want = bm.to_car(points, *pose), bm.road_at(segments, x=8.0, max_y=25.0, max_angle=0.8, oneway=oneway, index=True)
+    monkeypatch.undo()
+    np.testing.assert_allclose(got[0], want[0], rtol=1e-12, atol=1e-9)
+    assert got[0].shape == want[0].shape
+    assert (got[1] is None) == (want[1] is None)
+    if got[1] is not None:
+      assert got[1][2] == want[1][2]
+      np.testing.assert_allclose(got[1][:2], want[1][:2], rtol=1e-12)

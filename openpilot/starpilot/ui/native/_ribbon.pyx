@@ -1021,3 +1021,73 @@ def smooth(previous, current, double alpha):
     else:
       out[i] = c[i]
   return out_array
+
+
+from libc.math cimport atan, fma
+
+
+def lateral_at(grid, ys, double x, double default):
+  """birds_eye_math.lateral_at: np.interp of ys's finite rows at x, or default outside them (or with fewer than two)."""
+  cdef const double[::1] g = np.ascontiguousarray(grid, dtype=np.float64)
+  cdef const double[::1] y = np.ascontiguousarray(ys, dtype=np.float64)
+  cdef Py_ssize_t n = y.shape[0], m = 0, i
+  if g.shape[0] != n:
+    raise ValueError("grid and ys differ in length")
+  cdef double* buffer = <double*>malloc(sizeof(double) * 2 * n + 1)
+  if buffer == NULL:
+    raise MemoryError()
+  cdef double value = default
+  try:
+    for i in range(n):
+      if isfinite(y[i]):
+        buffer[m], buffer[n + m] = g[i], y[i]
+        m += 1
+    if m >= 2 and not (x < buffer[0] or x > buffer[m - 1]):
+      value = np_interp(x, buffer, buffer + n, m)
+  finally:
+    free(buffer)
+  return value
+
+
+def to_car(points, double north, double east, double bearing, double lateral, double turn):
+  """birds_eye_map.to_car: p @ R.T + t with pose_matrix's R and t. Each row is in the fused multiply-add order of the
+  comma's NumPy matmul, so the result is bit-identical there."""
+  p_array = np.ascontiguousarray(points, dtype=np.float64)
+  cdef const double[:, ::1] p = p_array.reshape(-1, 2)
+  cdef double theta = turn - bearing, c = cos(theta), s = sin(theta)
+  cdef double tx = -(c * north - s * east), ty = -(s * north + c * east) + lateral, ns = -s
+  cdef Py_ssize_t i, n = p.shape[0]
+  out_array = np.empty((n, 2))
+  cdef double[:, ::1] out = out_array
+  for i in range(n):
+    out[i, 0] = fma(p[i, 1], ns, p[i, 0] * c) + tx
+    out[i, 1] = fma(p[i, 1], c, p[i, 0] * s) + ty
+  return out_array.reshape(p_array.shape)
+
+
+def road_at(segments, double x, double max_y, double max_angle, oneway):
+  """birds_eye_map.road_at with index: (y, heading, segment index) of the nearest roughly forward car-frame segment
+  crossing x, or None. oneway (parallel to segments, or None) keeps a one-way segment only when it runs forward."""
+  cdef const double[:, :, ::1] seg = np.ascontiguousarray(segments, dtype=np.float64)
+  cdef Py_ssize_t i, n = seg.shape[0], best = -1
+  cdef const unsigned char[::1] one
+  cdef bint check = oneway is not None and len(oneway) == n
+  if check:
+    one = np.ascontiguousarray(oneway, dtype=np.bool_).view(np.uint8)
+  cdef double dx, dy, t, y, angle, best_y = 0, best_angle = 0
+  for i in range(n):
+    dx, dy = seg[i, 1, 0] - seg[i, 0, 0], seg[i, 1, 1] - seg[i, 0, 1]
+    if not fabs(dx) > 1e-6:
+      continue
+    t = (x - seg[i, 0, 0]) / dx
+    y = seg[i, 0, 1] + t * dy
+    angle = atan(dy / dx)
+    if not (t >= 0 and t <= 1 and fabs(y) < max_y and fabs(angle) < max_angle):
+      continue
+    if check and one[i] and not dx > 0:
+      continue
+    if best < 0 or fabs(y) < fabs(best_y):
+      best, best_y, best_angle = i, y, angle
+  if best < 0:
+    return None
+  return best_y, best_angle, best

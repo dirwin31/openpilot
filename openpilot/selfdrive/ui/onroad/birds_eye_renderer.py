@@ -3587,7 +3587,8 @@ class BirdsEyeRenderer(Widget):
       north, east = np.float64(pose[0]), np.float64(pose[1])
       mask = (lo[:, 0] - reach < north) & (north < hi[:, 0] + reach) & (lo[:, 1] - reach < east) & (east < hi[:, 1] + reach)
       cls, level = _class_level(anchor)
-      held = self._map_near[id(anchor)] = (anchor, pose[0], pose[1], segments[mask], _oneway(anchor)[mask], cls[mask], level[mask])
+      held = self._map_near[id(anchor)] = (anchor, pose[0], pose[1], segments[mask], _oneway(anchor)[mask],
+                                           np.stack((cls[mask], level[mask]), axis=1))
     return held[3]
 
   def _near_oneway(self, anchor) -> np.ndarray:
@@ -3596,8 +3597,7 @@ class BirdsEyeRenderer(Widget):
 
   def _near_class_level(self, anchor) -> np.ndarray:
     """(class, deck level) per segment of _near_segments(anchor), as an (M, 2) array."""
-    held = self._map_near[id(anchor)]
-    return np.stack((held[5], held[6]), axis=1)
+    return self._map_near[id(anchor)][5]
 
   def _map_alignment(self, scene, placed) -> tuple[float, float]:
     """The map's (lateral, turn) correction: map matching, so the car sits on its road in the map.
