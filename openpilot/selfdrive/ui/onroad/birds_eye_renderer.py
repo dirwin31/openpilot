@@ -3050,10 +3050,14 @@ class BirdsEyeRenderer(Widget):
         raw = to_car(controls[:, 1:3], *pose)  # the frame the map segments are in
         held = self._control_masks[id(mesh)] = (mesh, now, point_segment_distance(raw, roads) <= CONTROL_ON_ROAD)
       on_road = held[2]
+      if not on_road.any():
+        continue
       xy = to_car(controls[:, 1:3], *pose, lateral, turn)
-      for index, (cls, (x, y), ok) in enumerate(zip(controls[:, 0].astype(int), xy, on_road, strict=True)):
-        if ok and near < x < far and abs(y - self._lateral_at(scene, x, hold_ends=True)) <= CONTROL_PATH_Y:
-          found.append((float(x), int(cls), float(y), (id(mesh), index)))
+      # Only the on-road controls in range reach the per-control path check.
+      for index in np.flatnonzero(on_road & (xy[:, 0] > near) & (xy[:, 0] < far)):
+        x, y = xy[index]
+        if abs(y - self._lateral_at(scene, x, hold_ends=True)) <= CONTROL_PATH_Y:
+          found.append((float(x), int(controls[index, 0]), float(y), (id(mesh), int(index))))
     out: list = []
     for x, cls, y, key in sorted(found):
       if not any(c == cls and abs(x - px) < CONTROL_MERGE for c, px, _, _ in out):
