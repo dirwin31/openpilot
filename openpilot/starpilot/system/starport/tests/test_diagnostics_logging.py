@@ -668,3 +668,59 @@ def test_report_shows_certificate_line():
   assert report["certificate"]["sha256"] == "abcd1234abcd1234"
   assert "Certificate: installed: True; sha256: abcd1234abcd1234; expires: 2026-12-23; days left: 18; app version: 15.8.1" in \
     compat_report.render_text(report)
+
+
+def test_render_load_reports_only_selected_cores_and_separates_runqueue(monkeypatch):
+  from pathlib import Path
+  from openpilot.starpilot.system.starport import render_profile as profile
+
+  stats = iter(["cpu  20 0 0 80\ncpu0 20 0 5 50 5 0 0 0 2 0\ncpu3 1 0 0 9 0 0 0 0\nintr 0\n",
+                "cpu0 80 0 15 70 15 0 0 0 7 0\ncpu3 2 0 0 18 0 0 0 0\n"])
+  sched = iter(["100 50 2", "700 350 3"])
+  monkeypatch.setattr(profile, "open", lambda path: io.StringIO(next(stats)), raising=False)
+  monkeypatch.setattr(Path, "read_text", lambda path: next(sched))
+  monkeypatch.setattr(profile, "time", SimpleNamespace(monotonic_ns=iter([0, 1000]).__next__,
+                                                       process_time_ns=iter([0, 850]).__next__))
+  before, after = profile._load_sample((0, 1, 2)), profile._load_sample((0, 1, 2))
+  assert profile._load_delta(before, after) == {"process_pct": 85, "main_pct": 60, "runqueue_pct": 30, "cpu0_pct": 70}
+  assert profile._load_delta(after, before) == {}
+
+
+def test_render_load_works_without_kernel_statistics(monkeypatch):
+  from pathlib import Path
+  from openpilot.starpilot.system.starport import render_profile as profile
+
+  def unavailable(path):
+    raise PermissionError(path)
+
+  monkeypatch.setattr(profile, "open", unavailable, raising=False)
+  monkeypatch.setattr(Path, "read_text", lambda path: "unavailable")
+  assert profile._load_sample((0, 1, 2))[2:] == (None, {})
+  assert profile._load_delta((0, 0, (0, 0), {}), (100, 40, (0, 0), {})) == {"process_pct": 40}
+
+
+def test_render_load_records_slowest_frame_and_resets_after_pause(monkeypatch):
+  from openpilot.starpilot.system.starport import render_profile as profile
+
+  samples = iter([(i, i, None, {}) for i in range(4)])
+  monkeypatch.setattr(profile, "_load_sample", lambda cores: next(samples))
+  monkeypatch.setattr(profile, "time", SimpleNamespace(thread_time=iter([0, .01, .04, .05, .07, .10, .11, .12, .13]).__next__))
+  load = profile.RenderLoad((0, 1, 2))
+  load.begin()
+  load.add("map", 0)
+  load.finish(.150, 120_000_000)
+  load.begin()
+  load.finish(.080, 65_000_000)
+  report = load.report()
+  assert report["cpu_ms"] == {"frame": 30, "map": 5}
+  assert report["slowest_ms"] == {"wall": 150, "frame": 40, "map": 10}
+  assert report["capture_to_submit_start_p95_ms"] == 120
+  load.begin()
+  load.finish(.5, 400_000_000)
+  load.reset()
+  load.begin()
+  load.finish(.02, 15_000_000)
+  report = load.report()
+  assert report["cpu_ms"] == {"frame": 10}
+  assert report["slowest_ms"] == {"wall": 20, "frame": 10}
+  assert report["capture_to_submit_start_p95_ms"] == 15

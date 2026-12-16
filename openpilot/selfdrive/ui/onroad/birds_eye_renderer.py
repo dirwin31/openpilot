@@ -1810,8 +1810,13 @@ class BirdsEyeRenderer(Widget):
 
   def _render_frame(self, rect):
     if self.source is not None:
+      load = getattr(self, 'projection_load', None)
+      if load:
+        began = time.thread_time()
       sm, started_frame = self.source()
       self.poll(sm, started_frame)
+      if load:
+        load.add("poll", began)
     self.draw(rect)
 
   def view_config(self) -> bem.BirdsEyeConfig:
@@ -1891,11 +1896,19 @@ class BirdsEyeRenderer(Widget):
           ground.clear()
 
       try:
+        load = getattr(self, 'projection_load', None)
+        if load:
+          began = time.thread_time()
         route = self._map(scene, view.x_max, tiles=True, ground=view if saved is None else None)
+        if load:
+          load.add("map", began)
+          began = time.thread_time()
         road = None
         if scene.valid:
           self._update_throttle(scene)
           road = self._road_draw(scene, reference)
+          if load:
+            load.add("road", began)
           run(road.road)
         if self._map_decks is not None:  # overpasses cross over the car's road, under its lane lines and path
           flush_ground()
@@ -1918,9 +1931,13 @@ class BirdsEyeRenderer(Widget):
         run(self._shadows([pose for _, pose in leads]))
         self._ego_ground(run)
         flush_ground()
+        if load:
+          load.add("ground", began)
       finally:
         _end_ground(saved)
         clip.begin_scissor_mode(rect.x, rect.y, rect.width, rect.height)
+      if load:
+        began = time.thread_time()
       self._horizon(rect, field)
       self._street_labels(rect, view)
       if scene.valid:
@@ -1932,6 +1949,8 @@ class BirdsEyeRenderer(Widget):
       self._ego(scene, view)
       self._route_status(rect)
       self._speed_limit_sign(scene, rect)
+      if load:
+        load.add("overlays", began)
     finally:
       rl.rl_draw_render_batch_active()
       _raw.rlEnableBackfaceCulling()

@@ -81,6 +81,109 @@ class RenderPipelineSummary:
     return report
 
 
+def _load_sample(cores):
+  """One sample per reporting window, on the render thread. Kernel accounting is optional."""
+  cpus = {}
+  try:
+    with open("/proc/stat") as stats:
+      for line in stats:
+        if not line.startswith("cpu"):
+          break
+        name, *fields = line.split()
+        if name == "cpu" or int(name[3:]) not in cores:
+          continue
+        # Linux guest ticks are already included in user/nice. I/O wait is idle CPU.
+        user, nice, system, idle, wait, irq, softirq, steal = map(int, fields[:8])
+        busy = user + nice + system + irq + softirq + steal
+        cpus[name] = (busy, busy + idle + wait)
+  except (OSError, ValueError):
+    cpus.clear()
+  try:
+    run, queued, _ = map(int, Path("/proc/thread-self/schedstat").read_text().split())
+    sched = (run, queued)
+  except (OSError, ValueError):
+    sched = None
+  return time.monotonic_ns(), time.process_time_ns(), sched, cpus
+
+
+def _load_delta(before, after):
+  """Whole-window percentages. Process CPU includes workers, in units of one core."""
+  start, process, sched, cpus = before
+  end, current, latest, now = after
+  elapsed = end - start
+  if elapsed <= 0:
+    return {}
+  load = {"process_pct": round(100 * (current - process) / elapsed, 1)}
+  if sched and latest:
+    run, queued = latest[0] - sched[0], latest[1] - sched[1]
+    if run > 0 and queued >= 0:
+      load["main_pct"] = round(100 * run / elapsed, 1)
+      load["runqueue_pct"] = round(100 * queued / elapsed, 1)
+  for name, (busy, total) in now.items():
+    if name in cpus:
+      used, ticks = busy - cpus[name][0], total - cpus[name][1]
+      if ticks > 0 and 0 <= used <= ticks:
+        load[name + "_pct"] = round(100 * used / ticks, 1)
+  return load
+
+
+class RenderLoad:
+  """CPU within active frames, plus scheduling across the whole window (including pacing).
+
+  Nested CPU means are per full render, including zeros for skipped stages. The slowest frame
+  carries its own breakdown so a CPU spike can be distinguished from time off CPU.
+  frame includes update and layout. layout includes snapshot and birds. birds includes poll,
+  map, ground (including road), and overlays. Ages end immediately before readback.start,
+  matching the retained scene budget even for frames that fail to publish.
+  """
+
+  def __init__(self, cores):
+    self.cores = cores
+    self.reset()
+
+  def reset(self):
+    self.baseline = None
+    self.frames = 0
+    self.cpu = Counter()
+    self.frame = {}
+    self.slowest = {}
+    self.ages = deque(maxlen=240)
+
+  def begin(self):
+    if self.baseline is None:
+      self.baseline = _load_sample(self.cores)
+    self.started = time.thread_time()
+
+  def add(self, name, start):
+    elapsed = time.thread_time() - start
+    self.frame[name] = self.frame.get(name, 0.) + elapsed
+    return elapsed
+
+  def finish(self, wall, age_ns):
+    self.add("frame", self.started)
+    self.frames += 1
+    self.ages.append(age_ns)
+    if wall > self.slowest.get("wall", 0):
+      self.slowest = dict(self.frame, wall=wall)
+    for name, seconds in self.frame.items():
+      self.cpu[name] += seconds
+    self.frame.clear()
+
+  def report(self):
+    latest = _load_sample(self.cores)
+    ages = sorted(self.ages)
+    report = {
+      "mono_s": round(latest[0] / 1e9, 3),
+      "load": _load_delta(self.baseline, latest),
+      "cpu_ms": {k: round(v * 1000 / self.frames, 2) for k, v in self.cpu.items()},
+      "slowest_ms": {k: round(v * 1000, 2) for k, v in self.slowest.items()},
+      "capture_to_submit_start_p95_ms": round(ages[(95 * len(ages) - 1) // 100] / 1e6, 2),
+    }
+    self.reset()
+    self.baseline = latest
+    return report
+
+
 class RenderSummary:
   """Frame rate and mean frame time of the renderer while it renders, for the profile header.
 

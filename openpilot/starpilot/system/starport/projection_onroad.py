@@ -197,6 +197,7 @@ class ProjectionOnroad:
   arranger: LayoutArranger | None = None  # set up in __init__
   _arrange_notice: tuple[str, float] | None = None
   _arrange_fallback = None
+  render_load = None
 
   def __init__(self, *, dependencies=None, viewport=None, customization=None, certificate_days=None, native_focus=None,
                layout_watcher=None, render_layer=False, reconnect_notice="", streaming: Callable[[], bool] | None = None,
@@ -418,7 +419,13 @@ class ProjectionOnroad:
     layers = getattr(self.onroad, 'projection_layers', None)
     if layers is not None:
       view.projection_background = layers.background
+    load = self.render_load
+    if load:
+      view.projection_load = load
+      began = time.thread_time()
     view.render(rect)
+    if load:
+      load.add("birds", began)
 
   def _birds_eye_layer(self, rect, state):
     """Overlay panel, above the camera and below the HUD widgets; full mode draws in the camera layer instead."""
@@ -791,7 +798,12 @@ class ProjectionOnroad:
     if ui.started:
       now_ns = time.monotonic_ns()
       timer_enabled = bool((self.customization or {}).get('widgets', {}).get('stopped_timer', {}).get('enabled', False))
+      load = self.render_load
+      if load:
+        began = time.thread_time()
       state = self.adapter.build(self.native.shell_mode.ONROAD, now_ns=now_ns, stopped_timer_enabled=timer_enabled).onroad
+      if load:
+        load.add("snapshot", began)
       if self.customization is not None:
         from openpilot.starpilot.system.starport.projection_layout import projection_customization
         if state.customization is not self._base_customization:
