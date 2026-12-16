@@ -1100,3 +1100,19 @@ def path_geometry(grid, path, double x0, double end, double width, double min_px
     left[i, 0], left[i, 1] = xs[i] + ty * half, ys[i] + -tx * half
     right[i, 0], right[i, 1] = xs[i] - ty * half, ys[i] - -tx * half
   return xs_array, ys_array, left_array, right_array
+
+
+def smooth(previous, current, double alpha):
+  """birds_eye_math.smooth for same-shaped 1-D float64 rows: previous + (current - previous) * alpha, and current
+  wherever either is not finite. Bit-identical to the NumPy form."""
+  cdef const double[::1] p = np.ascontiguousarray(previous, dtype=np.float64)
+  cdef const double[::1] c = np.ascontiguousarray(current, dtype=np.float64)
+  cdef Py_ssize_t i, n = c.shape[0]
+  out_array = np.empty(n)
+  cdef double[::1] out = out_array
+  for i in range(n):
+    if isfinite(p[i]) and isfinite(c[i]):
+      out[i] = p[i] + (c[i] - p[i]) * alpha
+    else:
+      out[i] = c[i]
+  return out_array

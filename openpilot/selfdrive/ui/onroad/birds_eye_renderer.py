@@ -475,14 +475,21 @@ def _floats(value) -> np.ndarray:
   return np.asarray(list(value), dtype=np.float64)
 
 
+def _padded(values: np.ndarray, size: int, fill: float = 0.0) -> np.ndarray:
+  """values (at most size of them) followed by fill up to size: np.pad's result without its per-call overhead."""
+  out = np.full(size, fill)
+  out[:values.size] = values
+  return out
+
+
 def model_lines(model, grid):
   """Resampled path, lane lines and road edges from a modelV2 message (or a duck-typed stand-in)."""
   pos = model.position
-  path = bem.resample_line(_floats(pos.x), _floats(pos.y), grid, extend_back=False)
+  px = _floats(pos.x)
+  path = bem.resample_line(px, _floats(pos.y), grid, extend_back=False)
   path[grid < 0] = np.nan
   accel_src = _floats(model.acceleration.x) if hasattr(model, 'acceleration') else np.empty(0)
   path_accel = None
-  px = _floats(pos.x)
   if accel_src.size and px.size:
     n = min(accel_src.size, px.size)
     path_accel = bem.resample_line(px[:n], accel_src[:n], grid, extend_back=False)
@@ -490,7 +497,7 @@ def model_lines(model, grid):
   edges = [bem.resample_line(_floats(edge.x), _floats(edge.y), grid) for edge in list(model.roadEdges)[:2]]
   probs = np.nan_to_num(_floats(model.laneLineProbs)[:4])
   stds = _floats(model.roadEdgeStds)[:2]
-  return path, path_accel, lanes, np.pad(probs, (0, 4 - probs.size)), edges, np.pad(stds, (0, 2 - stds.size), constant_values=1.0)
+  return path, path_accel, lanes, _padded(probs, 4), edges, _padded(stds, 2, 1.0)
 
 
 def _line_ystd(line, grid) -> np.ndarray | None:
@@ -529,7 +536,7 @@ def model_extras(model, grid) -> ModelExtras:
     stds = _floats(model.laneLineStds)[:4]
   except (AttributeError, TypeError, ValueError):
     stds = np.zeros(0)
-  stds = np.pad(stds, (0, 4 - stds.size))
+  stds = _padded(stds, 4)
   profile = bem.path_curvature(model)
   curvature = bem.resample_line(*profile, grid, extend_back=False) if profile is not None else None
   meta = getattr(model, 'meta', None)
