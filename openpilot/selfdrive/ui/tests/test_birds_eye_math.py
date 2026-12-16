@@ -471,6 +471,38 @@ def test_native_car_pass_matches_the_numpy_one(monkeypatch):
           np.testing.assert_array_equal(a[2], b[2])
 
 
+def test_native_path_rows_match_numpy(monkeypatch):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  if ber._native_path is None or ber.SOFT_ENDS:
+    pytest.skip("native _ribbon not built")
+  renderer = ber.BirdsEyeRenderer()
+  _, reference = renderer._views(RECT, renderer.view_config())
+  scene = renderer.scene
+  rng = np.random.default_rng(6)
+  for _ in range(60):
+    path = np.cumsum(rng.normal(0, 0.05, scene.grid.size))
+    path[scene.grid > rng.uniform(10, 150)] = np.nan
+    scene.path = path
+    end = float(rng.uniform(2, 120))
+    native = renderer._build_path(scene, reference, end)
+    monkeypatch.setattr(ber, '_native_path', None)
+    expected = renderer._build_path(scene, reference, end)
+    monkeypatch.undo()
+    # Bit-identical on the comma; macOS NumPy's interp uses fused multiply-adds (last-bit differences at the end cut).
+    np.testing.assert_allclose(native.end, expected.end, rtol=1e-12)
+    for got, want in ((native.strips, expected.strips), (native.curve_edge, expected.curve_edge)):
+      ops, wants = _draw_ops(got), _draw_ops(want)
+      assert [(op[2], op[3].r, op[3].g, op[3].b, op[3].a) for op in ops] == [(op[2], op[3].r, op[3].g, op[3].b, op[3].a) for op in wants]
+      for a, b in zip([op for op in got if op[0] is ber._keep], [op for op in want if op[0] is ber._keep], strict=True):
+        np.testing.assert_allclose(a[1], b[1], atol=1e-4)
+
+
+def test_alpha_groups_one_alpha_is_one_strip():
+  for a in (np.full(7, 0.7), np.full(2, 0.0), np.full(5, 1.0)):
+    seg = (a[:-1] + a[1:]) / 2  # the general rule, by hand
+    assert bem.alpha_groups(a, 0.04) == [(0, a.size, float((seg.min() + seg.max()) / 2))]
+
+
 def test_batched_shadows_keep_closed_rings_and_central_fan_in_car_order():
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   renderer = ber.BirdsEyeRenderer()
