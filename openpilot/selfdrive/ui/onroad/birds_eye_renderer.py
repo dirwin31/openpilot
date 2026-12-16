@@ -1148,21 +1148,23 @@ def _cells_triangles(cells) -> _TileTriangles:
   vertices of the cells in view and picks their triangles by mask instead of one strip at a time."""
   if cells.triangles:
     return cells.triangles[0]
-  sizes = [n for _, n, _ in cells.calls]
-  starts = np.cumsum([0] + sizes)
-  keys: dict = {}
-  index, cell, key = [], [], []
-  for (_, n, layer), row, cell_index in zip(cells.calls, starts[:-1].tolist(), cells.cell_of.tolist(), strict=True):
-    if n < 3:
-      continue
-    order = _strip_order(n) + row
-    index.append(order)
-    cell.append(np.full(len(order), cell_index, np.int32))
-    key.append(np.full(len(order), keys.setdefault(layer, len(keys)), np.int16))
-  row_cell = np.repeat(np.asarray(cells.cell_of, np.int32), sizes) if sizes else np.empty(0, np.int32)
-  joined = (np.concatenate(index).astype(np.intp), np.concatenate(cell), np.concatenate(key)) if index else \
-    (np.empty(0, np.intp), np.empty(0, np.int32), np.empty(0, np.int16))
-  entry = _TileTriangles(cells.vertices, row_cell, *joined, tuple(keys), {})
+  sizes = np.fromiter((n for _, n, _ in cells.calls), np.intp, len(cells.calls))
+  starts = np.cumsum(sizes) - sizes
+  cell_of = np.asarray(cells.cell_of, np.int32)
+  row_cell = np.repeat(cell_of, sizes)
+  strips = np.flatnonzero(sizes >= 3)
+  # every strip's triangles (0 1 2) (1 2 3) .. at once
+  tris = sizes[strips] - 2
+  first = np.repeat(starts[strips] - (np.cumsum(tris) - tris), tris) + np.arange(int(tris.sum()))
+  index = (first[:, None] + np.arange(3)).ravel()
+  layers = np.fromiter((cells.calls[i][2] for i in strips.tolist()), np.int64, len(strips))
+  found, seen, which = np.unique(layers, return_index=True, return_inverse=True)
+  rank = np.empty(len(found), np.int16)
+  rank[np.argsort(seen)] = np.arange(len(found))  # layer keys numbered in order of first appearance
+  key = np.repeat(rank[which.ravel()], tris * 3)
+  cell = np.repeat(cell_of[strips], tris * 3)
+  keys = tuple(found[np.argsort(seen)].tolist())
+  entry = _TileTriangles(cells.vertices, row_cell, index.astype(np.intp), cell, key, keys, {})
   cells.triangles.append(entry)
   return entry
 

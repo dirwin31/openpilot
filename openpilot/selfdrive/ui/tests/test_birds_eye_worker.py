@@ -194,6 +194,21 @@ def test_software_map_tiles_pick_the_same_triangles_as_drawing_each_strip():
     assert ber._tile_pick(tile, shown)[1] is index  # kept while the same cells are in view
 
 
+def test_tile_triangles_skip_short_strips_and_number_layers_by_first_use():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  sizes = [4, 2, 3, 0, 5]
+  calls = [(0, n, key) for n, key in zip(sizes, [7, 3, 3, 9, 7], strict=True)]
+  cell_of = np.array([5, 6, 7, 8, 9], np.int32)
+  cells = ber.MapCells(np.zeros((10, 2)), np.ones(10), [], np.zeros((sum(sizes), 2), np.float32), [], cell_of, calls, [])
+  tile = ber._cells_triangles(cells)
+  np.testing.assert_array_equal(tile.index.reshape(-1, 3), [[0, 1, 2], [1, 2, 3], [6, 7, 8], [9, 10, 11], [10, 11, 12], [11, 12, 13]])
+  assert tile.keys == (7, 3)
+  np.testing.assert_array_equal(tile.key, [0] * 6 + [1] * 3 + [0] * 9)
+  np.testing.assert_array_equal(tile.cell, [5] * 6 + [7] * 3 + [9] * 9)
+  np.testing.assert_array_equal(tile.row_cell, np.repeat(cell_of, sizes))
+  assert (tile.index.dtype, tile.cell.dtype, tile.key.dtype) == (np.intp, np.int32, np.int16)
+
+
 def test_map_cells_leave_the_collector_nothing_to_scan_and_free_with_their_tile():
   import gc
   import pickle
