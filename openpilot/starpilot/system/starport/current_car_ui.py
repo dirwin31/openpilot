@@ -382,6 +382,9 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
       sampler.start()
       resources.callback(sampler.close)
     load = layout.render_load = RenderLoad(BACKGROUND_RENDER_CORES)
+    resources.callback(load.close)
+    if layers:
+      layers.load = load
     summary = RenderSummary(time.monotonic(), content=stream_content)
     pipeline_summary = RenderPipelineSummary(time.monotonic_ns()) if sampler is not None else None
     camera_pacer = CameraPacer()

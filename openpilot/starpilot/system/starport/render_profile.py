@@ -21,6 +21,7 @@ Sampling runs at 25 samples a second.
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import threading
@@ -127,6 +128,9 @@ def _load_delta(before, after):
   return load
 
 
+_collector_clock = time.thread_time  # bound once: a collection can start inside any code, tests' patched clocks included
+
+
 class RenderLoad:
   """CPU within active frames, plus scheduling across the whole window (including pacing).
 
@@ -135,11 +139,32 @@ class RenderLoad:
   frame includes update and layout. layout includes snapshot and birds. birds includes poll,
   map, ground (including road), and overlays. Ages end immediately before readback.start,
   matching the retained scene budget even for frames that fail to publish.
+  w_<key> is each laid-out widget (road_camera holds the full birds-eye view); gc is collector time on
+  the render thread and gc_full its full passes. heaviest_ms is the frame with the most CPU.
   """
 
   def __init__(self, cores):
     self.cores = cores
+    self._thread = threading.get_ident()
+    self._collecting = None
+    gc.callbacks.append(self._collected)
     self.reset()
+
+  def _collected(self, phase, info):
+    if threading.get_ident() != self._thread:
+      return
+    if phase == "start":
+      self._collecting = _collector_clock()
+    elif self._collecting is not None:
+      elapsed = _collector_clock() - self._collecting
+      self.frame["gc"] = self.frame.get("gc", 0.) + elapsed
+      if info.get("generation") == 2:
+        self.frame["gc_full"] = self.frame.get("gc_full", 0.) + elapsed
+      self._collecting = None
+
+  def close(self):
+    if self._collected in gc.callbacks:
+      gc.callbacks.remove(self._collected)
 
   def reset(self):
     self.baseline = None
@@ -147,6 +172,7 @@ class RenderLoad:
     self.cpu = Counter()
     self.frame = {}
     self.slowest = {}
+    self.heaviest = {}
     self.ages = deque(maxlen=240)
 
   def begin(self):
@@ -165,6 +191,8 @@ class RenderLoad:
     self.ages.append(age_ns)
     if wall > self.slowest.get("wall", 0):
       self.slowest = dict(self.frame, wall=wall)
+    if self.frame["frame"] > self.heaviest.get("frame", 0):
+      self.heaviest = dict(self.frame, wall=wall)
     for name, seconds in self.frame.items():
       self.cpu[name] += seconds
     self.frame.clear()
@@ -177,6 +205,7 @@ class RenderLoad:
       "load": _load_delta(self.baseline, latest),
       "cpu_ms": {k: round(v * 1000 / self.frames, 2) for k, v in self.cpu.items()},
       "slowest_ms": {k: round(v * 1000, 2) for k, v in self.slowest.items()},
+      "heaviest_ms": {k: round(v * 1000, 2) for k, v in self.heaviest.items()},
       "capture_to_submit_start_p95_ms": round(ages[(95 * len(ages) - 1) // 100] / 1e6, 2),
     }
     self.reset()

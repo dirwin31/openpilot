@@ -33,6 +33,7 @@ class RetainedUI:
     self.next_widgets = 0.
     self.camera_pass = False
     self.bird_due = False
+    self.load = None  # render_profile.RenderLoad: per-widget CPU for the drive log
 
   def begin(self, started, now):
     document = self.layout.customization
@@ -203,6 +204,16 @@ class RetainedUI:
           begin(parent.x, parent.y, parent.width, parent.height)
 
   def draw(self, key, state, draw, pending=False):
+    if self.load is None:
+      self._draw(key, state, draw, pending)
+      return
+    began = time.thread_time()
+    try:
+      self._draw(key, state, draw, pending)
+    finally:
+      self.load.add("w_" + key, began)
+
+  def _draw(self, key, state, draw, pending):
     if not self.enabled or self.document is None or key not in INTERVAL:
       draw()
       return
