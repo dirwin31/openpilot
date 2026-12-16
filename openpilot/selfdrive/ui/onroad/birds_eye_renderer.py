@@ -659,10 +659,12 @@ def _arrow(x: float, y: float, heading: float, bend: float, length: float, rgba)
 class MapCells(NamedTuple):
   centres: np.ndarray       # (K, 2) north/east of each cell's centre
   radii: np.ndarray         # (K,) reach of each cell's lines from its centre
-  layers: list              # per road class, minor first: (road class, [(cell index, (draw call, vertices, count))])
-  keep: list                # the vertex buffers the ops point into
+  layers: list              # per road class, minor first: (road class, [(cell index, (vertices, count))])
+  vertices: np.ndarray      # (V, 2) every strip's vertices in calls order, one buffer the collector never scans
+  keep: list                # each strip's vertices, as views of that buffer
   cell_of: np.ndarray       # (N,) the cell of each entry of calls
-  calls: list               # every layer's (draw call, vertices, count, layer key) flattened, in draw order
+  calls: list               # every layer's (vertices, count, layer key) flattened, in draw order
+  triangles: list           # the tile's _TileTriangles once built, so it is dropped with the tile
 
 
 def _map_lines(anchor) -> tuple:
@@ -702,17 +704,22 @@ MAP_KEYS = tuple(base + c for c in range(5) for base in
 
 def _cells_from_data(data) -> MapCells:
   centres, radii, layer_data = data
-  layers, keep = [], []
+  # Copied into one buffer: each array unpickled from the helper holds a memoryview that the full collection scans.
+  strips = [arr for _, items in layer_data for _, arr in items]
+  vertices = np.concatenate(strips).astype(np.float32, copy=False).reshape(-1, 2) if strips else np.empty((0, 2), np.float32)
+  base, row = vertices.ctypes.data, vertices.strides[0]
+  layers, keep, start = [], [], 0
   for road_class, items in layer_data:
     layer = []
     for i, arr in items:
-      arr = np.ascontiguousarray(arr, dtype=np.float32)
-      keep.append(arr)
-      layer.append((i, (_raw.DrawTriangleStrip, arr.ctypes.data, arr.shape[0])))
+      n = len(arr)
+      keep.append(vertices[start:start + n])
+      layer.append((i, (base + start * row, n)))
+      start += n
     layers.append((road_class, layer))
   cell_of = np.array([i for _, layer in layers for i, _ in layer], dtype=np.int32)
-  calls = [(func, ptr, n, key) for key, layer in layers for _, (func, ptr, n) in layer]
-  return MapCells(centres, radii, layers, keep, cell_of, calls)
+  calls = [(ptr, n, key) for key, layer in layers for _, (ptr, n) in layer]
+  return MapCells(centres, radii, layers, vertices, keep, cell_of, calls, [])
 
 
 class MapMesh(NamedTuple):
@@ -1127,7 +1134,6 @@ def _fill_ground(ops, starts: list, world: np.ndarray, view: bem.ViewParams) -> 
 
 class _TileTriangles(NamedTuple):
   """A map tile's draw calls as one triangle list, built once per tile for the software pass."""
-  cells: object
   flat: np.ndarray      # (N, 2) every vertex of the tile
   row_cell: np.ndarray  # (N,) the cell of each vertex
   index: np.ndarray     # (T,) the triangle list: every strip of 3+ vertices in draw order, as rows of flat
@@ -1137,34 +1143,27 @@ class _TileTriangles(NamedTuple):
   picks: dict           # shown cells (bytes) -> (vertices of those cells, the triangle list as rows of them, color keys)
 
 
-_tile_triangles: dict = {}  # id(MapCells) -> _TileTriangles
-
-
 def _cells_triangles(cells) -> _TileTriangles:
   """A tile's vertex buffers joined and its strips laid out as one triangle list, once, so a frame only projects the
   vertices of the cells in view and picks their triangles by mask instead of one strip at a time."""
-  entry = _tile_triangles.get(id(cells))
-  if entry is None or entry.cells is not cells:
-    if len(_tile_triangles) >= 64:
-      _tile_triangles.clear()
-    sizes = [len(arr) for arr in cells.keep]
-    starts = np.cumsum([0] + sizes)
-    row_of = {arr.ctypes.data: int(row) for arr, row in zip(cells.keep, starts[:-1], strict=True)}
-    flat = np.concatenate(cells.keep).reshape(-1, 2) if cells.keep else np.empty((0, 2), np.float32)
-    keys: dict = {}
-    index, cell, key = [], [], []
-    for (_, ptr, n, layer), cell_index in zip(cells.calls, cells.cell_of.tolist(), strict=True):
-      if n < 3:
-        continue
-      order = _strip_order(n) + row_of[ptr]
-      index.append(order)
-      cell.append(np.full(len(order), cell_index, np.int32))
-      key.append(np.full(len(order), keys.setdefault(layer, len(keys)), np.int16))
-    row_cell = np.repeat(np.asarray(cells.cell_of, np.int32), sizes) if sizes else np.empty(0, np.int32)
-    joined = (np.concatenate(index).astype(np.intp), np.concatenate(cell), np.concatenate(key)) if index else \
-      (np.empty(0, np.intp), np.empty(0, np.int32), np.empty(0, np.int16))
-    entry = _TileTriangles(cells, flat, row_cell, *joined, tuple(keys), {})
-    _tile_triangles[id(cells)] = entry
+  if cells.triangles:
+    return cells.triangles[0]
+  sizes = [n for _, n, _ in cells.calls]
+  starts = np.cumsum([0] + sizes)
+  keys: dict = {}
+  index, cell, key = [], [], []
+  for (_, n, layer), row, cell_index in zip(cells.calls, starts[:-1].tolist(), cells.cell_of.tolist(), strict=True):
+    if n < 3:
+      continue
+    order = _strip_order(n) + row
+    index.append(order)
+    cell.append(np.full(len(order), cell_index, np.int32))
+    key.append(np.full(len(order), keys.setdefault(layer, len(keys)), np.int16))
+  row_cell = np.repeat(np.asarray(cells.cell_of, np.int32), sizes) if sizes else np.empty(0, np.int32)
+  joined = (np.concatenate(index).astype(np.intp), np.concatenate(cell), np.concatenate(key)) if index else \
+    (np.empty(0, np.intp), np.empty(0, np.int32), np.empty(0, np.int16))
+  entry = _TileTriangles(cells.vertices, row_cell, *joined, tuple(keys), {})
+  cells.triangles.append(entry)
   return entry
 
 
@@ -3451,9 +3450,9 @@ class BirdsEyeRenderer(Widget):
         shown = (x > -MAP_BEHIND - r) & (x < x_max + r) & (np.abs(y) < MAP_BEHIND + x_max * 0.9 + r)
         if not shown.any():
           continue
-        calls = cells.calls
-        ops = [(func, ptr, n, colours.get(key, fallback))
-               for func, ptr, n, key in map(calls.__getitem__, np.flatnonzero(shown[cells.cell_of]).tolist())]
+        calls, strip = cells.calls, _raw.DrawTriangleStrip
+        ops = [(strip, ptr, n, colours.get(key, fallback))
+               for ptr, n, key in map(calls.__getitem__, np.flatnonzero(shown[cells.cell_of]).tolist())]
         placed_camera = outer @ pose_matrix(*pose, lateral=lateral, turn=turn)
         _raw.rlSetMatrixModelview(_CMatrix(*placed_camera.astype(np.float32).ravel().tolist()))
         _run(ops)

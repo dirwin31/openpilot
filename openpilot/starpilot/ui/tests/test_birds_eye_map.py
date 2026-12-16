@@ -169,7 +169,7 @@ def test_map_lines_are_cut_into_cells_and_each_cells_pieces_join_into_one_strip(
   bend = np.array([(x, 0.002 * max(x, 0.0) ** 2) for x in np.arange(-150.0, 150.0, 5.0)])
   cells = ber._map_cells(bm.Anchor(0.0, 0.0, 1.0, ((STREET, bend),), bm.segments_of([(STREET, bend)])))
   ends = [np.frombuffer((ctypes.c_float * (n * 2)).from_address(ptr), dtype=np.float32).reshape(-1, 2)
-          for c, layer in cells.layers if c < ber.MAP_EDGE_KEY for _, (_, ptr, n) in layer]
+          for c, layer in cells.layers if c < ber.MAP_EDGE_KEY for _, (ptr, n) in layer]
   assert len(ends) >= 2
   tails = {tuple(np.round(v, 3)) for strip in ends for v in (strip[-2], strip[-1])}
   heads = [tuple(np.round(v, 3)) for strip in ends for v in (strip[0], strip[1])]
@@ -177,7 +177,7 @@ def test_map_lines_are_cut_into_cells_and_each_cells_pieces_join_into_one_strip(
   lines = [(STREET, np.array([(10.0, 10.0), (10.0, 60.0)])), (STREET, np.array([(30.0, 10.0), (30.0, 60.0)]))]
   cells = ber._map_cells(bm.Anchor(0.0, 0.0, 1.0, tuple(lines), bm.segments_of(lines)))
   ((_, layer),) = [x for x in cells.layers if x[0] < ber.MAP_EDGE_KEY]
-  assert len(layer) == 1 and layer[0][1][2] == 2 * 2 + 2 + 2 * 2, 'two ribbons and a two-vertex bridge in one call'
+  assert len(layer) == 1 and layer[0][1][1] == 2 * 2 + 2 + 2 * 2, 'two ribbons and a two-vertex bridge in one call'
   assert cells.radii[0] >= np.hypot(25.0, 25.0)
 
 

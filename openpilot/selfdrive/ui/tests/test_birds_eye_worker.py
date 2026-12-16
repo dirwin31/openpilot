@@ -56,7 +56,7 @@ def test_renderer_cells_from_the_helper_match_the_local_build():
   line = _bend()
   anchor = bm.Anchor(0.0, 0.0, 1.0, ((bm.STREET, line),), bm.segments_of([(bm.STREET, line)]))
   local, remote = ber._map_cells(anchor), ber._map_cells_off_thread(anchor)
-  assert [(n, key) for _, _, n, key in local.calls] == [(n, key) for _, _, n, key in remote.calls]
+  assert [(n, key) for _, n, key in local.calls] == [(n, key) for _, n, key in remote.calls]
   np.testing.assert_array_equal(local.cell_of, remote.cell_of)
 
 
@@ -177,14 +177,14 @@ def test_software_map_tiles_pick_the_same_triangles_as_drawing_each_strip():
                 for _ in range(40))
   cells = ber._cells_from_data(bew.map_cells_data(lines, WIDTHS))
   matrix = np.array([[0.1, 2.0, 0.0, 640], [1.5, -0.2, 0.0, 300], [0, 0, 1, 0], [0.01, 0.002, 0, 1.0]])
-  colors = {key: ber._ccolor((7 * key % 255, 50, 90, 255)) for key in {call[3] for call in cells.calls}}
+  colors = {key: ber._ccolor((7 * key % 255, 50, 90, 255)) for key in {call[2] for call in cells.calls}}
   tile = ber._cells_triangles(cells)
   for shown in (rng.random(len(cells.centres)) < 0.5, np.ones(len(cells.centres), bool)):
     rows = np.cumsum([0] + [len(array) for array in cells.keep])
     start = {array.ctypes.data: int(row) for array, row in zip(cells.keep, rows[:-1], strict=True)}
     pixels = ber._ground_screen(matrix, np.concatenate(cells.keep))
     expected = ber._CpuFill()
-    for _, pointer, count, key in map(cells.calls.__getitem__, np.flatnonzero(shown[cells.cell_of]).tolist()):
+    for pointer, count, key in map(cells.calls.__getitem__, np.flatnonzero(shown[cells.cell_of]).tolist()):
       if count >= 3:
         expected.add(pixels[start[pointer]:start[pointer] + count], True, colors[key])
     vertices, index, keys = ber._tile_pick(tile, shown)
@@ -192,6 +192,28 @@ def test_software_map_tiles_pick_the_same_triangles_as_drawing_each_strip():
     np.testing.assert_array_equal(ber._ground_screen(matrix, vertices)[index], np.concatenate(expected.points))
     np.testing.assert_array_equal(palette[keys], np.concatenate(expected.colors))
     assert ber._tile_pick(tile, shown)[1] is index  # kept while the same cells are in view
+
+
+def test_map_cells_leave_the_collector_nothing_to_scan_and_free_with_their_tile():
+  import gc
+  import pickle
+  import weakref
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  rng = np.random.default_rng(5)
+  lines = tuple((int(rng.integers(0, 3)), rng.uniform(-400, 400, 2) + np.cumsum(rng.normal(0, 25, (6, 2)), axis=0)) for _ in range(30))
+  data = pickle.loads(pickle.dumps(bew.map_cells_data(lines, WIDTHS), protocol=pickle.HIGHEST_PROTOCOL))  # as the helper sends it
+  cells = ber._cells_from_data(data)
+  del data
+  gc.collect()
+  assert not any(gc.is_tracked(arr) or isinstance(arr.base, memoryview) for arr in cells.keep)
+  assert not any(gc.is_tracked(call) for call in cells.calls)
+  for arr, (ptr, n, _) in zip(cells.keep, cells.calls, strict=True):
+    assert arr.ctypes.data == ptr and len(arr) == n
+  tile = ber._cells_triangles(cells)
+  assert ber._cells_triangles(cells) is tile and tile.flat is cells.vertices
+  gone = weakref.ref(tile.flat)
+  del cells, tile
+  assert gone() is None, 'a dropped tile frees its triangles without waiting for a full collection'
 
 
 def test_bridges_draw_over_the_ground_roads_and_tunnels_under_them():
