@@ -2,6 +2,7 @@
 
 import ctypes
 import os
+import select
 import struct
 
 _IN_NONBLOCK, _IN_CLOEXEC = 0o4000, 0o2000000
@@ -22,10 +23,14 @@ class ParamChanges:
       error = ctypes.get_errno()
       os.close(self.fd)
       raise OSError(error, f"cannot watch {directory}")
+    self._pending = select.poll()  # "nothing new" without a read that raises
+    self._pending.register(self.fd, select.POLLIN)
 
   def changed(self) -> set[str] | None:
     """Names written or removed since the last call; EVERYTHING if events were lost."""
     names: set[str] = set()
+    if not self._pending.poll(0):
+      return names
     while True:
       try:
         data = os.read(self.fd, 65536)
