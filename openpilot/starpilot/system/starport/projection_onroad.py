@@ -804,7 +804,7 @@ class ProjectionOnroad:
       if load:
         began = time.thread_time()
       state = self.adapter.build(self.native.shell_mode.ONROAD, now_ns=now_ns, stopped_timer_enabled=timer_enabled,
-                                 weather_enabled=weather_enabled).onroad
+                                 weather_enabled=weather_enabled, onroad_view_only=True).onroad
       if load:
         load.add("snapshot", began)
       if self.customization is not None:
@@ -816,11 +816,15 @@ class ProjectionOnroad:
           # The car screen's display options live in the AA layout, not the comma's settings.
           self._projection_appearance = self._own_appearance(state.appearance)
           self._base_appearance = state.appearance
-        state = replace(state, customization=self._projection_customization, appearance=self._projection_appearance,
-                        reverse_driver_camera=False)
+        changes = {'customization': self._projection_customization, 'appearance': self._projection_appearance,
+                   'reverse_driver_camera': False}
+      else:
+        changes = {}
       # Touch hit-tests read viewport_width; the view draws at the car canvas width (1920 for a 1280x720 head unit).
       if state.viewport_width != self.width:
-        state = replace(state, viewport_width=self.width)
+        changes['viewport_width'] = self.width
+      if changes:
+        state = replace(state, **changes)  # one copy of the 80-field state, not one per change
       real_alert = state.alert
       state = self._with_certificate_notice(self._with_reconnect_notice(state, now_ns), now_ns)
       state = self._with_bookmark_notice(state, now_ns)
