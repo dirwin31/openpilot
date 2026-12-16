@@ -724,3 +724,25 @@ def test_render_load_records_slowest_frame_and_resets_after_pause(monkeypatch):
   assert report["cpu_ms"] == {"frame": 10}
   assert report["slowest_ms"] == {"wall": 20, "frame": 10}
   assert report["capture_to_submit_start_p95_ms"] == 15
+  load.close()
+
+
+def test_render_load_counts_collector_time_on_the_render_thread_only(monkeypatch):
+  import threading
+  from openpilot.starpilot.system.starport import render_profile as profile
+
+  clock = iter([1.0, 1.25, 2.0, 2.5]).__next__
+  monkeypatch.setattr(profile, "_collector_clock", clock)
+  load = profile.RenderLoad((0, 1, 2))
+  try:
+    load._collected("start", {"generation": 0})
+    load._collected("stop", {"generation": 0})
+    load._collected("start", {"generation": 2})
+    load._collected("stop", {"generation": 2})
+    worker = threading.Thread(target=load._collected, args=("start", {"generation": 2}))
+    worker.start()
+    worker.join()
+    assert load.frame == {"gc": 0.75, "gc_full": 0.5}
+  finally:
+    load.close()
+  assert load._collected not in __import__("gc").callbacks
