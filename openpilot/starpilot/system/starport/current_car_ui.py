@@ -374,13 +374,14 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     sizes = f"{request.width}x{request.height}, visible {geometry.width}x{geometry.height} at scale {geometry.scale:.3f}"
     print(f"car view frame: {sizes}, margins {request.margin_w}x{request.margin_h}, screen buffer {screen}", flush=True)
     from openpilot.starpilot.system.starport import identity as identity_store
-    from openpilot.starpilot.system.starport.render_profile import RenderPipelineSummary, RenderSampler, RenderSummary
+    from openpilot.starpilot.system.starport.render_profile import RenderLoad, RenderPipelineSummary, RenderSampler, RenderSummary
     config = identity_store.load_config()
     sampler = None
     if config["render_profile"]:
       sampler = RenderSampler(identity_store.LOG_DIR / "render_profile.txt", max_bytes=config["render_profile_kb"] * 1024)
       sampler.start()
       resources.callback(sampler.close)
+    load = layout.render_load = RenderLoad(BACKGROUND_RENDER_CORES)
     summary = RenderSummary(time.monotonic(), content=stream_content)
     pipeline_summary = RenderPipelineSummary(time.monotonic_ns()) if sampler is not None else None
     camera_pacer = CameraPacer()
@@ -463,6 +464,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
           sampler.rendering = False
         context.pause()
         time.sleep(0.05)
+        load.reset()
         summary.reset(time.monotonic())
         continue
       if pending != request:
@@ -499,10 +501,13 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         publish_readback()
       if sampler is not None:
         sampler.rendering = True
+      load.begin()
       frame_began = time.monotonic()
       context.begin_frame(now)
       phase = time.monotonic()
+      update_cpu = time.thread_time()
       ui_state.update()
+      load.add("update", update_cpu)
       summary.add("update", time.monotonic() - phase)
       if messaging.recv_one_or_none(saved_bookmarks) is not None and ui_state.started:
         layout.bookmark_saved()
@@ -552,7 +557,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
             rl.rl_translatef(phone_split.comma.x, 0, 0)
           layout_cpu = time.thread_time()
           layout.render()
-          summary.add("layout_cpu", time.thread_time() - layout_cpu)
+          summary.add("layout_cpu", load.add("layout", layout_cpu))
           if phone_split:
             rl.rl_translatef(-phone_split.comma.x, 0, 0)
           if now < touch_setup_until:
@@ -586,7 +591,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
           if cabin is not None and layers is not None:
             refresh.latch_cabin(cabin, layers.cabin_frame)
           rendered = ui_state.started and layout.camera_stream is None and layout.birds_eye_display() == 'full'
-          submission = time.monotonic_ns()
+        submission = time.monotonic_ns()
         readback.start(regions)
         summary.add("submit", time.monotonic() - phase)
         in_flight_ns = refresh.presentation_time(captured_ns, submission) if refresh else captured_ns
@@ -600,10 +605,12 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
           if refresh and published:
             refresh.retain(phone_camera, timestamp, captured_ns, submission, rendered=rendered)
       done = time.monotonic()
+      load.finish(done - frame_began, submission - captured_ns)
       if layers:
         layers.finish(done - frame_began)
       report = summary.frame_done(frame_began, done, camera_paced=camera_paced)
       if report is not None:
+        report.update(load.report())
         if layers:
           report["reused_widgets"] = layers.stats()
           report["dpu_layers"] = layers.plane_stats()

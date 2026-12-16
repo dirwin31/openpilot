@@ -87,8 +87,12 @@ class TestProjectionBirdsEye(unittest.TestCase):
     view = self.view(native, self.layout(display='full'))
     renderer = FakeBirdsEye.instances[0]
     content = (30, 30, 2820, 1020)
+    from openpilot.starpilot.system.starport.render_profile import RenderLoad
+    view.render_load = RenderLoad((0, 1, 2))
     view.camera_stream = 'stale'
     view._camera_layer(content, self.state())
+    self.assertIs(renderer.projection_load, view.render_load)
+    self.assertGreaterEqual(view.render_load.frame['birds'], 0)
     self.assertNotIn('camera_render', events)
     self.assertIsNone(view.camera_stream, 'no camera frame is drawn, so none is paced')
     self.assertEqual(renderer.rendered, [(content, False, 1.0, content)])
