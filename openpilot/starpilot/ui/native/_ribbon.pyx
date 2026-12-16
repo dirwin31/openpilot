@@ -844,3 +844,66 @@ def map_tile_triangles(const float[:, ::1] vertices, const Py_ssize_t[::1] index
           out_colors[fills] = palette[k]
           fills += 1
   return points_array[:fills], colors_array[:fills], deck_points_array[:decks], deck_colors_array[:decks]
+
+
+def resample(xs, ys, grid, bint extend_back):
+  """birds_eye_math.resample_line in one pass, with np.interp's arithmetic, so the result is bit-identical."""
+  cdef const double[::1] gx = np.ascontiguousarray(grid, dtype=np.float64)
+  cdef const double[::1] ax = np.ascontiguousarray(xs, dtype=np.float64)
+  cdef const double[::1] ay = np.ascontiguousarray(ys, dtype=np.float64)
+  cdef Py_ssize_t n = min(ax.shape[0], ay.shape[0]), g = gx.shape[0], i, m = 0, k = 0, lo, hi, mid
+  out_array = np.full(g, np.nan)
+  cdef double[::1] out = out_array
+  if n < 2:
+    return out_array
+  px_array, py_array = np.empty(n), np.empty(n)
+  cdef double[::1] px = px_array, py = py_array
+  cdef double top = 0, previous = 0, x, slope, value
+  for i in range(n):  # finite points only, x made non-decreasing
+    if isfinite(ax[i]) and isfinite(ay[i]):
+      x = ax[i]
+      if m and x < top:
+        x = top
+      top = x
+      px[m], py[m] = x, ay[i]
+      m += 1
+  if m < 2:
+    return out_array
+  for i in range(m):  # drop points within 1e-4 of the one before (before dropping)
+    if i == 0 or px[i] - previous > 1e-4:
+      previous = px[i]
+      px[k], py[k] = px[i], py[i]
+      k += 1
+    else:
+      previous = px[i]
+  if k < 2:
+    return out_array
+  for i in range(g):
+    x = gx[i]
+    if x < px[0]:
+      if extend_back:
+        out[i] = py[0]
+      continue
+    if not (x <= px[k - 1]):
+      continue
+    if x == px[k - 1]:
+      out[i] = py[k - 1]
+      continue
+    lo, hi = 0, k - 1  # px[lo] <= x < px[hi]
+    while hi - lo > 1:
+      mid = (lo + hi) >> 1
+      if px[mid] <= x:
+        lo = mid
+      else:
+        hi = mid
+    if px[lo] == x:
+      out[i] = py[lo]
+      continue
+    slope = (py[lo + 1] - py[lo]) / (px[lo + 1] - px[lo])
+    value = slope * (x - px[lo]) + py[lo]
+    if value != value:
+      value = slope * (x - px[lo + 1]) + py[lo + 1]
+      if value != value and py[lo] == py[lo + 1]:
+        value = py[lo]
+    out[i] = value
+  return out_array
