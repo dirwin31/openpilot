@@ -19,10 +19,11 @@ import math
 
 import numpy as np
 
-try:  # resample_line and slope_profile in one native pass each
+try:  # resample_line, slope_profile and smooth in one native pass each
   from openpilot.starpilot.ui.native._ribbon import resample as _native_resample, slope_profile as _native_slope_profile
+  from openpilot.starpilot.ui.native._ribbon import smooth as _native_smooth
 except ImportError:
-  _native_resample = _native_slope_profile = None
+  _native_resample = _native_slope_profile = _native_smooth = None
 
 
 @dataclass(frozen=True)
@@ -450,6 +451,8 @@ def smooth(previous: np.ndarray | None, current: np.ndarray, alpha: float) -> np
   """Exponential blend toward current; NaNs and shape changes take the new value directly."""
   if previous is None or previous.shape != current.shape:
     return current.copy()
+  if _native_smooth is not None and current.ndim == 1 and current.dtype == np.float64 and previous.dtype == np.float64:
+    return _native_smooth(previous, current, alpha)
   out = previous + (current - previous) * alpha
   fresh = ~np.isfinite(previous) | ~np.isfinite(current)
   out[fresh] = current[fresh]

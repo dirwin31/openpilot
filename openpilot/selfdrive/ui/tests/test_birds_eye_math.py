@@ -97,6 +97,20 @@ def test_resample_line_extends_back_and_marks_missing():
   assert np.isnan(stopped).all()
 
 
+@pytest.mark.skipif(bem._native_smooth is None, reason="native _ribbon not built")
+def test_native_smooth_matches_numpy_bit_for_bit(monkeypatch):
+  rng = np.random.default_rng(8)
+  for _ in range(200):
+    previous, current = rng.normal(0, 3, 90), rng.normal(0, 3, 90)
+    previous[rng.random(90) < 0.2] = np.nan
+    current[rng.random(90) < 0.2] = np.inf
+    got = bem.smooth(previous, current, 0.55)
+    monkeypatch.setattr(bem, '_native_smooth', None)
+    want = bem.smooth(previous, current, 0.55)
+    monkeypatch.undo()
+    assert np.array_equal(got.view(np.uint64), want.view(np.uint64))
+
+
 @pytest.mark.skipif(bem._native_slope_profile is None, reason="native _ribbon not built")
 def test_native_slope_profile_matches_numpy_bit_for_bit():
   grid = bem.sample_grid()
