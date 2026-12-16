@@ -747,7 +747,7 @@ def ground_triangles(const float[:, ::1] world, const double[:, ::1] matrix, con
 # and arithmetic (to_car, _ground_screen, _on_screen): which cells are in view, then the triangles of those cells
 # through the camera, those wholly past one edge of the ground pass's scissor left out, with each one's color.
 
-from libc.math cimport fabs
+from libc.math cimport cos, fabs, fmin, sin
 
 
 @boundscheck(False)
@@ -907,3 +907,127 @@ def resample(xs, ys, grid, bint extend_back):
         value = py[lo]
     out[i] = value
   return out_array
+
+
+def cars(const double[:, ::1] matrix, const double[::1] position, const double[:, ::1] poses, const double[:, ::1] vertices,
+         const double[:, ::1] normals, const double[::1] offsets, const long[::1] parts, const long[::1] starts,
+         const double[:, :, ::1] rgb, const double[:, ::1] alpha, const double[::1] light, double ambient, double diffuse,
+         double near, long light_part):
+  """BirdsEyeRenderer._cars for the software renderer in one pass: every car's mesh through the camera, its faces that
+  look toward the camera flat-shaded by the light, and those faces fan-triangulated in painter order.
+
+  Returns the vertices in pixels (C, V, 2) and, per car, (points (3T, 2) float32, packed ABGR (3T,)) or None when
+  no face of it is drawn."""
+  cdef Py_ssize_t count = poses.shape[0], nv = vertices.shape[0], nf = normals.shape[0], c, v, f, j, i, t, n, total
+  cdef double cs, sn, x, y, px, py, pz, dx, dy, cam0, cam1, cam2, l0, l1, l2, shade, k, a
+  cdef double ax[3][3]
+  cdef double tr[3]
+  cdef double P[3][4]
+  cdef int rows[3]
+  rows[0], rows[1], rows[2] = 0, 1, 3
+  for j in range(3):
+    for i in range(4):
+      P[j][i] = matrix[rows[j], i]
+  screen_array = np.empty((count, nv, 2), dtype=np.float32)
+  cdef float[:, :, ::1] screen = screen_array
+  drawn_array = np.zeros(nf, dtype=np.uint8)
+  color_array = np.zeros(nf, dtype=np.uint32)
+  cdef unsigned char[::1] drawn = drawn_array
+  cdef unsigned int[::1] color = color_array
+  cdef unsigned int r, g, b, aa
+  cdef long part
+  cdef bint anydrawn
+  out = []
+  for c in range(count):
+    x, y = poses[c, 0], poses[c, 1]
+    cs, sn = cos(poses[c, 2]), sin(poses[c, 2])
+    for j in range(3):
+      ax[0][j] = cs * P[j][0] + sn * P[j][1]
+      ax[1][j] = cs * P[j][1] - sn * P[j][0]
+      ax[2][j] = P[j][2]
+      tr[j] = (x * P[j][0] + y * P[j][1]) + P[j][3]
+    for v in range(nv):
+      px = (vertices[v, 0] * ax[0][0] + vertices[v, 1] * ax[1][0] + vertices[v, 2] * ax[2][0]) + tr[0]
+      py = (vertices[v, 0] * ax[0][1] + vertices[v, 1] * ax[1][1] + vertices[v, 2] * ax[2][1]) + tr[1]
+      pz = (vertices[v, 0] * ax[0][2] + vertices[v, 1] * ax[1][2] + vertices[v, 2] * ax[2][2]) + tr[2]
+      if pz < near:
+        pz = near
+      screen[c, v, 0] = <float>(px / pz)
+      screen[c, v, 1] = <float>(py / pz)
+    dx, dy = position[0] - x, position[1] - y
+    cam0, cam1, cam2 = cs * dx + sn * dy, cs * dy - sn * dx, position[2]
+    l0, l1, l2 = cs * light[0] + sn * light[1], cs * light[1] - sn * light[0], light[2]
+    total = 0
+    anydrawn = False
+    for f in range(nf):
+      part = parts[f]
+      a = alpha[c, part]
+      drawn[f] = (cam0 * normals[f, 0] + cam1 * normals[f, 1] + cam2 * normals[f, 2]) > offsets[f] and a > 0
+      if not drawn[f]:
+        continue
+      anydrawn = True
+      if part == light_part:
+        k = 1.0
+      else:
+        shade = l0 * normals[f, 0] + l1 * normals[f, 1] + l2 * normals[f, 2]
+        k = nearbyint((ambient + diffuse * (shade if shade > 0 else 0.0)) * 64) / 64
+      r = <unsigned int>fmin(255.0, rgb[c, part, 0] * k)
+      g = <unsigned int>fmin(255.0, rgb[c, part, 1] * k)
+      b = <unsigned int>fmin(255.0, rgb[c, part, 2] * k)
+      a = nearbyint(a)
+      aa = <unsigned int>(0 if a < 0 else (255 if a > 255 else a))
+      color[f] = (aa << 24) | (b << 16) | (g << 8) | r
+      n = starts[f + 1] - starts[f] - 2
+      if n > 0:
+        total += n
+    if not anydrawn:
+      out.append(None)
+      continue
+    points_array = np.empty((3 * total, 2), dtype=np.float32)
+    colors_array = np.empty(3 * total, dtype=np.uint32)
+    _car_fans(screen[c], starts, drawn, color, points_array, colors_array)
+    out.append((points_array, colors_array))
+  return screen_array, out
+
+
+cdef void _car_fans(const float[:, ::1] screen, const long[::1] starts, const unsigned char[::1] drawn,
+                    const unsigned int[::1] color, float[:, ::1] points, unsigned int[::1] colors) noexcept:
+  cdef Py_ssize_t f, i, first, w = 0, k
+  cdef Py_ssize_t corner[3]
+  for f in range(starts.shape[0] - 1):
+    if not drawn[f]:
+      continue
+    first = starts[f]
+    for i in range(starts[f + 1] - first - 2):
+      corner[0], corner[1], corner[2] = first, first + i + 1, first + i + 2
+      for k in range(3):
+        points[w, 0], points[w, 1] = screen[corner[k], 0], screen[corner[k], 1]
+        colors[w] = color[f]
+        w += 1
+
+
+def slope_profile(grid, ys):
+  """birds_eye_math.slope_profile in one pass: (distances, dy/dx) of the finite points, or None with fewer than two.
+  The same arithmetic as birds_eye_math.gradient, term for term, so the result is bit-identical."""
+  cdef const double[::1] g = np.ascontiguousarray(grid, dtype=np.float64)
+  cdef const double[::1] y = np.ascontiguousarray(ys, dtype=np.float64)
+  cdef Py_ssize_t n = min(g.shape[0], y.shape[0]), i, m = 0
+  for i in range(n):
+    if isfinite(y[i]):
+      m += 1
+  if m < 2:
+    return None
+  gx_array, gy_array, out_array = np.empty(m), np.empty(m), np.empty(m)
+  cdef double[::1] gx = gx_array, gy = gy_array, out = out_array
+  cdef double a, b
+  m = 0
+  for i in range(n):
+    if isfinite(y[i]):
+      gx[m], gy[m] = g[i], y[i]
+      m += 1
+  out[0] = (gy[1] - gy[0]) / (gx[1] - gx[0])
+  out[m - 1] = (gy[m - 1] - gy[m - 2]) / (gx[m - 1] - gx[m - 2])
+  for i in range(1, m - 1):
+    a, b = gx[i] - gx[i - 1], gx[i + 1] - gx[i]
+    out[i] = (a * a * gy[i + 1] + (b * b - a * a) * gy[i] - b * b * gy[i - 1]) / (a * b * (a + b))
+  return gx_array, out_array
