@@ -1,6 +1,6 @@
 """The comma's own screen at a lower frame rate while StarPort's drive view reaches the car screen.
 
-While the car screen shows the drive, the comma's screen is the second display: it slows to about STREAMING_FPS,
+While the car screen shows the drive, the comma's screen is the second display: it slows to STREAMING_FPS,
 which frees display CPU on the cores the car view and the driving models share. It is back at full rate for a while
 after any touch, whenever an alert is up, while a phone picture shares it, offroad, and within a second or so of the
 stream stopping (projection_stream_lease). On mici the display's vblank paces frames (the frame rate target is 0), so
@@ -9,7 +9,7 @@ the screen is slowed by waiting before a frame is built, not by raylib's frame r
 import math
 import time
 
-STREAMING_FPS = 20     # tizi's own rate; never under 10, where controller presses (250 ms) could be missed
+STREAMING_FPS = 10     # the floor: any lower and controller presses (250 ms) could be missed
 TOUCH_HOLD_S = 5.0     # full rate this long after the last touch
 VBLANK_S = 1 / 60      # a built frame still waits up to one refresh for the display
 RATE_SETTLE_S = 1.0    # raylib's measured fps trails a speed-up by about this long; the monitor expects the slow rate till then
