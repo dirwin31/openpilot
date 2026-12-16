@@ -493,6 +493,8 @@ def _line_ystd(line, grid) -> np.ndarray | None:
   laneLines/roadEdges without stds: fill_model_msg.py fill_xyzt(..) for them passes no y_std)."""
   try:
     std = _floats(line.yStd)
+    if std.size < 2 or not (np.nan_to_num(std) > 0).any():
+      return None
     xs = _floats(line.x)
   except (AttributeError, TypeError, ValueError):
     return None

@@ -97,6 +97,31 @@ def test_resample_line_extends_back_and_marks_missing():
   assert np.isnan(stopped).all()
 
 
+@pytest.mark.skipif(bem._native_resample is None, reason="native _ribbon not built")
+def test_native_resample_matches_numpy():
+  # Bit-identical on the comma; a NumPy built with fused multiply-adds (macOS) can differ in the last bit.
+  grid = bem.sample_grid()
+  rng = np.random.default_rng(1)
+  cases = [([0, 10, 20], [1, 2, 3]), ([0, 0, 0], [0, 0, 0]), ([], []), ([5], [1]), ([0, 10], [1, np.nan]),
+           (grid[::3].copy(), grid[::3] * 0.1)]
+  for _ in range(500):
+    n = int(rng.integers(0, 40))
+    xs, ys = np.sort(rng.uniform(-20, 200, n)), rng.normal(0, 3, n)
+    if n > 3:
+      xs[2], xs[3] = xs[1], xs[1] + 5e-5  # repeated and nearly repeated distances
+      xs[rng.integers(0, n)] = np.nan
+      ys[rng.integers(0, n)] = np.inf
+    if rng.random() < 0.3:
+      xs = xs[::-1].copy()  # a non-monotonic line
+    cases.append((xs, ys))
+  for xs, ys in cases:
+    for extend_back in (True, False):
+      expected = bem._resample_line(xs, ys, grid, extend_back=extend_back)
+      got = bem.resample_line(xs, ys, grid, extend_back=extend_back)
+      assert got.dtype == expected.dtype and np.array_equal(np.isnan(got), np.isnan(expected))
+      np.testing.assert_allclose(got, expected, rtol=0, atol=1e-12)
+
+
 def test_sample_grid_is_increasing_and_spans_the_range():
   cfg = bem.BirdsEyeConfig()
   grid = bem.sample_grid(cfg)

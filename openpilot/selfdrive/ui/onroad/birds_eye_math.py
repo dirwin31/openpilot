@@ -19,6 +19,11 @@ import math
 
 import numpy as np
 
+try:
+  from openpilot.starpilot.ui.native._ribbon import resample as _native_resample  # resample_line in one native pass
+except ImportError:
+  _native_resample = None
+
 
 @dataclass(frozen=True)
 class BirdsEyeConfig:
@@ -263,6 +268,12 @@ def resample_line(xs, ys, grid: np.ndarray, *, extend_back: bool = True) -> np.n
   """Lateral offset of a model line at each grid distance; NaN beyond the line's data.
 
   Behind its first point the line keeps its first lateral offset (lanes continue under the car)."""
+  if _native_resample is not None:
+    return _native_resample(xs, ys, grid, extend_back)
+  return _resample_line(xs, ys, grid, extend_back=extend_back)
+
+
+def _resample_line(xs, ys, grid: np.ndarray, *, extend_back: bool = True) -> np.ndarray:
   xs = np.asarray(xs, dtype=np.float64)
   ys = np.asarray(ys, dtype=np.float64)
   n = min(xs.size, ys.size)
