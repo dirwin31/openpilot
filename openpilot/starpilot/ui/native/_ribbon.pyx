@@ -936,3 +936,72 @@ def slope_profile(grid, ys):
     a, b = gx[i] - gx[i - 1], gx[i + 1] - gx[i]
     out[i] = (a * a * gy[i + 1] + (b * b - a * a) * gy[i] - b * b * gy[i - 1]) / (a * b * (a + b))
   return gx_array, out_array
+
+
+def path_geometry(grid, path, double x0, double end, double width, double min_px, double depth_x, double depth_c,
+                  double focal, double near):
+  """BirdsEyeRenderer._build_path's rows and sides for a path with a hard cut (no soft end), term for term:
+  (xs, ys, left (N, 2), right (N, 2)) of the first finite run from x0 to end, cut exactly at end between grid rows,
+  widened to max(width, min_px pixels); None when that run has fewer than two rows."""
+  cdef const double[::1] g = np.ascontiguousarray(grid, dtype=np.float64)
+  cdef const double[::1] p = np.ascontiguousarray(path, dtype=np.float64)
+  cdef Py_ssize_t G = min(g.shape[0], p.shape[0]), lo = -1, hi, i, n
+  cdef double slope, value, tx, ty, fx, fy, bx, by, norm, half, depth
+  for i in range(G):
+    if isfinite(p[i]) and g[i] >= x0 and g[i] <= end:
+      lo = i
+      break
+  if lo < 0:
+    return None
+  hi = lo
+  while hi < G and isfinite(p[hi]) and g[hi] >= x0 and g[hi] <= end:
+    hi += 1
+  n = hi - lo
+  cut = hi < G and isfinite(p[hi]) and end > g[hi - 1] + 0.05
+  if n + cut < 2:
+    return None
+  xs_array, ys_array = np.empty(n + cut), np.empty(n + cut)
+  cdef double[::1] xs = xs_array, ys = ys_array
+  for i in range(n):
+    xs[i], ys[i] = g[lo + i], p[lo + i]
+  if cut:  # np.interp(end, grid[hi - 1:hi + 1], path[hi - 1:hi + 1])
+    xs[n] = end
+    if end >= g[hi]:
+      value = p[hi]
+    elif end == g[hi - 1]:
+      value = p[hi - 1]
+    else:
+      slope = (p[hi] - p[hi - 1]) / (g[hi] - g[hi - 1])
+      value = slope * (end - g[hi - 1]) + p[hi - 1]
+      if value != value:
+        value = slope * (end - g[hi]) + p[hi]
+        if value != value and p[hi - 1] == p[hi]:
+          value = p[hi - 1]
+    ys[n] = value
+    n += 1
+  left_array, right_array = np.empty((n, 2)), np.empty((n, 2))
+  cdef double[:, ::1] left = left_array, right = right_array
+  for i in range(n):
+    if i + 1 < n:
+      fx, fy = xs[i + 1] - xs[i], ys[i + 1] - ys[i]
+    if i > 0:
+      bx, by = xs[i] - xs[i - 1], ys[i] - ys[i - 1]
+    if 0 < i < n - 1:
+      tx, ty = (fx + bx) / 2, (fy + by) / 2
+    elif i == 0:
+      tx, ty = fx, fy
+    else:
+      tx, ty = bx, by
+    norm = sqrt(tx * tx + ty * ty)
+    if norm < 1e-6:
+      norm = 1.0
+    depth = depth_x * xs[i] + depth_c
+    if depth < near:
+      depth = near
+    half = min_px * (depth / focal)
+    if half < width:
+      half = width
+    half = half / 2 / norm
+    left[i, 0], left[i, 1] = xs[i] + ty * half, ys[i] + -tx * half
+    right[i, 0], right[i, 1] = xs[i] - ty * half, ys[i] - -tx * half
+  return xs_array, ys_array, left_array, right_array

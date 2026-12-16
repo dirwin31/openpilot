@@ -551,6 +551,8 @@ def alpha_groups(alpha: np.ndarray, step: float = 0.05) -> list[tuple[int, int, 
   a = np.asarray(alpha, dtype=np.float64)
   if a.size < 2:
     return []
+  if a[0] == a[-1] and (a == a[0]).all():  # one alpha throughout (a hard cut): one strip, the general result
+    return [(0, int(a.size), float(a[0]))]
   seg = (a[:-1] + a[1:]) / 2
   starts = np.concatenate(([0], np.flatnonzero(np.diff(np.floor(seg / step))) + 1))
   values = (np.minimum.reduceat(seg, starts) + np.maximum.reduceat(seg, starts)) / 2

@@ -53,8 +53,9 @@ except ImportError:
   _native_cells_shown = _native_map_tile = None
 try:
   from openpilot.starpilot.ui.native._ribbon import cars as _native_cars  # _cars' software pass in one native call
+  from openpilot.starpilot.ui.native._ribbon import path_geometry as _native_path  # _build_path's rows and sides
 except ImportError:
-  _native_cars = None
+  _native_cars = _native_path = None
 
 
 class _CColor(ctypes.Structure):
@@ -2693,22 +2694,32 @@ class BirdsEyeRenderer(Widget):
     strip is within PATH_ALPHA_STEP / 2 of the smooth alpha); per-row colour modes keep per-vertex quads."""
     grid, ys_all = scene.grid, scene.path
     x0 = EGO_FRONT - 0.5
-    runs = bem.valid_runs(np.isfinite(ys_all) & (grid >= x0) & (grid <= end))
-    if not runs or runs[0][1] - runs[0][0] < 1:
-      return NO_PATH
-    lo, hi = runs[0]
-    gx, gy = grid[lo:hi], ys_all[lo:hi]
-    if hi < grid.size and math.isfinite(ys_all[hi]) and end > gx[-1] + 0.05:  # end between grid rows: cut exactly
-      gx = np.append(gx, end)
-      gy = np.append(gy, np.interp(end, grid[hi - 1:hi + 1], ys_all[hi - 1:hi + 1]))
-    if gx.size < 2:
-      return NO_PATH
-    fade = bem.end_fade_length(gx[0], gx[-1]) if SOFT_ENDS else 0.0
-    body = gx[gx < gx[-1] - fade - 1e-6]
-    xs = np.concatenate((body, np.arange(gx[-1] - fade, gx[-1] - 1e-6, TAIL_STEP), [gx[-1]]))
-    ys = np.interp(xs, gx, gy)
-    ok = np.ones(xs.size, dtype=bool)
-    left, right = bem.ribbon_sides(np.stack((xs, ys), axis=1), self._half_width(PATH_WIDTH, PATH_MIN_PX, xs, reference), ok)
+    if _native_path is not None and not SOFT_ENDS:  # the same rows and sides in one native pass
+      view = reference.view
+      rows = _native_path(grid, ys_all, x0, end, PATH_WIDTH, PATH_MIN_PX, view.matrix[3][0], view.matrix[3][3], view.focal,
+                          bem.NEAR_DEPTH)
+      if rows is None:
+        return NO_PATH
+      xs, ys, left, right = rows
+      fade = 0.0
+      ok = np.ones(xs.size, dtype=bool)
+    else:
+      runs = bem.valid_runs(np.isfinite(ys_all) & (grid >= x0) & (grid <= end))
+      if not runs or runs[0][1] - runs[0][0] < 1:
+        return NO_PATH
+      lo, hi = runs[0]
+      gx, gy = grid[lo:hi], ys_all[lo:hi]
+      if hi < grid.size and math.isfinite(ys_all[hi]) and end > gx[-1] + 0.05:  # end between grid rows: cut exactly
+        gx = np.append(gx, end)
+        gy = np.append(gy, np.interp(end, grid[hi - 1:hi + 1], ys_all[hi - 1:hi + 1]))
+      if gx.size < 2:
+        return NO_PATH
+      fade = bem.end_fade_length(gx[0], gx[-1]) if SOFT_ENDS else 0.0
+      body = gx[gx < gx[-1] - fade - 1e-6]
+      xs = np.concatenate((body, np.arange(gx[-1] - fade, gx[-1] - 1e-6, TAIL_STEP), [gx[-1]]))
+      ys = np.interp(xs, gx, gy)
+      ok = np.ones(xs.size, dtype=bool)
+      left, right = bem.ribbon_sides(np.stack((xs, ys), axis=1), self._half_width(PATH_WIDTH, PATH_MIN_PX, xs, reference), ok)
     taper = bem.taper(xs, xs[-1], fade)
     strips: list = []
     quads: Layer = EMPTY
