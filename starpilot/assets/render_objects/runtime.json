@@ -12,6 +12,6 @@
     "vision_models/libhta.so": "784f2e80fa3534cf7934c5ecbbda37db633104380f2b41d896b4721ad6006eb2",
     "vision_models/libsnpe_dsp_domains_v2.so": "33afe465e74bbe2c409350d2ca8e86cfadf050ceb8feac75a86adc19ff1f9c48",
     "vision_models/libsnpe_dsp_v65_domains_v2_skel.so": "4e040c87072aa915c47859c8c7f74076b98c6919b83ddd5dc4bb555870d586a7",
-    "vision_models/vision_runner": "71c8895cebe074702c5e277bf9871cf0934a585d5102e22f1d701f5a4a0cd548"
+    "vision_models/vision_runner_u8": "16c18122aee5c807c786edffccd498a32ddb8e92c5ad923002f729883bc8d7c1"
   }
 }

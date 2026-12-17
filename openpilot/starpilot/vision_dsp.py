@@ -16,12 +16,17 @@ BUNDLED_DIRECTORY = Path(__file__).resolve().parents[2] / "starpilot/assets/visi
 
 class ReplayNet:
   def __init__(self, runner: Path, model: Path, digest: str, image_shape: tuple, outputs: dict, *, decoder=None, driving=False,
-               bgr_lut: np.ndarray | None = None):
+               bgr_lut: np.ndarray | None = None, u8: bool = False):
+    """u8: the image is uint8 and goes to the DSP as those bytes (TF8, step 1), for a DLC whose input encoding is
+    0-255 with step 1; a quarter of the float pipe and no float conversion on either side."""
     with model.open("rb") as stream:
       if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
         raise ValueError(f"Unexpected DLC digest for {model.name}")
     self.image_shape = tuple(image_shape)
     self.bgr_input = bgr_lut is not None
+    self.u8_input = u8
+    if u8 and (bgr_lut is not None or decoder is not None):
+      raise ValueError("Invalid uint8 input configuration")
     if bgr_lut is not None and (decoder is not None or self.image_shape != (1, 3, 256, 416) or
                            bgr_lut.shape != (256, 3) or bgr_lut.dtype != np.float32 or not np.isfinite(bgr_lut).all()):
       raise ValueError("Invalid native BGR input configuration")
@@ -34,6 +39,8 @@ class ReplayNet:
       command = [runner, model, *outputs]
       if self.bgr_input:
         command.insert(1, "--bgr-lut")
+      if self.u8_input:
+        command.insert(1, "--u8")
       env = None
       if driving:
         stage = str(runner.resolve().parent)
@@ -84,6 +91,8 @@ class ReplayNet:
   def setInput(self, image):
     if self.bgr_input:
       valid = image.shape == (256, 416, 3) and image.dtype == np.uint8
+    elif self.u8_input:
+      valid = image.shape == self.image_shape and image.dtype == np.uint8
     else:
       valid = image.shape == self.image_shape and image.dtype == np.float32 and np.isfinite(image).all()
     if not valid:
