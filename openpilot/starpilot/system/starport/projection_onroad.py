@@ -808,7 +808,10 @@ class ProjectionOnroad:
       if self.customization is not None:
         from openpilot.starpilot.system.starport.projection_layout import projection_customization
         if state.customization is not self._base_customization:
-          self._projection_customization = projection_customization(self.customization, state.customization)
+          # The snapshot re-reads the comma's layout once a second as a new but usually equal document; rebuilding
+          # the car's layout from it cost ~8 ms a time under load.
+          if self._projection_customization is None or state.customization != self._base_customization:
+            self._projection_customization = projection_customization(self.customization, state.customization)
           self._base_customization = state.customization
         if state.appearance is not self._base_appearance:
           # The car screen's display options live in the AA layout, not the comma's settings.
