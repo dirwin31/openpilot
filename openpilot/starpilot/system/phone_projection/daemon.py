@@ -12,6 +12,7 @@ import signal
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from openpilot.starpilot.system.phone_projection import ipc, settings as projection_settings
@@ -46,6 +47,15 @@ def append_log(line: str, path: Path = LOG_PATH, rotate_bytes: int = LOG_ROTATE_
 def log(message: str) -> None:
   print(f"{time.strftime('%H:%M:%S')} {message}", flush=True)
   append_log(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {message}")
+
+
+def forward_input(send, *args) -> None:
+  """Send a touch or media key to the phone. The phone can drop mid-send (Wi-Fi loss, its projection app dying), and
+  the session's own reader closes that session; a failed send here must never take projectiond down with it."""
+  try:
+    send(*args)
+  except Exception as error:
+    log(f"phone input not sent: {type(error).__name__}: {error}")
 
 
 def ensure_audio_libraries() -> None:
@@ -141,7 +151,7 @@ def main() -> int:
   def media(action: str) -> None:
     control = getattr(active, "media", None)
     if control is not None:
-      control(action)
+      forward_input(control, action)
 
   def replay_picture():
     if active is not None and active.frames():
@@ -154,7 +164,7 @@ def main() -> int:
       ctx.showing = active.kind if active is not None else ""
       pending = touches.drain(replay_picture, media)
       if pending and active is not None:
-        active.touch(pending)
+        forward_input(active.touch, pending)
       now = time.monotonic()
       if now - last_status >= STATUS_INTERVAL:
         last_status = now
@@ -194,4 +204,9 @@ def shutdown(ctx, touches, keeper) -> None:
 
 
 if __name__ == "__main__":
-  sys.exit(main())
+  # ensure_audio_libraries re-executes this module outside the manager's launcher, so nothing else records a crash
+  try:
+    sys.exit(main())
+  except Exception:
+    log("projectiond crashed:\n" + traceback.format_exc().rstrip())
+    raise
