@@ -1,7 +1,6 @@
 """The 3D view's detected-object layer: render_objectsd's latest frame, kept on the road by ObjectMemory.
 
-Costs one stat() a frame while the detector is off. Any failure turns the layer off for the rest of the view's life
-and the render carries on without it.
+Costs one stat() a frame while the detector is off. A failed frame blanks the layer and the next frame starts over.
 """
 from __future__ import annotations
 
@@ -38,8 +37,6 @@ class ObjectLayer:
     self._directions = {}
 
   def update(self, speed, active, leads, x_max, length, heading):
-    if self.failed:
-      return []
     try:
       frame = self.reader.latest() if active else None
       if frame is None or frame.shed:
@@ -81,12 +78,14 @@ class ObjectLayer:
       bodies = self.display.update(proposals, self.shown, now, speed, yaw, taken, self.memory.objects)
       # Coasting and smoothed tracks can enter a lead's footprint after association.
       visible = [(alpha, pose) for alpha, pose, _ in bodies if not overlaps(*pose[:2], taken)]
+      self.failed = False
       return visible[-8:]  # DisplayTracks already orders bodies far to near
-    except Exception:
-      self.failed = True
+    except (ArithmeticError, AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
       self.clear()
-      from openpilot.common.swaglog import cloudlog
-      cloudlog.exception("3D view object layer failed")
+      if not self.failed:
+        from openpilot.common.swaglog import cloudlog
+        cloudlog.exception("3D view object layer failed")
+      self.failed = True
       return []
 
 
