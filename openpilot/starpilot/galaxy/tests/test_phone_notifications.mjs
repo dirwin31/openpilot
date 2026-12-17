@@ -35,6 +35,10 @@ const phoneOpen = (initialPage, id) => SettingsPage.computed.phoneOpen.call({ in
 assert.equal(phoneOpen('hub', 'phone'), true)
 assert.equal(phoneOpen('hub', 'visual'), false)
 assert.equal(phoneOpen('sounds', 'phone'), false)
+for (const advancedMode of [false, true]) {
+  const shown = SettingsPage.computed.visibleSections.call({ sections: SETTINGS_SECTIONS, advancedMode, state: { pageLevels: {} } })
+  assert.ok(shown.includes(phone), 'the Phone tab has no settings pages but must stay visible')
+}
 
 globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} }
 function instance(mode = 'local') {

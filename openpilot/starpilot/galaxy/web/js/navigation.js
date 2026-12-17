@@ -339,8 +339,8 @@ export const NavigationPage = {
       return [{ value: "mapbox", label: "Mapbox", detail: "Turn-by-turn with lane arrows.", limit: "Counted against your Mapbox allowance." },
         { value: "google", label: "Google", detail: "Routes that follow live traffic, and place search by Google.", disabled: !this.googleReady, badge: !this.data || this.googleReady ? "" : "Needs key",
           limit: "Needs the Mapbox key too. No lane arrows. Falls back to Mapbox when its limits run out." },
-        { value: "phone", label: "Use navigation from phone", detail: "Android: steady from Google Maps, now and then from Waze. iPhone: steady from Apple Maps, now and then from Google Maps, not Waze.",
-          limit: "Needs the Galaxy app with notification sharing on. Turn card only; an active comma route takes priority." }]
+        { value: "phone", label: "Use navigation from phone", detail: "Android: steady from Google Maps, now and then from Waze. iPhone: now and then from Google Maps; Apple Maps is new and untested; Waze doesn't work.",
+          limit: "Needs the phone app with navigation or notification sharing on. No route line on the map; an active comma route takes priority." }]
     },
     directionChoice() { return this.data?.phoneNavigation ? "phone" : this.data?.routeProvider || "mapbox" },
     gpsChoices() { return GPS_MODES.map((mode) => ({ value: mode.value, label: mode.label, detail: mode.hint })) },
@@ -701,7 +701,7 @@ export const NavigationPage = {
         <section class="gx-card gx-step">
           <div class="gx-step__head">
             <span class="gx-step__num" aria-hidden="true">3</span>
-            <div><h3>Choose your sources</h3><p>Google maps and routes need both keys. Phone guidance needs the Galaxy app on Android or iPhone.</p></div>
+            <div><h3>Choose your sources</h3><p>Google maps and routes need both keys. Phone guidance needs the Galaxy app on Android or the StarPilot BT app on iPhone.</p></div>
           </div>
           <div class="gx-step__body">
             <ChoiceGroup label="Map picture" :model-value="data?.mapProvider || 'mapbox'" :options="mapChoices" :disabled="!available || !data"
@@ -712,10 +712,10 @@ export const NavigationPage = {
               <h3 id="phone-navigation-heading">Use navigation from phone</h3>
               <p>Phone guidance needs no Mapbox key. An active comma route takes priority.</p>
               <ol><li><strong>Android:</strong> in the Galaxy app, open Connections → Phone sharing → Share navigation with StarPilot. Allow Galaxy notification access in Android settings, connect over local Wi-Fi or Bluetooth, and start Google Maps (steady) or English Waze guidance (now and then).</li>
-            <li><strong>iPhone:</strong> pair the comma in iPhone Settings → Bluetooth (classic pairing, the same as for music), then turn on Phone notifications in the Galaxy app and allow sharing when iOS asks. Apple Maps guidance is steady, Google Maps is now and then, and Waze doesn't work.</li>
-            <li><strong>Google Maps on iPhone:</strong> allow its notifications with Time Sensitive on, allow Live Activities, and turn on Glanceable directions while navigating in Google Maps settings.</li></ol>
-          <p>Open Connections → Debugging options → Notification details in the phone app to see detected text, parsed turns, permission state and delivery results.</p>
-          <p>Phone guidance uses the instruction and distance provided by the notification. Downloaded maps can cross-check upcoming turns when available; missing or uncertain map data does not hide guidance. Missing distance and ETA stay unknown. No automatic steering or speed changes.</p>
+            <li><strong>iPhone:</strong> in the StarPilot BT app → Connection settings, set up Phone music, then Phone notifications (tap Pair, then Allow). Apple Maps support is new and not yet tested on a drive. Waze doesn't work.</li>
+            <li><strong>Google Maps on iPhone:</strong> allow its notifications with Time Sensitive on, allow Live Activities, and turn on Glanceable directions while navigating in Google Maps settings. Don't keep Google Maps open on screen: lock the phone or switch apps, or no turns reach the comma.</li></ol>
+          <p>On Android, open Connections → Debugging options → Notification details in the Galaxy app to see detected text, parsed turns, permission state and delivery results.</p>
+          <p>Phone guidance uses the instruction and distance provided by the notification. Downloaded maps can cross-check upcoming turns when available; missing or uncertain map data does not hide guidance. Missing distance and ETA stay unknown. Once downloaded maps confirm a turn, Turn slowdown distance applies with openpilot longitudinal, and with the blinker on, Automatic Turn Initiation can start the turn.</p>
           <template v-if="data?.phoneNavigationStatus">
             <p class="gx-note">Phone updates: {{data.phoneNavigationStatus.state}} · last received {{Math.round(data.phoneNavigationStatus.receivedAgeMs / 1000)}} seconds ago.
               <span v-if="!data.phoneNavigation">Phone navigation is off on the comma.</span>

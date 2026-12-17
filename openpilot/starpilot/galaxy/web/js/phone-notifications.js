@@ -159,9 +159,9 @@ export const PhoneNotifications = {
         <i class="bi bi-question-circle" aria-hidden="true"></i><span class="gx-section__title">Set up a phone</span>
         <i class="bi" :class="setupOpen ? 'bi-chevron-up' : 'bi-chevron-down'" aria-hidden="true"></i></button>
       <template v-if="setupOpen">
-        <p class="gx-empty"><strong>Android:</strong> StarPilot app → Connections → Phone sharing → Share notifications. Directions come steadily from Google Maps and now and then from Waze.</p>
-        <p class="gx-empty"><strong>iPhone:</strong> pair the comma in iPhone Settings → Bluetooth (classic pairing, the same as for music). Then app → Connection settings → Phone notifications, and allow sharing when iOS asks. Directions come steadily from Apple Maps and now and then from Google Maps. Waze doesn't work.</p>
-        <p class="gx-empty"><strong>Google Maps on iPhone:</strong> allow its notifications with Time Sensitive on, allow Live Activities, and turn on Glanceable directions while navigating in Google Maps settings.</p>
+        <p class="gx-empty"><strong>Android:</strong> Galaxy app → Connections → Phone sharing → Share notifications with StarPilot, then allow Galaxy notification access. If sharing stops in the background, set Battery optimization in the same menu to Unrestricted.</p>
+        <p class="gx-empty"><strong>iPhone:</strong> StarPilot BT app → Connection settings. Set up Phone music first (pair comma under iPhone Settings → Bluetooth → Other Devices), then Phone notifications: tap Pair, then Allow. After Don't Allow, turn on Share System Notifications under Settings → Bluetooth → ⓘ next to comma.</p>
+        <p class="gx-empty">Turn-by-turn from the phone is set up separately on the Navigation page.</p>
         <p class="gx-empty">Tap Send test notification in the phone app to check the whole path from your phone.</p>
       </template>
     </section>
