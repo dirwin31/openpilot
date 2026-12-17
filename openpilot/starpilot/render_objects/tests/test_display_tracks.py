@@ -146,3 +146,44 @@ def test_memory_counts_lamp_votes_on_a_car():
     m.observe(t, k, [channel.Seen(VEHICLE, .9, 20., 1., lamp=HEADLIGHTS if k < 5 else TAILLIGHTS)])
   shown = m.visible(0.9)
   assert shown and shown[0].face == 3
+
+
+def test_suppressed_and_expired_crossing_tracks_do_not_coast_twice():
+  for tid in (7, -1):
+    display = DisplayTracks()
+    for i in range(12):
+      now = i * .1
+      raw = [_track(tid, now, 12., 4.)] if tid > 0 else []
+      bodies = display.update([(1., (12., 4., 0.), tid)], [_shown(tid, 12., 4.)], now, 0., 0., tracks=raw)
+    assert bodies
+    if tid > 0:
+      # Shown but unproposed: a brief fade in place.
+      faded = display.update([], [_shown(tid, 12., 4.)], now + .05, 0., 0., tracks=raw)
+      assert len(faded) == 1 and .6 < faded[0][0] < .9 and faded[0][1][:2] == (12., 4.)
+      # Tracked but not shown: no copy.
+      assert not display.update([], [], now + .1, 0., 0., tracks=raw)
+    else:
+      assert not display.update([], [], now + .1, 0., 0., tracks=raw)
+
+
+def test_a_car_claimed_by_a_crossing_profile_leaves_no_copy():
+  display = DisplayTracks()
+  for i in range(12):
+    raw = [_track(7, i * .1, 20., 0.)]
+    display.update([(1., (20., 0., 0.), 7)], [_shown(7, 20., 0.)], i * .1, 0., 0., tracks=raw)
+  for k in range(1, 8):
+    now = 1.1 + k * .05
+    bodies = display.update([(1., (27., 6., 1.57), -1)], [_shown(-1, 27., 6.)], now, 0., 0., tracks=raw)
+    assert len(bodies) <= 1
+
+
+def test_a_hidden_car_fades_back_in_instead_of_popping():
+  display = DisplayTracks()
+  raw = [_track(7, 0., 12., 4.)]
+  for i in range(12):
+    bodies = display.update([(1., (12., 4., 0.), 7)], [_shown(7, 12., 4.)], i * .1, 0., 0., tracks=raw)
+  assert bodies[0][0] == 1.
+  assert not display.update([], [_shown(7, 12., 4.)], 1.5, 0., 0., tracks=raw)
+  alphas = [display.update([(1., (12., 4., 0.), 7)], [_shown(7, 12., 4.)], 1.5 + k * .05, 0., 0., tracks=raw)[0][0]
+            for k in range(1, 7)]
+  assert alphas[0] < .25 and alphas == sorted(alphas) and alphas[-1] == 1.

@@ -26,6 +26,7 @@ class ObjectLayer:
     self.failed = False
     self._last = None
     self._directions = {}
+    self._streets = {}  # crossing track_id -> (street depth, ray scale, heading, matched at)
 
   def clear(self):
     self.cross_traffic.clear()
@@ -35,8 +36,9 @@ class ObjectLayer:
     self.shown = []
     self._last = None
     self._directions = {}
+    self._streets = {}
 
-  def update(self, speed, active, leads, x_max, length, heading):
+  def update(self, speed, active, leads, x_max, length, heading, scene=None, get_streets=None):
     try:
       frame = self.reader.latest() if active else None
       if frame is None or frame.shed:
@@ -61,25 +63,52 @@ class ObjectLayer:
         return []
       taken = [pose for _, pose in leads]
       proposals = []
+      streets = None
       for o in self.shown:
         if o.cls != VEHICLE:
           continue
         x = o.x if o.side or o.crossing else o.x + length / 2
         if not -12. <= x <= x_max or overlaps(x, o.y, taken):
           continue
+        y = o.y
         # Interpolate a track between camera updates without re-sampling its lane on every display frame.
         if o.crossing or o.side:
           angle = (o.crossing or 1) * (math.pi / 2)
+          latched = self._streets.get(o.track_id)
+          if get_streets is not None and abs(o.crossing) == 1. and on_cross_street(o, x, y, latched is not None):
+            if streets is None:
+              streets = get_streets()
+            street = match_street(x, y, streets, latched[0] if latched else None)
+            if street is not None:
+              depth, slope = street
+              snapped = depth + max(-1.5, min(1.5, x - depth))
+              latched = self._streets[o.track_id] = depth, snapped / x, math.atan2(o.crossing, o.crossing * slope), now
+          # Hold the street through a missed gate or match, then let go once.
+          if latched is not None and now - latched[3] > STREET_HOLD_S:
+            del self._streets[o.track_id]
+            latched = None
+          if latched is not None:
+            _, scale, angle, _ = latched
+            x, y = x * scale, y * scale
+            if x > x_max:
+              continue
         else:
           if o.track_id not in self._directions:
-            self._directions[o.track_id] = heading(x)
-          angle = self._directions[o.track_id]
-        proposals.append((o.alpha, (x, o.y, angle), o.track_id))
+            offset = lane_offset(scene, x, y) if scene is not None and abs(o.vy) < 1. else 0.
+            self._directions[o.track_id] = heading(x), offset
+          angle, offset = self._directions[o.track_id]
+          y += offset
+        # Missed crossing profiles move several meters per detector interval.
+        alpha = min(o.alpha, max(0., (.45 - o.unseen) / .25)) if o.crossing else o.alpha
+        proposals.append((alpha, (x, y, angle), o.track_id))
+      if self._streets:
+        ids = {o.track_id for o in self.shown}
+        self._streets = {tid: held for tid, held in self._streets.items() if tid in ids}
       bodies = self.display.update(proposals, self.shown, now, speed, yaw, taken, self.memory.objects)
       # Coasting and smoothed tracks can enter a lead's footprint after association.
-      visible = [(alpha, pose) for alpha, pose, _ in bodies if not overlaps(*pose[:2], taken)]
+      visible = distinct_cars(bodies, taken)
       self.failed = False
-      return visible[-8:]  # DisplayTracks already orders bodies far to near
+      return visible
     except (ArithmeticError, AttributeError, IndexError, KeyError, OSError, TypeError, ValueError):
       self.clear()
       if not self.failed:
@@ -92,3 +121,104 @@ class ObjectLayer:
 def overlaps(x, y, leads):
   # Range uncertainty increases with distance. Keep the measured/fused lead, including its label.
   return any(abs(x - lx) < 4. + .1 * max(lx, 0.) and abs(y - ly) < 1.6 for lx, ly, _ in leads)
+
+
+def lane_offset(scene, x, y):
+  """Ease a car near a measured lane centre onto it. Leave straddling cars and uncertain lanes alone."""
+  if x <= 0. or len(scene.lanes) != 4 or len(scene.lane_probs) < 4:
+    return 0.
+  j = int(scene.grid.searchsorted(x))
+  if not 0 < j < len(scene.grid):
+    return 0.
+  weight = (x - float(scene.grid[j-1])) / (float(scene.grid[j]) - float(scene.grid[j-1]))
+  left = math.nan
+  for i, line in enumerate(scene.lanes):
+    right = math.nan
+    if scene.lane_probs[i] >= .5:
+      right = (1. - weight) * float(line[j-1]) + weight * float(line[j])
+    if 2.5 < right - left < 4.8:
+      error = (left + right) * .5 - y
+      if abs(error) < 1.:
+        return error * min(1., 2. * (1. - abs(error)))
+    left = right
+  return 0.
+
+
+def cross_streets(roads, shift):
+  """Filter once for all crossing cars, using the same rotation and translation as the drawn map."""
+  lateral, turn = shift
+  c, s = math.cos(turn), math.sin(turn)
+  dx, dy = (roads[:, 1] - roads[:, 0]).T
+  along, across = c * dx - s * dy, s * dx + c * dy
+  mask = (abs(across) >= 10.) & (abs(along) <= .4 * abs(across))
+  streets = []
+  spans = across[mask]
+  slopes = along[mask] / spans
+  for (x, y), slope, span in zip(roads[mask, 0].tolist(), slopes.tolist(), spans.tolist(), strict=True):
+    x, y = c * x - s * y, s * x + c * y + lateral
+    streets.append((x - slope * y, slope, min(y, y + span), max(y, y + span)))
+  return streets
+
+
+STREET_HOLD_S = .5   # s a crossing car keeps its street after the gate or the match last held
+STREET_KEEP_M = 3.   # m the street a car was on may move (ego motion, range noise) and still be preferred
+
+
+def on_cross_street(o, x, y, latched):
+  """Gate for snapping a crossing profile to a map street, looser to stay on than to get on."""
+  if latched:
+    return 2.5 < o.vy * o.crossing < 26. and abs(o.vx) < 4. and o.score >= .4 and 8. < x < 90. and abs(y) < 1.8 * x
+  return 4. < o.vy * o.crossing < 23. and abs(o.vx) < 3. and o.score >= .55 and 12. < x < 80. and abs(y) < 1.5 * x
+
+
+def match_street(x, y, streets, prefer=None):
+  """(depth, slope) of the one transverse road on this bearing, else None; prefer is the car's last street depth."""
+  ray = y / x
+  found = []
+  for intercept, slope, start, end in streets:
+    depth = intercept / (1. - slope * ray)
+    if abs(depth - x) <= min(6., .22 * x) and start <= depth * ray <= end:
+      found.append((depth, slope))
+  if not found:
+    return None
+  if prefer is not None:
+    held = min(found, key=lambda street: abs(street[0] - prefer))
+    if abs(held[0] - prefer) < STREET_KEEP_M:
+      return held
+  if max(d for d, _ in found) - min(d for d, _ in found) > 2.:
+    return None
+  return min(found, key=lambda street: abs(street[0] - x))
+
+
+def crossing_pose(x, y, direction, streets, prefer=None):
+  """Match the camera bearing to one transverse road. Competing streets leave the observation alone."""
+  street = match_street(x, y, streets, prefer)
+  if street is None:
+    return x, y, direction * math.pi / 2
+  depth, slope = street
+  # Keep the measured side of the street's centre line so opposing traffic stays apart.
+  snapped = depth + max(-1.5, min(1.5, x - depth))
+  return snapped, snapped * y / x, math.atan2(direction, direction * slope)
+
+
+def distinct_cars(bodies, leads):
+  """Suppress overlapping display bodies after smoothing, including cars coasting through a track change."""
+  kept = []
+  for alpha, pose, _ in sorted(bodies, key=lambda item: (-item[0], item[1][0])):
+    x, y, h = pose
+    if overlaps(x, y, leads):
+      continue
+    c, s = math.cos(h), math.sin(h)
+    for _, (px, py, ph) in kept:
+      dx, dy = x - px, y - py
+      if abs(dx) > 4. or abs(dy) > 4.:
+        continue
+      if abs(math.cos(h - ph)) < .8:
+        if dx * dx + dy * dy < 4.:
+          break
+      elif abs(c * dx + s * dy) < 3.8 and abs(c * dy - s * dx) < 1.55:
+        break
+    else:
+      kept.append((alpha, pose))
+  kept.sort(key=lambda item: -item[1][0])
+  return kept[-8:]
