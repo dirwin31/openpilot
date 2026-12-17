@@ -8,6 +8,7 @@ import pytest
 from openpilot.cereal import log
 from openpilot.starpilot.navigation.notification import LocalMapCorroborator
 from openpilot.starpilot.navigation.phone import select_navigation
+from openpilot.starpilot.navigation.wire import is_iphone_navigation
 
 BOOT = 100_000_000_000
 NOW = 10_000_000_000
@@ -784,7 +785,8 @@ def test_street_display_requires_travel_onto_target_in_the_expected_direction():
     assert local_map.street_card_complete(step, (NOW + second * 10**9, None, speed, heading)) is expected
 
 
-def test_waiting_indicator_needs_the_same_live_subscription(tmp_path, monkeypatch):
+@pytest.mark.parametrize('source', ['iphoneGoogleMaps', 'iphoneAppleMaps'])
+def test_waiting_indicator_needs_the_same_live_subscription(tmp_path, monkeypatch, source):
   from openpilot.starpilot.navigation import phone as owner
   from openpilot.starpilot.navigation.notification import Resolution
   token = 'b' * 32
@@ -792,7 +794,7 @@ def test_waiting_indicator_needs_the_same_live_subscription(tmp_path, monkeypatc
   read_link = owner.iphone_link_alive
   monkeypatch.setattr(owner, 'iphone_link_alive', lambda phone, now: read_link(phone, now, lease))
   previous = {'status': 'noDestination'}
-  step = iphone_step(source='iphoneGoogleMaps', ancsLink=token)
+  step = iphone_step(source=source, ancsLink=token)
   evidence = SimpleNamespace(resolve=lambda *_a, **_kw: Resolution('mapUnverifiable', reason='stepPassed'))
   def select():
     return select_navigation(previous, step, now_ns=NOW, drive_id=1, local_map=evidence)
@@ -801,6 +803,7 @@ def test_waiting_indicator_needs_the_same_live_subscription(tmp_path, monkeypatc
     assert select() == previous
   lease.write_text(json.dumps({'stamp': NOW, 'links': [token]}))
   assert select()['phoneCardState'] == 'waiting' and not select()['controlValid']
+  assert is_iphone_navigation(SimpleNamespace(source=select()['source']))
   step['active'] = False
   assert select() == previous
 

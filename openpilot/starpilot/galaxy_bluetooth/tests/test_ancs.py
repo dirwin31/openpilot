@@ -205,6 +205,15 @@ class ClientTests(unittest.TestCase):
     self.client.on_notification_source(event(event_id=ancs.EVENT_MODIFIED, uid=20))
     self.assertEqual((len(self.emitted), len(self.writes), self.client.current), (2, writes, None))
 
+  def test_apple_maps_is_followed_like_google_maps(self):
+    maps = {"app": b"com.apple.Maps", "title": b"500 ft", "message": b"Turn right onto Main St"}
+    self.client.on_notification_source(event(flags=ancs.FLAG_SILENT, category=0, uid=30))
+    self.client.on_data_source(notification_response(uid=30, **maps))
+    self.client.on_data_source(app_response(b"com.apple.Maps", b"Maps"))
+    self.client.on_notification_source(event(event_id=ancs.EVENT_MODIFIED, category=0, uid=30))
+    self.client.on_data_source(notification_response(uid=30, **{**maps, "title": b"100 ft"}))
+    self.assertEqual([(row["app"], row["sender"]) for row in self.emitted], [("com.apple.Maps", "500 ft"), ("com.apple.Maps", "100 ft")])
+
   def test_bounded_fifo_drops_oldest(self):
     for uid in range(1, 20):
       self.client.on_notification_source(event(uid=uid))

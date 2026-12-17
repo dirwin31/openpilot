@@ -100,6 +100,16 @@ def test_prompt_becomes_phone_guidance(feed):
   assert (live['session'], live['sequence'], live['roadName']) == (first, 2, 'Oak Ave')
 
 
+def test_apple_maps_prompt_becomes_iphone_guidance(feed):
+  feeder, publisher, _clock, _timers, _enabled = feed
+  assert feeder.offer({**prompt('Turn right onto Main St', app='com.apple.Maps', sender='500 ft'), 'appName': 'Maps'})
+  live = read_phone_navigation(NOW, publisher.path)
+  assert (live['source'], live['maneuverType'], live['distanceMeters'], live['roadName']) == ('iphoneAppleMaps', 'turn', 152.4, 'Main St')
+  assert feeder.offer({**prompt('Turn left onto Oak Ave', app='com.apple.Maps', sender='Maps'), 'appName': 'Maps'})
+  live = read_phone_navigation(NOW, publisher.path)
+  assert (live['instruction'], live['untilPassed']) == ('Oak Ave', True)
+
+
 def test_google_maps_fixed_title_is_not_instruction_text(feed):
   feeder, publisher, _clock, _timers, _enabled = feed
   assert feeder.offer(prompt('Use the right 3 lanes to take exit 76B for I-15 S', sender='Navigation Guidance'))

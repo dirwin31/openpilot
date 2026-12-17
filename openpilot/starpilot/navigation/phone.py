@@ -7,6 +7,8 @@ import tempfile
 import threading
 import time
 
+from openpilot.starpilot.navigation.wire import IPHONE_SOURCES, PHONE_SOURCE_PREFIX
+
 OBSERVATION_NS = 90_000_000_000
 LEASE_NS = 15_000_000_000
 STEP_NS = 600_000_000_000   # an iPhone step the map confirmed lasts until its junction is passed, at most this long
@@ -289,9 +291,10 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
     if diagnostics is not None:
       diagnostics['reason'] = reason
     if (reason == 'passedManeuver' and drive_id > 0 and drive_id <= phone['observed'] and
-        phone.get('source') == 'iphoneGoogleMaps' and iphone_link_alive(phone, now_ns)):
-      return {**mapbox, 'enabled': True, 'sessionId': 'phone:iphoneGoogleMaps:' + phone['session'], 'revision': str(phone['sequence']),
-              'source': 'phone:iphoneGoogleMaps', 'status': 'waitingForPhone', 'frameMonoTime': now_ns, 'startedMonoTime': drive_id,
+        phone.get('source') in IPHONE_SOURCES and iphone_link_alive(phone, now_ns)):
+      source = PHONE_SOURCE_PREFIX + phone['source']
+      return {**mapbox, 'enabled': True, 'sessionId': source + ':' + phone['session'], 'revision': str(phone['sequence']),
+              'source': source, 'status': 'waitingForPhone', 'frameMonoTime': now_ns, 'startedMonoTime': drive_id,
               'observationMonoTime': phone['observed'], 'controlValid': False, 'phoneCardState': 'waiting'}
     return mapbox
   # Keep ownership while Mapbox is calculating/rerouting or waiting for GPS.
@@ -322,7 +325,7 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
     diagnostics['mapReason'] = resolved.reason
     diagnostics['detail'] = (phone.get('maneuverType', ''), phone.get('maneuverModifier', ''), phone.get('distanceMeters'),
                              resolved.kind, resolved.side, round(resolved.distance))
-  from openpilot.starpilot.navigation.wire import IPHONE_SOURCE, PHONE_CONTROL_AGE_NS, PHONE_SOURCE_PREFIX
+  from openpilot.starpilot.navigation.wire import PHONE_CONTROL_AGE_NS
   # Turn speed and turn assist need a fresh observation and a junction the map agrees on; they then run on
   # that junction's distance and fix time, not the notification's rounded one.
   controlled = bool(resolved.control and drive_id > 0 and drive_id <= resolved.anchor_ns <= now_ns and
@@ -345,7 +348,7 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
       return rejected('passedManeuver')
     if driven is not None:
       instruction = {**instruction, 'distanceMeters': max(0., instruction['distanceMeters'] - driven)}
-  completed = (phone.get('source') == IPHONE_SOURCE and until_passed and local_map is not None and
+  completed = (phone.get('source') in IPHONE_SOURCES and until_passed and local_map is not None and
                local_map.street_card_complete(phone, fix))
   source = PHONE_SOURCE_PREFIX + phone.get('source', 'googleMaps')
   return {**mapbox, 'sessionId': source + ':' + phone['session'], 'revision': str(phone['sequence']),

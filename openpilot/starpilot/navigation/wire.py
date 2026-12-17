@@ -1,6 +1,9 @@
 VERSION = 2
 PHONE_SOURCE_PREFIX = 'phone:'
 IPHONE_SOURCE = 'iphoneGoogleMaps'
+IPHONE_APPLE_SOURCE = 'iphoneAppleMaps'
+IPHONE_SOURCES = (IPHONE_SOURCE, IPHONE_APPLE_SOURCE)
+IPHONE_NAVIGATION = tuple('phone:' + source for source in IPHONE_SOURCES)
 PHONE_CONTROL_AGE_NS = 25_000_000_000
 PHONE_PASSED_SLACK_M = 50.
 
@@ -10,7 +13,7 @@ def is_phone_navigation(state):
 
 
 def is_iphone_navigation(state):
-  return getattr(state, 'source', '') == PHONE_SOURCE_PREFIX + IPHONE_SOURCE
+  return getattr(state, 'source', '') in IPHONE_NAVIGATION
 
 
 def navigation_state(envelope):

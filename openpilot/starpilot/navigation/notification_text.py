@@ -1,6 +1,4 @@
-"""Turn-by-turn guidance from a navigation app's notification text (iPhone, read over Bluetooth).
-
-The wording here is not yet checked against real iPhone Google Maps notifications; samples are kept for that."""
+"""Turn-by-turn guidance from Google Maps or Apple Maps notification text on an iPhone, read over Bluetooth."""
 import json
 import re
 from datetime import UTC, datetime
@@ -10,10 +8,10 @@ import uuid
 from pathlib import Path
 
 from openpilot.starpilot.navigation.phone import OBSERVATION_NS, PhoneNavigationPublisher, _read, observation_limit
-from openpilot.starpilot.navigation.wire import IPHONE_SOURCE
+from openpilot.starpilot.navigation.wire import IPHONE_APPLE_SOURCE, IPHONE_SOURCE
 
 # Bundle id -> navigation source. Decided here, never by a field in the payload.
-NAVIGATION_APPS = {'com.google.Maps': IPHONE_SOURCE}
+NAVIGATION_APPS = {'com.google.Maps': IPHONE_SOURCE, 'com.apple.Maps': IPHONE_APPLE_SOURCE}
 KEEP_ALIVE_S = 5.
 SAMPLE_LIMIT = 200
 
@@ -224,7 +222,7 @@ class NotificationNavigation:
     try:
       lines = self.samples.read_text().splitlines()[-(SAMPLE_LIMIT - 1):] if self.samples.exists() else []
       row = {'at': datetime.now(UTC).isoformat(timespec='seconds'), 'parsed': parsed,
-             **{key: payload.get(key, '') for key in ('ageMs', 'app', 'category', 'sender', 'text')}}
+             **{key: payload.get(key, '') for key in ('ageMs', 'app', 'appName', 'category', 'sender', 'text')}}
       lines.append(json.dumps(row))
       self.samples.parent.mkdir(parents=True, exist_ok=True)
       self.samples.write_text('\n'.join(lines) + '\n')

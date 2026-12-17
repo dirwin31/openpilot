@@ -25,7 +25,7 @@ LIMITS = {"app": 128, "appName": 80, "sender": 120, "text": 500}
 MAX_AGE_MS = 60000
 BUFFER_LIMIT = 4096
 # Navigation apps: their prompts are also read when delivered quietly or updated in place.
-FOLLOWED_APPS = frozenset({"com.google.Maps"})
+FOLLOWED_APPS = frozenset({"com.google.Maps", "com.apple.Maps"})
 FOLLOWED_LIMIT = 32
 
 Event = namedtuple("Event", "event_id flags category count uid")

@@ -9,7 +9,6 @@ from openpilot.starpilot.gps.source import GPS_SERVICES, bearing, select_locatio
 from openpilot.starpilot.navigation.notification import LocalMapCorroborator, instruction_roads, same_road
 from openpilot.starpilot.navigation.notification_text import NAVIGATION_APPS, parse
 from openpilot.starpilot.navigation.phone import select_navigation
-from openpilot.starpilot.navigation.wire import IPHONE_SOURCE
 from openpilot.tools.lib.logreader import LogReader
 
 SECOND = 10**9
@@ -40,7 +39,7 @@ def prompts(path):
     fields = parse(sender, row['text'])
     if fields:
       wall = round(datetime.fromisoformat(row['at']).timestamp() * SECOND)
-      result.append((wall, row['ageMs'], fields, row.get('parsed')))
+      result.append((wall, row['ageMs'], fields, row.get('parsed'), NAVIGATION_APPS[row['app']]))
   return sorted(result, key=lambda entry: entry[0])
 
 
@@ -99,14 +98,14 @@ def replay(files, samples, mode):
       if kind != 'starpilotNavigation':
         continue
       while index < len(samples) and samples[index][0] <= now + offset:
-        wall, age, fields, original = samples[index]
+        wall, age, fields, original, source = samples[index]
         index += 1
         if active is not None:
           active['replaced'] = now
         active = {'start': wall - offset, 'fields': fields, 'original': original, 'roads': instruction_roads(fields.get('roadName', '')),
                   'matched': False, 'logged_match': False}
         results.append(active)
-        phone = dict(fields, source=IPHONE_SOURCE, session='ancs', sequence=index, active=fields['maneuverType'] != 'arrive',
+        phone = dict(fields, source=source, session='ancs', sequence=index, active=fields['maneuverType'] != 'arrive',
                      untilPassed='distanceMeters' not in fields, observed=wall - offset - round(age * 1e6))
       if active is None:
         continue
@@ -124,7 +123,7 @@ def replay(files, samples, mode):
       selected = select_navigation({'status': 'noDestination'}, dict(phone, received=now), now_ns=now,
                                    drive_id=origin, local_map=matcher, speed=speed,
                                    fix=(fix[0], None, speed, bearing(fix[1])) if fix else None)
-      logged = (nav.source == 'phone:' + IPHONE_SOURCE and active['original'] is not None and
+      logged = (nav.source == 'phone:' + phone['source'] and active['original'] is not None and
                 nav.instruction.text == active['original']['instruction'])
       for prefix, visible in [('logged', logged and not nav.phoneCardState), ('sim', selected['status'] == 'guiding' and not selected.get('phoneCardState'))]:
         if visible:
