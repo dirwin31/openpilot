@@ -343,7 +343,7 @@ def phone_feed(monkeypatch, *, observed_age_s, speed, distance=200., known=True,
                    remainingDistanceMeters=totals[0] if totals else 0., remainingDurationSeconds=totals[1] if totals else 0.)
   observed = now - int(observed_age_s * 1e9)
   frame = observed if frame_age_s is None else now - int(frame_age_s * 1e9)
-  nav = NS(version=2, status=status, source='phone:googleMaps', distanceKnown=known, totalsKnown=totals is not None,
+  nav = NS(version=2, status=status, source='phone:googleMaps', sessionId='phone:googleMaps:test', distanceKnown=known, totalsKnown=totals is not None,
            instruction=instruction, observationMonoTime=observed, frameMonoTime=frame,
            controlValid=control, locationMonoTime=observed if control else 0)
 
@@ -391,6 +391,15 @@ def test_waiting_for_the_next_phone_prompt_keeps_the_road_ahead(monkeypatch):
   stale = phone_feed(monkeypatch, observed_age_s=0., speed=20., status='waitingForPhone', mapd=('I-11', 5.))._read_cereal()
   assert stale['road'] == ''
   assert phone_feed(monkeypatch, observed_age_s=0., speed=20., status='noDestination')._read_cereal() is None
+
+
+def test_car_display_phone_distance_does_not_climb_back(monkeypatch):
+  feed = phone_feed(monkeypatch, observed_age_s=0., speed=0., distance=91.)
+  assert feed._read_cereal()['distance'] == 91.
+  feed._sm['starpilotNavigation'].navigation.instruction.distanceMeters = 76.
+  assert feed._read_cereal()['distance'] == 76.
+  feed._sm['starpilotNavigation'].navigation.instruction.distanceMeters = 91.
+  assert feed._read_cereal()['distance'] == 76.
 
 
 def test_phone_guidance_past_the_turn_is_not_shown(monkeypatch):

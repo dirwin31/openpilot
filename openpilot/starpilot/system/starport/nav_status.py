@@ -183,6 +183,8 @@ def current_position_message(meters: float, seconds: float, metric: bool) -> byt
 
 class NavFeed:
   """Guidance from the Mapbox route owner, read off the Android Auto loop."""
+  _steady = None
+
   def __init__(self, read: Callable[[], dict | None] | None = None):
     self.read = read or self._read_cereal
     self._lock = threading.Lock()
@@ -234,6 +236,11 @@ class NavFeed:
         if driven > snapshot['distance'] + 50.:
           return None
         snapshot['distance'] = max(0., snapshot['distance'] - driven)
+        if self._steady is None:
+          from openpilot.starpilot.navigation.wire import SteadyDistance
+          self._steady = SteadyDistance()
+        snapshot['distance'] = self._steady.update((state.sessionId, snapshot['road'], snapshot['type'], snapshot['modifier']),
+                                                   snapshot['distance'], speed, time.monotonic_ns())
     return snapshot
 
   def _road(self) -> str:

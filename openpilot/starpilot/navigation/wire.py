@@ -6,6 +6,21 @@ IPHONE_SOURCES = (IPHONE_SOURCE, IPHONE_APPLE_SOURCE)
 IPHONE_NAVIGATION = tuple('phone:' + source for source in IPHONE_SOURCES)
 PHONE_CONTROL_AGE_NS = 25_000_000_000
 PHONE_PASSED_SLACK_M = 50.
+STEADY_JUMP_M = 150.
+
+
+class SteadyDistance:
+  """A phone step's shown distance counts down and never climbs back within the same turn; a bigger jump is a reroute."""
+  def __init__(self):
+    self.key, self.value, self.at = None, None, 0
+
+  def update(self, key, distance, speed, now_ns):
+    if key == self.key and self.value is not None and now_ns >= self.at:
+      held = max(0., self.value - max(0., speed or 0.) * (now_ns - self.at) * 1e-9)
+      if held < distance <= held + STEADY_JUMP_M:
+        distance = held
+    self.key, self.value, self.at = key, distance, now_ns
+    return distance
 
 
 def is_phone_navigation(state):
