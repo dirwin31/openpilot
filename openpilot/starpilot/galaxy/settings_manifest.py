@@ -20,7 +20,6 @@ SETTINGS_SECTIONS: tuple[dict, ...] = (
     "icon": "speed",
     "pages": (
       "profiles",
-      "conditional",
       "curve",
       "slc",
       "personalities",
