@@ -17,7 +17,7 @@ from openpilot.starpilot.vision_cpu import RENDER_OBJECTS
 from openpilot.starpilot.vision_dsp import BUNDLED_DIRECTORY, ReplayNet
 
 ASSETS = BUNDLED_DIRECTORY.parent / 'render_objects'
-MANIFEST = 'a5948f467ae499be30612ac89c4f91617f9e60c67363a05de39fef11e508803e'
+MANIFEST = 'c60e6bfdf168293275d3d470c308bd5b2e1c66dc1d4d915809e4c4f4a3ff722e'
 PERIOD = .20
 SLOT_NS = 12_000_000  # submit just after a valid spot-monitor result, or skip this slot
 MAX_AGE = .25
@@ -39,12 +39,13 @@ def verify():
 @contextmanager
 def detector():
   digest = verify()
-  runner = BUNDLED_DIRECTORY / 'vision_runner'
+  runner = BUNDLED_DIRECTORY / 'vision_runner_u8'  # vision_runner with --u8 input; the sign reader keeps its own copy
   env = dict(os.environ, LD_LIBRARY_PATH=str(BUNDLED_DIRECTORY), ADSP_LIBRARY_PATH=f'{BUNDLED_DIRECTORY};/;/dsp/cdsp')
   listener = subprocess.Popen([runner, '--listener'], cwd=BUNDLED_DIRECTORY, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
   try:
     # ReplayNet transposes NCHW to NHWC. One channel preserves the flat packed bytes for the DLC's internal reshape.
-    net = ReplayNet(runner, ASSETS / 'lq_qq_t.dlc', digest, (1, 1, 6, 61440), student.OUTPUTS, driving=True)
+    # The packed bytes go to the DSP as they are: the DLC's input range is 0-255 with step 1.
+    net = ReplayNet(runner, ASSETS / 'lq_qq_t.dlc', digest, (1, 1, 6, 61440), student.OUTPUTS, driving=True, u8=True)
     try:
       yield net, Encoder(ASSETS / 'nv12_area.so')
     finally:
@@ -141,8 +142,7 @@ def run(demand, net, encoder):
   monitor = messaging.sub_sock('spotMonitorState', conflate=True, timeout=250)
   client = VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_NARROW_ROAD, True)
   packed = np.empty(student.INPUT, np.uint8)
-  image = np.empty(net.image_shape, np.float32)
-  flat = image.reshape(student.INPUT)
+  image = packed.reshape(net.image_shape)
   check = due = 0.
   paired = False
   start = time.monotonic()
@@ -172,7 +172,6 @@ def run(demand, net, encoder):
       due = now + .05
       continue
     frame, exposure, w, h, lb = sample
-    np.copyto(flat, packed)
     net.setInput(image)
     # Prepare first. Encoding under load can consume the whole post-V-ASM slot.
     if paired and not wait_for_slot(lambda: messaging.recv_one(monitor), exposure):

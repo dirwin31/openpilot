@@ -88,3 +88,16 @@ def test_exposure_compensation_uses_vehicle_motion_once():
   box = daemon.detect.Box(VEHICLE, .38, 50, 50, 100, 100)
   seen, = daemon.locate(camera, [box], None, None, 20., 0., .1)
   assert (seen.x, seen.y) == (28., -2.)
+
+
+def test_uint8_input_is_checked_as_bytes():
+  from openpilot.starpilot.vision_dsp import ReplayNet
+  net = ReplayNet.__new__(ReplayNet)
+  net.image_shape, net.bgr_input, net.u8_input, net.input = (1, 1, 6, 4), False, True, None
+  with pytest.raises(ValueError):
+    net.setInput(np.zeros((1, 1, 6, 4), np.float32))
+  with pytest.raises(ValueError):
+    net.setInput(np.zeros((1, 6, 4, 1), np.uint8))
+  image = np.zeros((1, 1, 6, 4), np.uint8)
+  net.setInput(image)
+  assert net.input is image
