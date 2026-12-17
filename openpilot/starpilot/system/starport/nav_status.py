@@ -42,6 +42,7 @@ START_GRACE = 2.0  # some head units never send the start request
 CHECK_EVERY = 0.25
 MIN_INTERVAL = 1.0
 STALE_AFTER = 3.0
+ROAD_NAME_MAX_AGE = 3.0
 FALLBACK_SPEED = 13.4  # m/s, for the time to the turn when the route gives no pace
 
 
@@ -195,24 +196,30 @@ class NavFeed:
     from openpilot.starpilot.navigation.wire import is_phone_navigation, navigation_state
     if self._sm is None:
       from openpilot.cereal import messaging
-      self._sm = messaging.SubMaster(['starpilotNavigation', 'carState'])
+      self._sm = messaging.SubMaster(['starpilotNavigation', 'carState', 'mapdOut'])
     self._sm.update(0)
     stamp = self._sm.logMonoTime['starpilotNavigation']
     if not self._sm.valid['starpilotNavigation'] or not 0 < stamp <= time.monotonic_ns() <= stamp + int(STALE_AFTER * 1e9):
       return None
     state = navigation_state(self._sm['starpilotNavigation'])
-    if state is None or state.status not in ('guiding', 'routing'):
+    if state is None:
       return None
     phone = is_phone_navigation(state)
-    if phone and state.status != 'guiding':
-      return None
     from openpilot.common.params import Params
+    if phone and state.status == 'waitingForPhone':
+      # Between phone prompts, keep the dash on the road ahead instead of handing it back to the car.
+      return {'state': 'guiding', 'metric': Params().get_bool('IsMetric'), 'road': self._road(), 'type': 'continue',
+              'modifier': '', 'distance': None, 'remaining': 0., 'duration': 0.}
+    if state.status not in ('guiding', 'routing') or phone and state.status != 'guiding':
+      return None
     snapshot = {'state': state.status, 'metric': Params().get_bool('IsMetric')}
     if state.status == 'guiding':
       instruction = state.instruction
       snapshot.update(road=instruction.text, type=instruction.maneuverType, modifier=instruction.maneuverModifier,
                       distance=float(instruction.distanceMeters), remaining=float(instruction.remainingDistanceMeters),
                       duration=float(instruction.remainingDurationSeconds))
+      if phone and not snapshot['type'] and snapshot['road'].strip():
+        snapshot['type'] = 'continue'  # a road without a readable turn: straight rather than "unavailable"
       if phone and not state.totalsKnown:
         snapshot.update(remaining=0., duration=0.)
       if phone and not state.distanceKnown:
@@ -220,12 +227,21 @@ class NavFeed:
       elif phone:
         # Phone distances only change when the notification does, so count down between updates.
         speed = float(self._sm['carState'].vEgo) if self._sm.alive['carState'] else 0.
-        age = max(0., (time.monotonic_ns() - state.observationMonoTime) * 1e-9)
+        # navigationd counts unconfirmed steps down to its own frame; confirmed ones are measured at the map fix.
+        since = state.locationMonoTime if state.controlValid else state.frameMonoTime
+        age = max(0., (time.monotonic_ns() - since) * 1e-9)
         driven = max(0., speed) * age
         if driven > snapshot['distance'] + 50.:
           return None
         snapshot['distance'] = max(0., snapshot['distance'] - driven)
     return snapshot
+
+  def _road(self) -> str:
+    stamp = self._sm.logMonoTime['mapdOut']
+    if not self._sm.valid['mapdOut'] or not 0 < stamp <= time.monotonic_ns() <= stamp + int(ROAD_NAME_MAX_AGE * 1e9):
+      return ''
+    out = self._sm['mapdOut']
+    return out.roadName or out.wayName
 
   def _run(self) -> None:
     while not self._stop.is_set():

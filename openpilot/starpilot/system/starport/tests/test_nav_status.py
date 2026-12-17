@@ -334,26 +334,30 @@ def test_honda_descriptor_uses_next_turn_image_without_dimensions():
   assert stream.image_size is None  # no invented size; semantic guidance is still sent
 
 
-def phone_feed(monkeypatch, *, observed_age_s, speed, distance=200., known=True, totals=None):
+def phone_feed(monkeypatch, *, observed_age_s, speed, distance=200., known=True, totals=None, frame_age_s=None,
+               control=False, status='guiding', kind='turn', road='Turn right onto Main St', mapd=None):
   import time
   from types import SimpleNamespace as NS
   now = time.monotonic_ns()
-  instruction = NS(text='Turn right onto Main St', maneuverType='turn', maneuverModifier='right', distanceMeters=distance,
+  instruction = NS(text=road, maneuverType=kind, maneuverModifier='right' if kind == 'turn' else '', distanceMeters=distance,
                    remainingDistanceMeters=totals[0] if totals else 0., remainingDurationSeconds=totals[1] if totals else 0.)
-  nav = NS(version=2, status='guiding', source='phone:googleMaps', distanceKnown=known, totalsKnown=totals is not None,
-           instruction=instruction,
-           observationMonoTime=now - int(observed_age_s * 1e9))
+  observed = now - int(observed_age_s * 1e9)
+  frame = observed if frame_age_s is None else now - int(frame_age_s * 1e9)
+  nav = NS(version=2, status=status, source='phone:googleMaps', distanceKnown=known, totalsKnown=totals is not None,
+           instruction=instruction, observationMonoTime=observed, frameMonoTime=frame,
+           controlValid=control, locationMonoTime=observed if control else 0)
 
   class SM(dict):
-    valid = {'starpilotNavigation': True, 'carState': True}
+    valid = {'starpilotNavigation': True, 'carState': True, 'mapdOut': mapd is not None}
     alive = {'starpilotNavigation': True, 'carState': True}
-    logMonoTime = {'starpilotNavigation': now}
+    logMonoTime = {'starpilotNavigation': now, 'mapdOut': now - int(mapd[1] * 1e9) if mapd else 0}
 
     def update(self, _):
       pass
 
   feed = ns.NavFeed.__new__(ns.NavFeed)
-  feed._sm = SM(starpilotNavigation=NS(navigation=nav), carState=NS(vEgo=speed))
+  feed._sm = SM(starpilotNavigation=NS(navigation=nav), carState=NS(vEgo=speed),
+                mapdOut=NS(roadName=mapd[0], wayName='') if mapd else None)
   monkeypatch.setattr('openpilot.common.params.Params', lambda: NS(get_bool=lambda key: False))
   return feed
 
@@ -362,6 +366,31 @@ def test_phone_guidance_reaches_the_car_display_and_counts_down(monkeypatch):
   snapshot = phone_feed(monkeypatch, observed_age_s=4., speed=10.)._read_cereal()
   assert snapshot['road'] == 'Turn right onto Main St' and snapshot['type'] == 'turn'
   assert 155 < snapshot['distance'] < 165
+
+
+def test_unconfirmed_phone_distance_is_counted_down_once(monkeypatch):
+  # navigationd already took off the distance driven since Google's update when it published this frame.
+  snapshot = phone_feed(monkeypatch, observed_age_s=11., frame_age_s=0., speed=30., distance=12.)._read_cereal()
+  assert snapshot is not None and 11. < snapshot['distance'] <= 12.
+
+
+def test_confirmed_phone_distance_counts_down_from_the_map_fix(monkeypatch):
+  snapshot = phone_feed(monkeypatch, observed_age_s=2., frame_age_s=0., speed=10., distance=100., control=True)._read_cereal()
+  assert 75. < snapshot['distance'] < 85.
+
+
+def test_phone_road_without_a_readable_turn_shows_straight(monkeypatch):
+  snapshot = phone_feed(monkeypatch, observed_age_s=0., speed=0., kind='', road='I-11')._read_cereal()
+  assert snapshot['type'] == 'continue' and ns.modern_maneuver(snapshot['type'], snapshot['modifier']) == 36
+  assert phone_feed(monkeypatch, observed_age_s=0., speed=0., kind='', road=' ')._read_cereal()['type'] == ''
+
+
+def test_waiting_for_the_next_phone_prompt_keeps_the_road_ahead(monkeypatch):
+  snapshot = phone_feed(monkeypatch, observed_age_s=0., speed=20., status='waitingForPhone', mapd=('I-11', 1.))._read_cereal()
+  assert (snapshot['state'], snapshot['road'], snapshot['type'], snapshot['distance']) == ('guiding', 'I-11', 'continue', None)
+  stale = phone_feed(monkeypatch, observed_age_s=0., speed=20., status='waitingForPhone', mapd=('I-11', 5.))._read_cereal()
+  assert stale['road'] == ''
+  assert phone_feed(monkeypatch, observed_age_s=0., speed=20., status='noDestination')._read_cereal() is None
 
 
 def test_phone_guidance_past_the_turn_is_not_shown(monkeypatch):
