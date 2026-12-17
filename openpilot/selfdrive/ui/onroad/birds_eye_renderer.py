@@ -3210,7 +3210,7 @@ class BirdsEyeRenderer(Widget):
           rl.set_texture_filter(self._markers, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     if software:
       rl.cpu.target_raylib()
-    elif not self._markers.id:
+    elif self._markers is None or not self._markers.id:
       return
     # Atlas columns follow the five non-vehicle classes, then the red and green heads.
     markers.sort(key=lambda o: o.x)

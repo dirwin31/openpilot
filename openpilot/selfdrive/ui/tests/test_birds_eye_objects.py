@@ -28,6 +28,35 @@ def test_fresh_objects_confirm_coast_and_expire(tmp_path):
   assert not update() and not layer.live and not layer.shown
 
 
+def test_a_failed_frame_blanks_the_layer_and_the_next_good_frame_recovers(tmp_path, monkeypatch):
+  from openpilot.common import swaglog
+  path = str(tmp_path / 'objects')
+  now = 10.
+  layer = ObjectLayer(Reader(path, lambda: round(now*1e9)), lambda: now)
+  logged = []
+  monkeypatch.setattr(swaglog.cloudlog, 'exception', logged.append)
+  publish([Seen(VEHICLE, .95, 10., -3.6)], frame_id=0, stamp_ns=round(now*1e9), path=path, yaw=0.)
+  layer.update(0., True, [], 150., 4., lambda x: 0.)
+  assert layer.live
+
+  def broken(*args, **kwargs):
+    raise ValueError('bad sample')
+  monkeypatch.setattr(layer.memory, 'observe', broken)
+  for i in range(1, 4):
+    now = 10. + i*.2
+    publish([Seen(VEHICLE, .95, 10., -3.6)], frame_id=i, stamp_ns=round(now*1e9), path=path, yaw=0.)
+    assert layer.update(0., True, [], 150., 4., lambda x: 0.) == []
+  assert layer.failed and not layer.live and not layer.shown
+  assert len(logged) == 1, 'one log per failure run, not per frame'
+
+  monkeypatch.undo()
+  for i in range(4, 12):
+    now = 10. + i*.2
+    publish([Seen(VEHICLE, .95, 10., -3.6)], frame_id=i, stamp_ns=round(now*1e9), path=path, yaw=0.)
+    cars = layer.update(0., True, [], 150., 4., lambda x: 0.)
+  assert layer.live and not layer.failed and len(cars) == 1
+
+
 def test_camera_controls_use_observed_lamps_without_map_inference(monkeypatch):
   from types import SimpleNamespace
   from openpilot.selfdrive.ui.tests.test_birds_eye_math import RECT, _renderer_with_scene
