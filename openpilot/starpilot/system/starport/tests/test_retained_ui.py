@@ -215,3 +215,12 @@ def test_full_birds_eye_frees_the_plane_held_for_the_camera(scene):
   view._draw_birds_eye.assert_called_once()
   del layers.readback.compositor
   layers.camera_skipped()  # a software readback has no planes to free
+
+
+def test_content_keyed_widget_outlives_its_interval_until_what_it_shows_changes(scene):
+  layers, _, _ = scene
+  draw = Mock()
+  for now, content in ((100., 'a'), (100.2, 'a'), (100.4, 'a'), (100.5, 'b'), (102.6, 'b')):
+    layers.begin(True, now)
+    layers._layer('nav_card', (3, 4, 10, 10), now, .095, draw, content)
+  assert draw.call_count == 3  # first frame, the change, and the CONTENT_MAX_AGE refresh
