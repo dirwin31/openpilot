@@ -362,7 +362,7 @@ export const SettingsPage = {
   computed: {
     visibleSections() {
       return this.sections.filter(section => {
-        if (section.id === "vehicle") return true
+        if (section.id === "vehicle" || section.id === "phone") return true
         const pages = SECTION_LINKS[section.id]?.map(row => row.page) || section.pages
         return pages.some(page => settingVisible({ levels: this.state.pageLevels?.[page] }, this.advancedMode))
       })
