@@ -43,6 +43,7 @@ KNOWN_AFTER_S = 0.6      # ... and, beyond NEAR_M, until its motion is known or 
 NEAR_M = 20.0
 CLEAR_SCORE = 0.7        # ... unless the camera is sure of it
 FADE_IN_S = 0.25
+SUPPRESSED_FADE_S = 0.2  # fade of a car still shown but not proposed
 POSITION_K = 0.55
 MAX_STEP_M = 2.5
 STALE_IN_VIEW_S = 1.0    # unseen this long right in front of the camera, and nothing in the way, it fades
@@ -80,6 +81,7 @@ class _Body:
   agreed: bool = False
   fast: bool = False
   sigma: float = 0.0
+  recovering: bool = False  # ramp back in after being hidden
 
 
 class DisplayTracks:
@@ -296,23 +298,44 @@ class DisplayTracks:
           cx, cy = self._to_car(b.wx, b.wy)
           if in_view(cx, cy) and not self._occluded(cx, cy, blockers):
             fade *= max(0.0, 1.0 - (o.unseen - STALE_IN_VIEW_S) / STALE_FADE_S)
-        b.alpha = alpha * fade
+        target = alpha * fade
+        if b.recovering:
+          b.alpha = min(target, b.alpha + dt / FADE_IN_S)
+          b.recovering = b.alpha < target
+        else:
+          b.alpha = target
         if b.alpha <= 0.01:
           continue
       else:
         gone = now - b.seen
+        b.recovering = True
         if b.shown_since is None or b.seen - b.shown_since < MIN_SHOWN_S or gone >= HOLD_S:
+          b.alpha = 0.  # not drawn while missing: if the car comes back, it fades back in
           if gone > HANDOVER_S:
             del self.bodies[key]
             self._by_track = {t: k for t, k in self._by_track.items() if k != key}
           continue
+        # Crossing profiles (negative IDs) already coast and fade in CrossTraffic: no second hold.
+        if b.track_id < 0 or b.alpha <= .01:
+          b.alpha = 0.
+          continue
+        # Hidden or taken-over tracks drop at once; shown but unproposed ones fade in place.
+        suppressed = b.track_id in raw
+        if suppressed and (b.track_id not in info or self._by_track.get(b.track_id) != key):
+          b.alpha = 0.
+          continue
+        if suppressed:
+          b.alpha = max(0., b.alpha - dt / SUPPRESSED_FADE_S)
+          if b.alpha <= .01:
+            b.alpha = 0.
+            continue
         if b.moving:
           b.wx += b.vx * dt
           b.wy += b.vy * dt
         x, y = self._to_car(b.wx, b.wy)
         if x < -5.0 or any(abs(x - lx) < LEAD_CLEAR[0] and abs(y - ly) < LEAD_CLEAR[1] for lx, ly, _ in leads):
           continue
-        out.append((b.alpha * (1.0 - gone / HOLD_S), (x, y, _wrap(b.heading - ph)), key))
+        out.append((b.alpha if suppressed else b.alpha * (1.0 - gone / HOLD_S), (x, y, _wrap(b.heading - ph)), key))
         continue
       x, y = self._to_car(b.wx, b.wy)
       out.append((b.alpha, (x, y, _wrap(b.heading - ph)), key))

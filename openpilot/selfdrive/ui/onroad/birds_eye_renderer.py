@@ -37,7 +37,7 @@ from opendbc.car.honda.camera_objects import CAMERA_TRACK_ID_BASE
 from openpilot.selfdrive.ui.onroad import birds_eye_gpu as beg
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
-from openpilot.selfdrive.ui.onroad.birds_eye_objects import ObjectLayer
+from openpilot.selfdrive.ui.onroad.birds_eye_objects import ObjectLayer, cross_streets
 from openpilot.starpilot.render_objects.classes import HYDRANT, STOP_SIGN as CAMERA_STOP, TRAFFIC_LIGHT, VEHICLE
 from openpilot.selfdrive.ui.onroad.birds_eye_worker import MAP_CELL, MAP_DECK_KEY, MAP_DECK_LEVELS, MAP_EDGE_KEY, \
   MAP_TUNNEL_KEY, key_order, line_keys
@@ -305,7 +305,8 @@ CONTROL_RECHECK_S = 0.5       # s: which controls are on the car's road is worke
 CONTROL_STOP_SNAP = 20.0      # m: a stop sign or light this near the planned stop is drawn at the stop line
 LIGHT_STATE_RANGE = 60.0      # m: within this the light shows what the driving model reads it as (red: it would stop)
 CONTROL_SIGN_M = 2.2          # m: a marker's width on the ground scale, kept between the pixel limits below
-CONTROL_SIDE_M = 3.2          # m right of the car's path, where every post stands
+CONTROL_SIDE_M = 3.2          # fallback half-width when neither map nor road edges are available
+MARKER_EASE_S = 0.22          # s: a detected post eases to a new spot in its row (as _sign_x eases map signs)
 STOP_SIGN_RED = (200, 24, 32)
 YIELD_RED = (210, 30, 40)
 LIGHT_HOUSING = (34, 36, 40)
@@ -1533,6 +1534,7 @@ class BirdsEyeRenderer(Widget):
     self._map_near: dict = {}
     self._map_locked = False      # the map has been lined up with the model's road: only then is it shown
     self._map_segments = np.empty((0, 2, 2))
+    self._map_kinds = np.empty((0, 2), np.int8)
     self._map_lane_count = 0  # this frame's map segments near the car, car frame before alignment
     self._map_lock_at = -math.inf
     self._map_slide_at = -math.inf     # when _map_alignment last ran (the slide's time step)
@@ -1562,6 +1564,7 @@ class BirdsEyeRenderer(Widget):
     self._car_gpu: dict = {}      # 'ego' / 'lead' -> uploaded car mesh
     self._gpu_route: list = []    # this frame's route ops, for the GPU pass's ground strip
     self._sign_positions: dict = {}
+    self._marker_offsets: dict = {}  # (class, track id) -> (drawn x, y, time) of each post
     self._route_approximate = False
     self._map_retry_at = 0.0
     self._control_masks: dict = {}  # id(BuildingMesh) -> (mesh, when, which of its controls are on the car's road)
@@ -1890,12 +1893,6 @@ class BirdsEyeRenderer(Widget):
       scene = self.scene
       leads = self._lead_poses(scene, view)
       load = getattr(self, 'projection_load', None)
-      if load:
-        started = time.thread_time()
-      self._object_cars = self.objects.update(scene.v_ego, scene.valid, leads, view.x_max, LEAD_LENGTH,
-                                              lambda x: self._road_heading(scene, x) if x > 0 else 0.)
-      if load:
-        load.add("objects", started)
       gp = _gpu_pass() if self.gpu_render else None
       if gp is not None:
         self._draw_gpu(gp, scene, rect, view, reference, leads)
@@ -1922,6 +1919,8 @@ class BirdsEyeRenderer(Widget):
         route = self._map(scene, view.x_max, tiles=True, ground=view if saved is None else None)
         if load:
           load.add("map", began)
+        self._update_objects(scene, view, leads)
+        if load:
           began = time.thread_time()
         road = None
         if scene.valid:
@@ -1986,11 +1985,31 @@ class BirdsEyeRenderer(Widget):
       if abs(target - self._throttle_blend) < 0.01:  # settle, so the cached path stops being rebuilt
         self._throttle_blend = target
 
+  def _cross_streets(self):
+    if self.map_underlay is None or not self._map_locked or not self._map_matched or self._map_road is None:
+      return []
+    # Ignore route-only segments and roads crossing on another bridge deck.
+    kinds = self._map_kinds
+    same_level = (kinds[:, 0] >= 0) & (kinds[:, 1] == self._map_road[1])
+    return cross_streets(self._map_segments[same_level], self._map_shift)
+
+  def _update_objects(self, scene, view, leads):
+    # Both renderers have now placed this frame's map in the car frame.
+    load = getattr(self, 'projection_load', None)
+    if load:
+      started = time.thread_time()
+    self._object_cars = self.objects.update(scene.v_ego, scene.valid, leads, view.x_max, LEAD_LENGTH,
+                                            lambda x: self._road_heading(scene, x) if x > 0 else 0.,
+                                            scene, self._cross_streets)
+    if load:
+      load.add("objects", started)
+
   # ---- the GPU pass ------------------------------------------------------------------------------
 
   def _draw_gpu(self, gp: beg.GpuPass, scene, rect, view, reference, leads) -> None:
     """Draw the model road, navigation guidance and cars, then the screen-space signs."""
     self._gpu_route = self._map(scene, view.x_max)
+    self._update_objects(scene, view, leads)
     modelview, outer = _matrix_array(_raw.rlGetMatrixModelview()), _matrix_array(_raw.rlGetMatrixTransform())
     if np.allclose(outer, modelview):
       outer = np.eye(4)
@@ -3187,6 +3206,88 @@ class BirdsEyeRenderer(Widget):
       return None  # stopped or slowing behind a car: that, not the light, is what the model reacts to
     return 'green'
 
+  def _control_span(self, scene, x):
+    """Road centre, heading and usable half-width for the feet of a row of posts."""
+    path = self._lateral_at(scene, x, hold_ends=True)
+    if self._map_locked and self._map_matched and self._map_road is not None:
+      from openpilot.starpilot.ui.birds_eye_map import WIDTHS, road_at
+      lateral, turn = self._map_shift
+      c, s = math.cos(turn), math.sin(turn)
+      # Query the unshifted segments at the path, then intersect the drawn line with x.
+      raw_x = c * x + s * (path - lateral)
+      hit = road_at(self._map_segments, x=raw_x, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, index=True)
+      if hit is not None:
+        y, angle, i = hit
+        kind, level = self._map_kinds[i]
+        width = WIDTHS.get(int(kind))
+        heading = angle + turn
+        centre = s * raw_x + c * y + lateral + (x - c * raw_x + s * y) * math.tan(heading)
+        if width and level == self._map_road[1] and abs(centre - path) <= width / 2:
+          return centre, heading, width / 2 - .35
+    heading = max(-MAP_MATCH_ANGLE, min(MAP_MATCH_ANGLE, self._road_heading(scene, x)))
+    if len(scene.edges) == 2:
+      # The model's edges start at the car.
+      left, right = (bem.lateral_at(scene.grid, edge, max(x, 1.), math.nan) for edge in scene.edges)
+      if 3. < right - left < 24. and left <= path <= right:
+        return (left + right) / 2, heading, (right - left) * .5 * math.cos(heading) - .35
+    return path, heading, CONTROL_SIDE_M
+
+  def _marker_places(self, markers):
+    """One transverse row per approach. Keep each camera head's own phase, age and opacity."""
+    def side(o, centre):
+      # A nearly central detection should not jump from shoulder to shoulder.
+      return -1 if o.y < centre - .75 else 1
+
+    markers = sorted(markers, key=lambda o: o.x)[:12]
+    # Posts being passed stay in their row so it does not re-centre.
+    placed = [(o, o.x, o.y, None) for o in markers if o.cls not in (TRAFFIC_LIGHT, CAMERA_STOP)]
+    for cls in (TRAFFIC_LIGHT, CAMERA_STOP):
+      pending = [o for o in markers if o.cls == cls]
+      while pending:
+        # Compare to the first range, so a chain of noisy estimates cannot join two junctions.
+        first = pending[0].x
+        reach = min(CONTROL_MERGE, max(10., .4 * first)) if cls == TRAFFIC_LIGHT else 7.5
+        n = 1
+        while n < len(pending) and pending[n].x - first < reach:
+          n += 1
+        row, pending = pending[:n], pending[n:]
+        x = .5 * (row[(n - 1) // 2].x + row[n // 2].x)
+        centre, heading, half = self._control_span(self.scene, x)
+        c, s = math.cos(heading), math.sin(heading)
+        # Stop signs on opposite sides are distinct. Only keep the clearest recent return on each side.
+        if cls == CAMERA_STOP:
+          sides = {}
+          for o in sorted(row, key=lambda o: (o.unseen, -o.alpha, -o.score)):
+            sides.setdefault(side(o, centre), o)
+          row = list(sides.values())
+        row.sort(key=lambda o: o.y / o.x)
+        step = 2. * half / (len(row) - 1) if len(row) > 1 else None
+        for i, o in enumerate(row):
+          offset = -half + i * step if step is not None else half * side(o, centre)
+          px = x - s * offset
+          placed.append((o, max(.01, px) if x > 0. else px, centre + c * offset, step))
+    return sorted(placed, key=lambda p: -p[1])
+
+  def _ease_markers(self, placed):
+    """Ease each post toward its row spot, carrying the last drawn spot back by the car's own travel."""
+    now = self.clock()
+    v = self.scene.v_ego if self.scene.v_ego is not None else 0.
+    held, eased = self._marker_offsets, {}
+    out = []
+    for o, x, y, step in placed:
+      key = (o.cls, o.track_id)
+      previous = held.get(key)
+      if previous is not None and 0. <= now - previous[2] < .5:
+        dt = now - previous[2]
+        px, py = previous[0] - v * dt, previous[1]
+        if math.hypot(x - px, y - py) < 12.:
+          k = -math.expm1(-dt / MARKER_EASE_S)
+          x, y = px + (x - px) * k, py + (y - py) * k
+      eased[key] = (x, y, now)
+      out.append((o, x, y, step))
+    self._marker_offsets = eased
+    return out
+
   def _object_markers(self, rect, view) -> None:
     markers = [o for o in self.objects.shown if o.cls != VEHICLE and -6. < o.x <= view.x_max]
     if not markers:
@@ -3213,13 +3314,12 @@ class BirdsEyeRenderer(Widget):
     elif self._markers is None or not self._markers.id:
       return
     # Atlas columns follow the five non-vehicle classes, then the red and green heads.
-    markers.sort(key=lambda o: o.x)
-    markers = markers[:12][::-1]
+    places = self._ease_markers(self._marker_places(markers))
     font = self._font_size(rect)
-    points = np.array([(o.x, o.y, z) for o in markers for z in (0., 1.75)])
+    points = np.array([(x, y, z) for _, x, y, _ in places for z in (0., 1.75)])
     projected = bem.car_to_widget(points, rect, view=view).reshape(-1, 2, 2)
     origin = rl.Vector2(0., 0.)
-    for o, (foot, head) in zip(markers, projected, strict=True):
+    for (o, x, _, step), (foot, head) in zip(places, projected, strict=True):
       fx, fy = map(float, foot)
       if not (rect.x - 20 < fx < rect.x + rect.width + 20 and rect.y < fy < rect.y + rect.height + 40):
         continue
@@ -3228,6 +3328,9 @@ class BirdsEyeRenderer(Widget):
       if o.cls in (CAMERA_STOP, TRAFFIC_LIGHT):
         # Keep the post in the scene as we pass, but never carry a lit phase behind us.
         height = max(1.9 * font, height * 1.45)
+        if step is not None:
+          # The atlas head occupies 1/4 of its tile, the octagon 1/2. Leave space between neighbors.
+          height = min(height, (3. if o.cls == TRAFFIC_LIGHT else 1.6) * step / float(bem.meters_per_pixel(x, view)))
         if o.cls == TRAFFIC_LIGHT and o.x > 0 and o.unseen < .45 and o.lamp in (1, 2):
           tile = 4 + o.lamp
       elif o.cls == HYDRANT:
@@ -3249,8 +3352,8 @@ class BirdsEyeRenderer(Widget):
     a = self.opacity * self._map_vis
     font = self._font_size(rect)
     for cls, x, _, key in reversed(self._control_places(scene, view)):
-      # Only the map's distance is used; its lateral spot depends on lane matching.
-      foot = bem.car_to_widget(np.array([[x, self._lateral_at(scene, x, hold_ends=True) + CONTROL_SIDE_M, 0.0]]), rect, view=view)[0]
+      centre_y, heading, half = self._control_span(scene, x)
+      foot = bem.car_to_widget(np.array([[x - half * math.sin(heading), centre_y + half * math.cos(heading), 0.0]]), rect, view=view)[0]
       foot[0] = self._sign_x(('control', key), float(foot[0]))
       px = float(np.clip(CONTROL_SIGN_M / float(bem.meters_per_pixel(x, view)), 1.0 * font, 1.8 * font))
       post = 0.9 * px
@@ -3443,6 +3546,7 @@ class BirdsEyeRenderer(Widget):
       self._map_locked = False
       self._map_vis = 0.0
       self._map_segments = np.empty((0, 2, 2))
+      self._map_kinds = np.empty((0, 2), np.int8)
       return []
     lateral, turn = self._map_alignment(scene, placed)
     now = self.clock()
@@ -3734,6 +3838,7 @@ class BirdsEyeRenderer(Widget):
     oneway = np.concatenate(oneway) if oneway else np.zeros(0, bool)
     kinds = np.concatenate(kinds) if kinds else np.zeros((0, 2), np.int8)
     self._map_segments = segments
+    self._map_kinds = kinds
     target = None
     model_x = min(ALIGN_X, scene.draw_distance - 1.0)
     left = right = math.nan
