@@ -776,3 +776,36 @@ def test_highway_exit_sign_appears_early_at_the_far_edge_and_glides_in_slowly(mo
   feet.clear()
   view._exit_sign(view.scene, RECT, reference.view)
   assert not feet, 'not miles ahead'
+
+
+def test_exit_stays_on_approach_through_route_refresh_and_edge_jumps(monkeypatch):
+  from dataclasses import replace
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  view, reference = _nav_view()
+  view.scene.v_ego = 22.
+  now = [1.]
+  view.clock = lambda: now[0]
+  feet = []
+  monkeypatch.setattr(ber.rl, 'draw_rectangle_rounded', lambda *args: None)
+  monkeypatch.setattr(ber.rl, 'draw_rectangle', lambda x, y, w, h, color: feet.append((x, y+h)))
+  view.navigation = replace(_nav(285., 'slight right', 'off ramp'), exit='42')
+  distances = []
+  for i in range(110):
+    now[0] += 1/11
+    if i % 11 == 0:
+      view.navigation = replace(view.navigation, text=f'Exit 42 in {i}', distance_m=285.-22*(i//11),
+                                route=((1., 2.), (3., float(i))))
+    if i == 60:
+      view.scene.edges = [np.full_like(view.scene.grid, -6.), np.full_like(view.scene.grid, 50.)]
+    if i == 61:
+      view.scene.edges = []
+    view._advance_maneuver()
+    view._exit_sign(view.scene, RECT, reference.view)
+    distances.append(view._maneuver.distance)
+  assert view._maneuver.exit_horizon == 285.
+  assert max(np.diff(distances)) <= 0
+  assert len(feet) == 110 and feet[-1][1] > feet[0][1]
+  assert np.max(np.abs(np.diff(feet, axis=0)[:, 0])) <= RECT.width * .22 / 11 + 1
+  view.navigation = replace(view.navigation, exit='43', distance_m=2000.)
+  view._advance_maneuver()
+  assert view._exit_foot is None and not view._maneuver.exit_horizon

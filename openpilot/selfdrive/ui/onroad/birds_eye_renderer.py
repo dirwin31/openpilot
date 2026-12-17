@@ -27,6 +27,7 @@ import math
 import operator
 import os
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
 
@@ -36,6 +37,8 @@ from opendbc.car.honda.camera_objects import CAMERA_TRACK_ID_BASE
 from openpilot.selfdrive.ui.onroad import birds_eye_gpu as beg
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
+from openpilot.selfdrive.ui.onroad.birds_eye_objects import ObjectLayer
+from openpilot.starpilot.render_objects.classes import HYDRANT, STOP_SIGN as CAMERA_STOP, TRAFFIC_LIGHT, VEHICLE
 from openpilot.selfdrive.ui.onroad.birds_eye_worker import MAP_CELL, MAP_DECK_KEY, MAP_DECK_LEVELS, MAP_EDGE_KEY, \
   MAP_TUNNEL_KEY, key_order, line_keys
 from openpilot.starpilot.ui.raylib import native_library_path, rl
@@ -249,6 +252,8 @@ EDGE_WIDTH = 0.28
 MODEL_LEAD_PROB = 0.5
 SMOOTHING = 0.55     # blend toward each new model frame
 LEAD_SMOOTHING = 0.5
+OBJECT_CAR = (174, 178, 183)
+OBJECT_CAR_ALPHA = 0.94
 LEAD_POSE_STEP = 0.04     # m: lead bodies are drawn on this grid (well under a pixel at their distance)
 LEAD_BRAKE_ACCEL = -1.5   # m/s^2: a radar lead decelerating harder than this lights its brake lights
 STOP_LINE_RANGE = (8.0, 80.0)  # m: a planned stop shows as a road line between these distances
@@ -1520,6 +1525,7 @@ class BirdsEyeRenderer(Widget):
     self.speed_limit_sign = True  # off when the layout's own speed-limit widget draws above the view
     self._maneuver = None
     self._maneuver_pin = None
+    self._exit_foot = None
     self._turn_position = None
     self.navigation = None        # the screen's NavigationDisplay, set by the caller each frame
     self.map_underlay = None      # starpilot.ui.birds_eye_map.MapUnderlay, from the screen that owns one
@@ -1550,6 +1556,9 @@ class BirdsEyeRenderer(Widget):
     self.gpu_render = GPU_RENDER  # draw through the GPU pass where it runs (see _gpu_pass)
     self._gpu_parts: dict = {}    # name -> (the op list it was made from, its vertices)
     self._map_gpu: dict = {}      # id(Anchor) -> (anchor, its uploaded MapMesh)
+    self._markers = self._marker_pixels = None
+    self.objects = ObjectLayer()
+    self._object_cars = []
     self._car_gpu: dict = {}      # 'ego' / 'lead' -> uploaded car mesh
     self._gpu_route: list = []    # this frame's route ops, for the GPU pass's ground strip
     self._sign_positions: dict = {}
@@ -1587,6 +1596,10 @@ class BirdsEyeRenderer(Widget):
 
   def close(self) -> None:
     """Release buffers owned by this view while its GL context is current."""
+    self._marker_pixels = None
+    if self._markers is not None:
+      rl.unload_texture(self._markers)
+      self._markers = None
     if self._route_jobs is not None:
       self._route_jobs.close()
       self._route_jobs = None
@@ -1876,6 +1889,13 @@ class BirdsEyeRenderer(Widget):
     try:
       scene = self.scene
       leads = self._lead_poses(scene, view)
+      load = getattr(self, 'projection_load', None)
+      if load:
+        started = time.thread_time()
+      self._object_cars = self.objects.update(scene.v_ego, scene.valid, leads, view.x_max, LEAD_LENGTH,
+                                              lambda x: self._road_heading(scene, x) if x > 0 else 0.)
+      if load:
+        load.add("objects", started)
       gp = _gpu_pass() if self.gpu_render else None
       if gp is not None:
         self._draw_gpu(gp, scene, rect, view, reference, leads)
@@ -1897,7 +1917,6 @@ class BirdsEyeRenderer(Widget):
           ground.clear()
 
       try:
-        load = getattr(self, 'projection_load', None)
         if load:
           began = time.thread_time()
         route = self._map(scene, view.x_max, tiles=True, ground=view if saved is None else None)
@@ -2284,8 +2303,13 @@ class BirdsEyeRenderer(Widget):
 
   def _gpu_cars(self, gp: beg.GpuPass, scene, leads) -> None:
     """The lead bodies and the ego as lit meshes, depth tested against each other and the buildings."""
-    if leads:
+    if leads or self._object_cars:
       lead_mesh = self._gpu_car_mesh(gp, 'lead', LEAD_LENGTH, LEAD_WIDTH)
+    if self._object_cars:
+      gp.car_colours(OBJECT_CAR, LEAD_GLASS, LEAD_LIGHT, 0.)
+      for alpha, pose in self._object_cars:
+        gp.mode(beg.MODE_CAR, (1., 1., 1., OBJECT_CAR_ALPHA * alpha * self.opacity))
+        gp.draw(lead_mesh, beg.placement(*pose))
     for lead, pose in leads:
       rgb = bem.lead_color(lead.d_rel, lead.v_rel if math.isfinite(lead.v_rel) else 0.0)
       lit = lead.braking or (scene.hard_brake and lead is leads[-1][0])
@@ -2971,26 +2995,33 @@ class BirdsEyeRenderer(Widget):
     nav = self.navigation
     raw = getattr(nav, 'distance_m', math.nan)
     if nav is None or not math.isfinite(raw) or raw < 0 or nav.arrived or not getattr(nav, 'distance_known', True):
-      self._maneuver = self._maneuver_pin = None
+      self._maneuver = self._maneuver_pin = self._exit_foot = None
       return
-    key = (nav.key, nav.text, nav.maneuver_type, nav.modifier, nav.exit, id(nav.route))
+    # The phone can replace the route or reword the same exit at every fix.
+    is_exit = bool(nav.exit) or nav.maneuver_type.lower().replace('_', ' ').replace('-', ' ') == 'off ramp'
+    key = ((nav.key, 'exit', nav.exit or nav.text, (nav_bend(nav.modifier) or 1.) < 0) if is_exit else
+           (nav.key, nav.text, nav.maneuver_type, nav.modifier, id(nav.route)))
     now = self.clock()
     speed = max(0., self.scene.v_ego or 0.)
     old = self._maneuver
     if old is None or key != old.key or not 0 <= now - old.at < 1 or raw - old.observed > max(30., 2 * speed):
       distance = target = raw
       horizon = exit_horizon = 0.
-      self._maneuver_pin = None
+      self._maneuver_pin = self._exit_foot = None
     else:
       dt = now - old.at
       horizon, exit_horizon = old.horizon, old.exit_horizon
       target = raw if raw != old.observed else max(0., old.target - speed * dt)
       predicted = max(0., old.distance - speed * dt)
-      distance = predicted + (target - predicted) * -math.expm1(-dt / 0.45)
+      correction = (target - predicted) * -math.expm1(-dt / 0.45)
+      if is_exit and exit_horizon:
+        # A rounded distance update must not send an approaching sign backwards or teleport it forward.
+        correction = max(-max(3., speed) * dt, min(speed * dt, correction))
+      distance = max(0., predicted + correction)
     lookahead = max(15., MANEUVER_LOOKAHEAD_S * speed) if speed > 0.5 else 55.
     if not horizon and distance <= lookahead:
       horizon = lookahead
-    exit_lookahead = float(np.clip(EXIT_LOOKAHEAD_S * speed, *EXIT_LOOKAHEAD_M))
+    exit_lookahead = min(EXIT_LOOKAHEAD_M[1], max(EXIT_LOOKAHEAD_M[0], EXIT_LOOKAHEAD_S * speed))
     if not exit_horizon and 0.5 < distance <= exit_lookahead:
       exit_horizon = distance  # enters at the far edge of the view
     self._maneuver = ManeuverProgress(key, now, raw, distance, target, horizon, exit_horizon)
@@ -3045,26 +3076,38 @@ class BirdsEyeRenderer(Widget):
     pad, post = 0.35 * h, 0.9 * h
     # Scale the distance into the road where the whole sign fits on screen.
     tall = post + h + 2 * pad + max(2.0, h / 10) + 6
-    near, far = EGO_FRONT, view.x_max
-    for _ in range(14):
-      mid = (near + far) / 2
-      if float(bem.car_to_widget(np.array([[mid, 0.0, 0.0]]), rect, view=view)[0][1]) - tall >= rect.y:
-        near = mid
-      else:
-        far = mid
-    x = EGO_FRONT + distance * min(1., max(near - EGO_FRONT, 1.0) / horizon)
+    # Solve projected_y(x, 0) = top + tall directly instead of probing 14 points per frame.
+    m = view.matrix
+    top = rect.y + tall
+    slope = top * m[3, 0] - m[1, 0]
+    far = min(view.x_max, (m[1, 3] - top * m[3, 3]) / slope) if slope > 0 else view.x_max
+    x = EGO_FRONT + distance * min(1., max(float(far) - EGO_FRONT, 1.0) / horizon)
     side = -1 if (nav_bend(nav.modifier) or 1.0) < 0 else 1
     edge = scene.edges[0 if side < 0 else 1] if len(scene.edges) == 2 else None
     y = bem.lateral_at(scene.grid, edge, x, math.nan) if edge is not None else math.nan
     if not math.isfinite(y):
       y = self._lateral_at(scene, x) + side * 6.0
-    foot = bem.car_to_widget(np.array([[x, y + side * 1.0, 0.0]]), rect, view=view)[0]
-    foot[0] = self._sign_x(('exit', number, side), float(foot[0]))
-    box = rl.Rectangle(float(foot[0]) - w / 2 - pad, float(foot[1]) - post - h - 2 * pad, w + 2 * pad, h + 2 * pad)
-    box.x = float(np.clip(box.x, rect.x + 3, rect.x + rect.width - box.width - 3))
+    y += side
+    depth = max(bem.NEAR_DEPTH, m[3, 0] * x + m[3, 1] * y + m[3, 3])
+    fx = float((m[0, 0] * x + m[0, 1] * y + m[0, 3]) / depth)
+    fy = float((m[1, 0] * x + m[1, 1] * y + m[1, 3]) / depth)
+    half = w / 2 + pad
+    fx = max(rect.x + 3 + half, min(rect.x + rect.width - 3 - half, fx))
+    # Smooth only the exit, in viewport-local pixels. Keep the post attached even when the label is clamped.
+    now = self._maneuver.at
+    if self._exit_foot is not None:
+      at, width, height, ox, oy = self._exit_foot
+      dt = now - at
+      if width == rect.width and height == rect.height and 0 <= dt < .5:
+        limit = rect.width * .22 * dt
+        dx = (fx - rect.x - ox) * -math.expm1(-dt / .32)
+        fx = rect.x + ox + max(-limit, min(limit, dx))
+        fy = rect.y + oy + (fy - rect.y - oy) * -math.expm1(-dt / .12)
+    self._exit_foot = now, rect.width, rect.height, fx - rect.x, fy - rect.y
+    box = rl.Rectangle(fx - half, fy - post - h - 2 * pad, w + 2 * pad, h + 2 * pad)
     box.y = max(box.y, rect.y + 6)
     a = self.opacity
-    rl.draw_rectangle(int(foot[0]) - 1, int(box.y + box.height), 3, int(post), _color((200, 204, 212), 230 * a))
+    rl.draw_rectangle(round(fx) - 1, int(box.y + box.height), 3, int(post), _color((200, 204, 212), 230 * a))
     border = max(2.0, h / 10)
     outer = rl.Rectangle(box.x - border, box.y - border, box.width + 2 * border, box.height + 2 * border)
     rl.draw_rectangle_rounded(outer, 0.3, 6, _color((255, 255, 255), 255 * a))
@@ -3144,10 +3187,64 @@ class BirdsEyeRenderer(Widget):
       return None  # stopped or slowing behind a car: that, not the light, is what the model reacts to
     return 'green'
 
+  def _object_markers(self, rect, view) -> None:
+    markers = [o for o in self.objects.shown if o.cls != VEHICLE and -6. < o.x <= view.x_max]
+    if not markers:
+      return
+    from openpilot.starpilot.ui.render_target import software_renderer
+    software = software_renderer()
+    if self._markers is None and self._marker_pixels is None:
+      path = str(Path(__file__).with_name('birds_eye_markers.png'))
+      if software:
+        # Binary alpha with transparent black padding, already premultiplied for the native blitter.
+        image = rl.load_image(path)
+        try:
+          if image.data is None or (image.width, image.height) != (672, 96):
+            return
+          self._marker_pixels = np.frombuffer(image.data, np.uint8).reshape(96, 672, 4).copy()
+        finally:
+          rl.unload_image(image)
+      else:
+        self._markers = rl.load_texture(path)
+        if self._markers.id:
+          rl.set_texture_filter(self._markers, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+    if software:
+      rl.cpu.target_raylib()
+    elif not self._markers.id:
+      return
+    # Atlas columns follow the five non-vehicle classes, then the red and green heads.
+    markers.sort(key=lambda o: o.x)
+    markers = markers[:12][::-1]
+    font = self._font_size(rect)
+    points = np.array([(o.x, o.y, z) for o in markers for z in (0., 1.75)])
+    projected = bem.car_to_widget(points, rect, view=view).reshape(-1, 2, 2)
+    origin = rl.Vector2(0., 0.)
+    for o, (foot, head) in zip(markers, projected, strict=True):
+      fx, fy = map(float, foot)
+      if not (rect.x - 20 < fx < rect.x + rect.width + 20 and rect.y < fy < rect.y + rect.height + 40):
+        continue
+      height = min(2.2 * font, max(.8 * font, fy - float(head[1])))
+      tile = o.cls - 1
+      if o.cls in (CAMERA_STOP, TRAFFIC_LIGHT):
+        # Keep the post in the scene as we pass, but never carry a lit phase behind us.
+        height = max(1.9 * font, height * 1.45)
+        if o.cls == TRAFFIC_LIGHT and o.x > 0 and o.unseen < .45 and o.lamp in (1, 2):
+          tile = 4 + o.lamp
+      elif o.cls == HYDRANT:
+        height *= .65
+      source = rl.Rectangle(96 * tile, 0, 96, 96)
+      dest = rl.Rectangle(fx - height / 2, fy - height, height, height)
+      tint = _color((255, 255, 255), 255 * o.alpha * self.opacity)
+      if software:
+        rl.cpu.blit(self._marker_pixels, 672, 96, 672 * 4, False, source, dest, origin, 0., tint, False)
+      else:
+        rl.draw_texture_pro(self._markers, source, dest, origin, 0., tint)
+
   def _traffic_controls(self, scene, rect, view) -> None:
-    """A stop sign, traffic light or yield sign on a post just right of the car's path where the map has one on the
-    car's road. Nothing reports a light's color, so within LIGHT_STATE_RANGE the light shows what the driving model does
-    about it (light_state); beyond, or behind a lead, its lamps stay dim."""
+    """Use observed controls while the detector is live. Otherwise keep the existing map overlay."""
+    if self.objects.live:
+      self._object_markers(rect, view)
+      return
     from openpilot.starpilot.navigation.building_tiles import STOP_SIGN, TRAFFIC_SIGNALS
     a = self.opacity * self._map_vis
     font = self._font_size(rect)
@@ -3800,6 +3897,17 @@ class BirdsEyeRenderer(Widget):
     """Lead bodies, far to near so a nearer car covers a farther one, and the closest lead's distance label."""
     size = self._font_size(rect)
     leads = self._lead_poses(scene, view) if leads is None else leads
+    if self._object_cars:
+      palettes, poses = [], []
+      for alpha, pose in self._object_cars:
+        a = min(255, round(255 * OBJECT_CAR_ALPHA * alpha * self.opacity / 16) * 16)
+        palettes.append(((OBJECT_CAR, a), (LEAD_GLASS, a), (LEAD_LIGHT, a)))
+        poses.append(pose)
+      key = (id(view), tuple((round(x, 2), round(y, 2), round(h, 3)) for x, y, h in poses), tuple(palettes))
+      cars, _ = self._cached('detected_bodies', key, lambda: self._cars(
+        view, poses, _car_mesh(LEAD_LENGTH, LEAD_WIDTH, fine=False), palettes), keep=(view,))
+      for ops in cars:
+        _run(ops)
     if not leads:
       self._labels = []
       return
