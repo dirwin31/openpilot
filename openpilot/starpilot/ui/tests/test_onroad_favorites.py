@@ -391,15 +391,15 @@ class TestOnroadFavorites(unittest.TestCase):
     self.enterContext(patch.object(phone_settings, 'session_paused', lambda: flags['paused']))
     self.enterContext(patch.object(phone_settings, 'set_session_paused', lambda paused: flags.update(paused=paused) or True))
     with patch.object(runtime_app, 'ui_state', native):
-      action = session.native_favorite_actions(Mock(), Mock(), Mock())[PHONE_SCREEN]
+      action = session.native_favorite_actions(Mock(), Mock())[PHONE_SCREEN]
       assert action.available and action.state_label == 'On'
       assert action.invoke() and flags['paused']
-      paused = session.native_favorite_actions(Mock(), Mock(), Mock())[PHONE_SCREEN]
+      paused = session.native_favorite_actions(Mock(), Mock())[PHONE_SCREEN]
       assert paused.state_label == 'Off' and paused.token != action.token
       assert paused.invoke() and not flags['paused']
       flags['enabled'] = False
       assert not paused.invoke() and not flags['paused']
-      off = session.native_favorite_actions(Mock(), Mock(), Mock())[PHONE_SCREEN]
+      off = session.native_favorite_actions(Mock(), Mock())[PHONE_SCREEN]
       assert not off.available and 'Galaxy' in off.reason
 
 
