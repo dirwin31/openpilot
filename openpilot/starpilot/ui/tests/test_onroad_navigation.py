@@ -659,3 +659,17 @@ def test_nav_indicator_joins_older_layouts_and_pop_out_validates():
   document['navPopout'] = 'tiny'
   with pytest.raises(ValueError, match='pop-out'):
     validate_document(document)
+
+
+def test_card_content_key_follows_what_the_card_shows():
+  card = NavigationCard(Mock(profile=Profile.LARGE))
+  nav = NavigationDisplay(('route', 1), 'Turn left onto Main Street', 'turn', 'left', 240., 4300., 510.)
+  state = NS(navigation=nav, metric=False, customization={})
+  key = card.content_key(state)
+  assert card.content_key(NS(navigation=replace(nav, distance_m=241.), metric=False, customization={})) == key  # same 50 ft step
+  for changed in (replace(nav, distance_m=200.), replace(nav, text='Turn right onto Oak Avenue'), replace(nav, cue='slowing'),
+                  replace(nav, remaining_distance_m=3000.), replace(nav, remaining_seconds=900.)):
+    assert card.content_key(NS(navigation=changed, metric=False, customization={})) != key
+  assert card.content_key(NS(navigation=nav, metric=True, customization={})) != key
+  card.collapsed = True
+  assert card.content_key(state) != key

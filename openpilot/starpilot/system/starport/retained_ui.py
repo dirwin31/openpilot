@@ -10,6 +10,7 @@ from openpilot.starpilot.ui.render_target import load_identity, modelview_transf
 
 INTERVAL = {"nav_map": .095, "birds_eye": .095, "clock": .25, "weather": .5, "now_playing": .095, "nav_card": .095}
 MAX_PIXELS = 350_000
+CONTENT_MAX_AGE = 2.  # s: a widget kept by what it shows still redraws this often
 
 
 class RetainedUI:
@@ -233,7 +234,8 @@ class RetainedUI:
     interval = INTERVAL[key]
     if key == 'birds_eye' and not self.busy:
       interval = .045
-    self._layer(key, bounds, self.last_draw, interval, draw)
+    content = self.layout.onroad.navigation.content_key(state) if key == 'nav_card' else None
+    self._layer(key, bounds, self.last_draw, interval, draw, content)
 
   def _bounds(self, key, placed, state):
     view = self.layout.onroad
@@ -263,7 +265,9 @@ class RetainedUI:
       return x, placed['y'], width, height
     return placed['x'], placed['y'], placed['width'], placed['height']
 
-  def _layer(self, key, bounds, now, interval, draw):
+  def _layer(self, key, bounds, now, interval, draw, content=None):
+    """content: what the widget shows, when it can say; then the copy is kept until that changes (or CONTENT_MAX_AGE)
+    instead of for interval, which a ~100 ms frame outlasts."""
     rl = self.rl
     screen = self.readback._screen
     h, w = screen.shape[:2]
@@ -277,7 +281,8 @@ class RetainedUI:
       return
     position = (left, top, width, height)
     cached = self.cache.get(key)
-    if cached is not None and cached[0] == position and self._reuse(key, cached[1]):
+    if cached is not None and cached[0] == position and (
+        self._reuse(key, cached[1]) if content is None else cached[3] == content and now < cached[4]):
       pixels = cached[2]
       self.hits[key] = self.hits.get(key, 0) + 1
     else:
@@ -295,7 +300,7 @@ class RetainedUI:
       finally:
         self._capturing_card = False
         region[:] = under
-      self.cache[key] = position, now + interval, pixels
+      self.cache[key] = position, now + interval, pixels, content, now + CONTENT_MAX_AGE
     if key == 'now_playing' and self._card_background is not None:
       art, location = self._card_background
       self._present('album', art, location)
