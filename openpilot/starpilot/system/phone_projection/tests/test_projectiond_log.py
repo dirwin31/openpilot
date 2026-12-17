@@ -42,3 +42,15 @@ def test_bundle_carries_projectiond_log_settings_and_newest_phone_sessions(tmp_p
                   "phone_projection/settings.json"]
   assert "A4:22:B6:23:5A:3D" not in log + settings
   assert "waiting_projection" in log
+
+
+def test_a_failed_phone_send_is_logged_and_never_raises(monkeypatch):
+  # 2026-12-16: the phone dropped Android Auto mid-drive and a touch sent to the closing session killed projectiond
+  lines = []
+  monkeypatch.setattr(daemon, "log", lines.append)
+
+  def send(touches):
+    raise BrokenPipeError(32, "Broken pipe")
+
+  daemon.forward_input(send, ["down"])
+  assert lines == ["phone input not sent: BrokenPipeError: [Errno 32] Broken pipe"]
