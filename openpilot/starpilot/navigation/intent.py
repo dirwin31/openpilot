@@ -12,6 +12,7 @@ from openpilot.starpilot.lateral.signal_turn import SignalTurnEvidence
 SERVICE = 'starpilotNavigation'
 MAX_AGE_NS = 2_500_000_000
 NAVIGATION_BRAKE_MAGNITUDE = 1.0
+SMOOTH_CEILING_CAR = 'HONDA_CIVIC_2022'
 TARGET_MPH = {'uturn': 5., 'sharpLeft': 10., 'sharpRight': 10., 'left': 14., 'right': 14.}
 
 
@@ -60,18 +61,28 @@ def turn_desire(sm, now_ns: int, current_desire, *, supported: bool):
   return current_desire
 
 
-def turn_speed(maneuver, min_steer_speed: float, slowdown_percent: int = DEFAULT_SLOWDOWN_PERCENT, *, traveled: float = 0.) -> float | None:
+def turn_target(maneuver, min_steer_speed: float) -> float | None:
   kind, modifier = maneuver.maneuverType, maneuver.maneuverModifier
   target = TARGET_MPH.get(modifier) if kind == 'turn' else None
   if modifier == 'uturn' or 'uturn' in kind or 'u-turn' in kind:
     target = 5.
   elif 'roundabout' in kind or 'rotary' in kind:
     target = 12.
+  if target is None:
+    return None
+  return max(target * CV.MPH_TO_MS, min_steer_speed)
+
+
+def approach_profile(maneuver) -> tuple[float, float]:
+  ordinary = maneuver.maneuverType == 'turn' and maneuver.maneuverModifier in ('left', 'right')
+  return (.75, 20.) if ordinary else (.45, 8.)
+
+
+def turn_speed(maneuver, min_steer_speed: float, slowdown_percent: int = DEFAULT_SLOWDOWN_PERCENT, *, traveled: float = 0.) -> float | None:
+  target = turn_target(maneuver, min_steer_speed)
   if target is None or not math.isfinite(maneuver.distanceMeters) or maneuver.distanceMeters < 0:
     return None
-  target = max(target * CV.MPH_TO_MS, min_steer_speed)
-  ordinary = kind == 'turn' and modifier in ('left', 'right')
-  approach_decel, settling_distance = (.75, 20.) if ordinary else (.45, 8.)
+  approach_decel, settling_distance = approach_profile(maneuver)
   if valid_slowdown_percent(slowdown_percent) and slowdown_percent != DEFAULT_SLOWDOWN_PERCENT:
     # Distance scale is .25 at 0%, 1 at 50%, and 2 at 100%. Keep the
     # existing braking envelope and preserve the turn-speed settling buffer.
@@ -91,13 +102,21 @@ def cruise_ceiling(sm, CP, now_ns: int, cruise_mps: float, *, slowdown_percent: 
   minimum = float(CP.minSteerSpeed)
   if not math.isfinite(minimum) or not math.isfinite(cs.vEgo) or cs.vEgo < 0:
     return None
+  smooth = getattr(CP, 'carFingerprint', '') == SMOOTH_CEILING_CAR
   # Route distance is measured at the last location fix.
   traveled = cs.vEgo * ((now_ns - nav.locationMonoTime) / 1e9)
+  ceiling = None
   for instruction in (nav.instruction, nav.nextManeuver):
     target = turn_speed(instruction, max(minimum, 0.), slowdown_percent, traveled=traveled)
-    if target is not None and target + .25 < cruise_mps:
-      return target
-  return None
+    if smooth and target is not None and cs.vEgo > target:
+      # Above the profile, brake only as hard as reaching the turn speed needs.
+      turn = turn_target(instruction, max(minimum, 0.))
+      remaining = instruction.distanceMeters - traveled - approach_profile(instruction)[1]
+      if remaining > 0:
+        target = max(target, cs.vEgo - (cs.vEgo ** 2 - turn ** 2) / (2 * remaining))
+    if target is not None and target + .25 < cruise_mps and (ceiling is None or target < ceiling):
+      ceiling = target
+  return ceiling
 
 
 def matching_turn_signal(sm, now_ns: int, *, supported: bool) -> bool:
