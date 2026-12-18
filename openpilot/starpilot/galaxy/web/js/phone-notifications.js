@@ -159,10 +159,32 @@ export const PhoneNotifications = {
         <i class="bi bi-question-circle" aria-hidden="true"></i><span class="gx-section__title">Set up a phone</span>
         <i class="bi" :class="setupOpen ? 'bi-chevron-up' : 'bi-chevron-down'" aria-hidden="true"></i></button>
       <template v-if="setupOpen">
-        <p class="gx-empty"><strong>Android:</strong> Galaxy app → Connections → Phone sharing → Share notifications with StarPilot. In the Android list that opens, tap Galaxy, turn on Allow notification access, then tap Allow. It reaches the comma over the Galaxy app's Bluetooth pairing (Connections → Add Bluetooth Phone Pairing) or over Wi-Fi (the comma's hotspot or the same network); Android doesn't need music pairing. If sharing stops in the background, set Battery optimization in the same menu to Unrestricted.</p>
-        <p class="gx-empty"><strong>iPhone:</strong> StarPilot BT app → Connection settings. Set up Phone music first; iPhone needs this classic Bluetooth pairing (pair comma under iPhone Settings → Bluetooth → Other Devices) or no notifications reach the comma. Then Phone notifications: tap Pair, then Allow. After Don't Allow, turn on Share System Notifications under Settings → Bluetooth → ⓘ next to comma.</p>
-        <p class="gx-empty">Turn-by-turn from the phone is set up separately on the Navigation page; on Android it needs its own switch, Share navigation with StarPilot. Turn-by-turn works with Google Maps only.</p>
-        <p class="gx-empty">Tap Send test notification in the phone app to check the whole path from your phone.</p>
+        <div class="gx-empty">
+          <div class="gx-navigation__gps-guides">
+            <div class="gx-navigation__gps-card">
+              <strong><i class="bi bi-apple" aria-hidden="true"></i> iPhone</strong>
+              <ol class="gx-starport-mirror-steps">
+                <li>Open the StarPilot app and connect it to your comma over Wi-Fi.</li>
+                <li>In <strong>Connection settings</strong>, set up the app's Bluetooth pairing.</li>
+                <li>On the app's Settings page, scroll down to <strong>Phone and Alerts</strong>, tap <strong>Phone notifications</strong> → <strong>Set up</strong>, and follow the pairing steps.</li>
+              </ol>
+              <p><strong>Already set up Phone music?</strong> You may need to forget comma under iPhone Settings → Bluetooth, then set up Phone notifications again.</p>
+              <p><strong>Not working?</strong> If you tapped Don't Allow, open iPhone Settings → Bluetooth, tap ⓘ next to comma and turn on <strong>Share System Notifications</strong>.</p>
+            </div>
+            <div class="gx-navigation__gps-card">
+              <strong><i class="bi bi-android2" aria-hidden="true"></i> Android</strong>
+              <ol class="gx-starport-mirror-steps">
+                <li>In the Galaxy app, open <strong>Connections → Phone sharing</strong> and turn on <strong>Share notifications with StarPilot</strong>.</li>
+                <li>In the Android list that opens, tap Galaxy, turn on <strong>Allow notification access</strong>, then tap <strong>Allow</strong>.</li>
+                <li>For turn-by-turn, also turn on <strong>Share navigation with StarPilot</strong>. It's a separate switch.</li>
+                <li>Connect with the Galaxy app's Bluetooth pairing (<strong>Connections → Add Bluetooth Phone Pairing</strong>) or over Wi-Fi (the comma's hotspot or the same network). Music pairing isn't needed.</li>
+              </ol>
+              <p><strong>Not working?</strong> If sharing stops in the background, set <strong>Battery optimization</strong> in the same menu to Unrestricted.</p>
+            </div>
+          </div>
+          <p><strong>Turn-by-turn from the phone works with Google Maps only.</strong> Set it up on <a class="gx-link" href="#/navigation/setup">the Navigation page</a>.</p>
+          <p>To check everything works, tap <strong>Send test notification</strong> in the phone app.</p>
+        </div>
       </template>
     </section>
     <GxNotice v-if="error" tone="danger">{{ error }}</GxNotice>
