@@ -55,3 +55,4 @@ def test_steady_distance_never_climbs_back_within_a_turn():
   assert steady.update(key, 70., 10., 5_000_000_000) == 41.
   assert steady.update(key, 400., 0., 6_000_000_000) == 400.
   assert steady.update(('phone:googleMaps:a', 'Oak Ave', 'turn', 'right'), 300., 0., 7_000_000_000) == 300.
+  assert steady.update(('phone:googleMaps:a', 'Oak Ave', 'turn', 'right'), 350., 20., 60_000_000_000) == 350.

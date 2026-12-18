@@ -356,6 +356,7 @@ def phone_feed(monkeypatch, *, observed_age_s, speed, distance=200., known=True,
       pass
 
   feed = ns.NavFeed.__new__(ns.NavFeed)
+  feed._steady = ns.SteadyDistance()
   feed._sm = SM(starpilotNavigation=NS(navigation=nav), carState=NS(vEgo=speed),
                 mapdOut=NS(roadName=mapd[0], wayName='') if mapd else None)
   monkeypatch.setattr('openpilot.common.params.Params', lambda: NS(get_bool=lambda key: False))

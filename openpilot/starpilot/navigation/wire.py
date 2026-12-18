@@ -7,6 +7,7 @@ IPHONE_NAVIGATION = tuple('phone:' + source for source in IPHONE_SOURCES)
 PHONE_CONTROL_AGE_NS = 25_000_000_000
 PHONE_PASSED_SLACK_M = 50.
 STEADY_JUMP_M = 150.
+STEADY_MAX_GAP_NS = 2_000_000_000
 
 
 class SteadyDistance:
@@ -15,7 +16,7 @@ class SteadyDistance:
     self.key, self.value, self.at = None, None, 0
 
   def update(self, key, distance, speed, now_ns):
-    if key == self.key and self.value is not None and now_ns >= self.at:
+    if key == self.key and self.value is not None and 0 <= now_ns - self.at <= STEADY_MAX_GAP_NS:
       held = max(0., self.value - max(0., speed or 0.) * (now_ns - self.at) * 1e-9)
       if held < distance <= held + STEADY_JUMP_M:
         distance = held
