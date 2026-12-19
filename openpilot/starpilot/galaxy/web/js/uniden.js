@@ -1,7 +1,7 @@
 import { abortable } from "./polling.js"
 import { EdgePreview, PREVIEW_SCENARIOS, previewScenario } from './uniden-preview.js'
 import { GalaxySelect } from './galaxy-select.js'
-import { GxDialog } from './dialog.js'
+import { GxConfirmDialog, GxDialog } from './dialog.js'
 import { guardUnload } from './unload-guard.js'
 
 export function detectorStatus(state) {
@@ -49,9 +49,9 @@ const BAND_SCENARIO = { K: 'k-ahead', KA: 'ka-strong', LASER: 'laser' }
 const BANDS = { X: 'X', K: 'K', KA: 'Ka', LASER: 'Laser' }
 const copy = value => JSON.parse(JSON.stringify(value))
 export const UnidenPanel = {
-  components: { EdgePreview, GalaxySelect, GxDialog },
+  components: { EdgePreview, GalaxySelect, GxDialog, GxConfirmDialog },
   props: { devices: { type: Array, default: () => [] }, parked: Boolean, unauthorized: Function, settings: Boolean },
-  data: () => ({ config: detectorConfig(), saved: null, loaded: false, busy: false, error: '', state: null, editing: false,
+  data: () => ({ pendingUnlock: null, config: detectorConfig(), saved: null, loaded: false, busy: false, error: '', state: null, editing: false,
     locks: [], candidates: 0, learning: [], metric: false, swatches: SWATCHES, edgeParts: EDGE_PARTS, bands: BANDS,
     scenarios: PREVIEW_SCENARIOS, scenario: 'drive', panel: 'alerts',
     sections: { alerts: 'Preferences', warning: 'Colors', frequencies: 'Rules', lockouts: 'Lockouts' }, replay: 0, leaveAction: null, leaveModal: false, confirmLearn: null, learnWarnings: LEARN_WARNINGS }),
@@ -382,7 +382,7 @@ export const UnidenPanel = {
             <div v-if="!locks.length" class="gx-uniden__empty"><strong>No saved lockouts</strong></div>
             <div v-for="lock in locks" :key="lock.id" class="gx-uniden__rule-footer">
               <div><h4>{{ lockLabel(lock) }} <span class="gx-uniden__lock-source gx-pill" :class="{ 'gx-uniden__lock-source--auto': lock.source === 'auto' }">{{ lock.source === 'auto' ? 'Learned' : 'Held on screen' }}</span></h4><p class="gx-note">{{ lockDetail(lock) }}</p></div>
-              <button class="gx-btn gx-btn--tonal" type="button" @click="unlock(lock.id)" :aria-label="'Remove lockout ' + lockLabel(lock)">Remove</button>
+              <button class="gx-btn gx-btn--tonal" type="button" @click="pendingUnlock = lock" :aria-label="'Remove lockout ' + lockLabel(lock)">Remove</button>
             </div>
           </div>
         </section>
@@ -426,6 +426,7 @@ export const UnidenPanel = {
             <button type="button" class="gx-btn" :disabled="!parked || busy" @click="saveAndLeave">{{ busy ? 'Saving…' : 'Save changes' }}</button>
           </div>
         </GxDialog>
+        <GxConfirmDialog v-if="pendingUnlock" labelledby="gx-uniden-unlock-title" title="Remove this lockout?" :question="lockLabel(pendingUnlock) + ' will alert again.'" confirm-label="Remove" @cancel="pendingUnlock = null" @confirm="unlock(pendingUnlock.id); pendingUnlock = null" />
       </div>
     </template>
   </div>`,

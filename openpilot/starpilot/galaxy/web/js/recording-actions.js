@@ -46,8 +46,8 @@ export const RecordingActions = {
         </div></GxCollapse>
       </template>
       <template v-else>
-        <button class="gx-btn gx-btn--tonal" @click="includePreserved=false; edit('delete')">Delete non-preserved</button>
-        <button class="gx-btn gx-btn--tonal gx-recordings__danger" @click="includePreserved=true; edit('delete')">Delete all including preserved</button>
+        <button type="button" class="gx-btn gx-btn--tonal" @click="includePreserved=false; edit('delete')">Delete non-preserved</button>
+        <button type="button" class="gx-btn gx-btn--danger" @click="includePreserved=true; edit('delete')">Delete all including preserved</button>
       </template>
       <GxNotice tone="danger" v-if="error && !action">{{ error }}</GxNotice>
       <GxDialog v-if="action" :inert="busy" labelledby="gx-recording-action-title" :alert="action === 'delete'" @close="!busy && (action='')">
@@ -58,7 +58,7 @@ export const RecordingActions = {
           <p v-if="all">{{ includePreserved ? "Preserved drives will also be deleted." : "Preserved drives will be kept." }}</p>
           <GxNotice tone="danger" v-if="error">{{ error }}</GxNotice>
           <div class="gx-settings__controls gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="action=''">Cancel</button>
-            <button class="gx-btn">{{ action === 'rename' ? 'Save name' : 'Delete recording' }}</button></div>
+            <button class="gx-btn" :class="{ 'gx-btn--danger': action === 'delete' }">{{ action === 'rename' ? 'Save name' : 'Delete recording' }}</button></div>
         </form>
       </GxDialog>
     </div>`,

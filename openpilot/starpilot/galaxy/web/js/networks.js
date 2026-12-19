@@ -231,7 +231,7 @@ export const NetworksPage = {
               <div class="gx-row__info"><span class="gx-row__label">Connection</span><span class="gx-row__desc">{{ forgetUuid === network.uuid ? (network.connected ? 'The comma will leave this network now.' : 'Tap again to forget this network.') : network.connected ? 'Currently active' : network.signal != null ? 'Available in range' : 'Out of range' }}</span></div>
               <div class="gx-actions">
                 <button v-if="!network.connected && network.signal != null" type="button" class="gx-btn gx-btn--tonal" :disabled="busy || !snapshot.editable" @click="connectSaved(network)">Connect</button>
-                <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy || !snapshot.editable" @click="forgetSaved(network)">{{ forgetUuid === network.uuid ? 'Confirm forget' : 'Forget' }}</button>
+                <button type="button" class="gx-btn" :class="forgetUuid === network.uuid ? 'gx-btn--danger' : 'gx-btn--tonal'" :disabled="busy || !snapshot.editable" @click="forgetSaved(network)">{{ forgetUuid === network.uuid ? 'Confirm forget' : 'Forget' }}</button>
                 <button v-if="forgetUuid === network.uuid" type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="forgetUuid = null">Keep</button>
               </div>
             </div>
