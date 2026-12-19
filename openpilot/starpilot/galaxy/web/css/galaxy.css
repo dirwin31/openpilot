@@ -3135,6 +3135,11 @@
   .gx-controllers__selector { display: grid; gap: 8px; }
   .gx-controllers__selector .gx-field { width: 100%; min-width: 0; }
   .gx-controllers__row .gx-btn { flex: 0 0 auto; }
+  .gx-controllers__slot + .gx-controllers__slot { border-top: 1px solid var(--glass-border); }
+  .gx-controllers__learning { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: 0 0 var(--sp-2); color: var(--warning); }
+  .gx-controllers__bindings { display: grid; gap: var(--sp-1); margin: 0 0 var(--sp-2); padding: 0; list-style: none; }
+  .gx-controllers__bindings li { display: flex; align-items: center; gap: var(--sp-2); color: var(--on-surface-variant); font-size: var(--fs-sm); }
+  .gx-controllers__bindings li > span { flex: 1; min-width: 0; }
   @media (max-width: 480px) {
     .gx-controllers__row .gx-row__info, .gx-controllers__row .gx-btn { flex-basis: 100%; }
   }
@@ -3259,6 +3264,8 @@
   button.gx-chip.gx-uniden__choice { min-height: var(--touch-target); padding: 0 var(--sp-4); font-size: var(--fs-sm); }
   .gx-uniden__dot { width: var(--touch-target); height: var(--touch-target); padding: 0; border-radius: 50%; border: 2px solid var(--glass-border); cursor: pointer; }
   .gx-uniden__dot[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--surface-container), 0 0 0 4px var(--primary); }
+  .gx-uniden__dot > i { color: #111; font-size: 1.1rem; filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff); }
+  .gx-uniden__color-name { flex: none; min-width: 5.5em; color: var(--on-surface-variant); font-size: var(--fs-sm); text-transform: capitalize; }
   .gx-uniden__learning { display: grid; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border: 1px solid var(--glass-border); border-radius: var(--radius-lg); }
   .gx-uniden__learning-head { display: flex; align-items: center; gap: var(--sp-2); }
   .gx-uniden__learning-head strong { font-weight: var(--fw-bold); }
