@@ -802,6 +802,7 @@
   .gx-search-results__item:hover, .gx-search-results__item.active { background: var(--glass-bg-hover); }
   .gx-search-results__item span, .gx-search-results__status { color: var(--text-muted); font-size: var(--fs-xs); }
   .gx-search-results__status { margin: 0; padding: 12px 14px; }
+  .gx-search-results__status--loading { position: sticky; bottom: 0; border-top: 1px solid var(--glass-border); background: var(--surface-container-high); }
   @keyframes gx-fade-in {
     from { opacity: 0; transform: translateY(-4px); }
     to { opacity: 1; transform: translateY(0); }

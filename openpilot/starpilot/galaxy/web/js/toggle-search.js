@@ -126,7 +126,7 @@ export const ToggleSearch = {
     settingsEnabled: { type: Boolean, required: true }, tools: { type: Array, required: true },
     openPage: { type: Function, required: true } },
   setup(props) {
-    const state = reactive({ query: "", open: false, active: 0, status: "idle", entries: [], failed: 0, rect: null })
+    const state = reactive({ query: "", open: false, active: 0, status: "idle", entries: [], failed: 0, rect: null, maxHeight: 0 })
     const index = new SettingsSearchIndex({ publish: (update) => Object.assign(state, update), unauthorized: props.unauthorized })
     return { state, index }
   },
@@ -135,7 +135,7 @@ export const ToggleSearch = {
     showResults() { return this.enabled && this.state.open && !!this.state.query.trim() },
     resultsStyle() {
       const rect = this.state.rect
-      return rect ? { top: `${rect.top}px`, left: `${rect.left}px`, width: `${rect.width}px` } : {}
+      return rect ? { top: `${rect.top}px`, left: `${rect.left}px`, width: `${rect.width}px`, maxHeight: `${rect.maxHeight}px` } : {}
     },
   },
   watch: {
@@ -166,13 +166,16 @@ export const ToggleSearch = {
       const rect = input.getBoundingClientRect()
       const gap = 8, margin = 12
       const viewport = document.documentElement.clientWidth
+      const viewportHeight = window.visualViewport?.height || window.innerHeight || 0
+      const maxHeight = Math.max(160, Math.min(420, Math.round(viewportHeight - rect.bottom - gap - margin)))
       const next = viewport < 768
         ? { top: Math.round(rect.bottom + gap), left: margin, width: viewport - margin * 2 }
         : { top: Math.round(rect.bottom + gap),
             left: Math.round(Math.max(gap, Math.min(rect.left, viewport - margin - Math.max(340, rect.width)))),
             width: Math.round(Math.max(340, rect.width)) }
+      next.maxHeight = maxHeight
       const current = this.state.rect
-      if (!current || current.top !== next.top || current.left !== next.left || current.width !== next.width) this.state.rect = next
+      if (!current || current.top !== next.top || current.left !== next.left || current.width !== next.width || current.maxHeight !== next.maxHeight) this.state.rect = next
     },
     toggle() { this.state.open ? this.close() : this.openSearch() },
     onOutsidePointer(event) {
@@ -181,7 +184,7 @@ export const ToggleSearch = {
       this.close()
     },
     onInput() { this.state.open = true; this.state.active = 0; if (this.settingsEnabled) this.index.load(); this.$nextTick(() => this.measure()) },
-    onFocus() { this.openSearch() },
+    onFocus() { this.openSearch(); if (this.settingsEnabled) this.index.load() },
     onKey(event) {
       if (event.key === "Escape") {
         this.state.query = ""; this.state.open = false; event.preventDefault()
@@ -192,6 +195,7 @@ export const ToggleSearch = {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault()
         this.state.active = (this.state.active + (event.key === "ArrowDown" ? 1 : -1) + this.results.length) % Math.max(1, this.results.length)
+        this.$nextTick(() => this.$refs.results?.querySelector(".gx-search-results__item.active")?.scrollIntoView({ block: "nearest" }))
       } else if (event.key === "Enter" && this.results.length) { event.preventDefault(); this.choose(this.results[this.state.active] || this.results[0]) }
     },
     choose(hit) { this.state.query = ""; this.state.open = false; this.state.rect = null; this.openPage(hit) },
@@ -216,6 +220,7 @@ export const ToggleSearch = {
             :aria-selected="index === state.active" @click="choose(hit)">
             <strong>{{ hit.label }}</strong><span>{{ hit.kind }}<template v-if="hit.context"> · {{ hit.context }}</template></span>
           </button>
+          <p v-if="state.status === 'loading' && results.length" class="gx-search-results__status gx-search-results__status--loading" role="status">Loading settings…</p>
           <p v-if="state.status === 'partial' && !state.entries.length" class="gx-search-results__status" role="status">Some settings couldn't be searched. Try again.</p>
           <p v-if="(state.status === 'ready' || !settingsEnabled) && !results.length" class="gx-search-results__status">No matching results.</p>
         </div>

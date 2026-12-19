@@ -157,3 +157,14 @@ test("galaxy connections children appear in global search with Galaxy context", 
   assert.equal(searchSettings(entries, "uniden")[0].path, "/bluetooth/uniden")
   assert.equal(searchSettings(entries, "controllers")[0].path, "/bluetooth/controllers")
 })
+
+test("focusing search starts indexing settings and shows a loading footer while results exist", () => {
+  let loads = 0
+  const context = { settingsEnabled: true, index: { load() { loads++ } }, openSearch() {} }
+  ToggleSearch.methods.onFocus.call(context)
+  assert.equal(loads, 1)
+  context.settingsEnabled = false
+  ToggleSearch.methods.onFocus.call(context)
+  assert.equal(loads, 1)
+  assert.match(ToggleSearch.template, /state\.status === 'loading' && results\.length[^>]*>Loading settings…/)
+})
