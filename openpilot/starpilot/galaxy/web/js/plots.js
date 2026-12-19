@@ -262,7 +262,7 @@ export const PlotsPage = {
             <plot-graph :chart="lateralTermsChart" title="Lateral controller terms" :terms="true" /><PlotLegend :items="[['gx-plot-term-0', 'P'], ['gx-plot-term-1', 'I'], ['gx-plot-term-2', 'D'], ['gx-plot-term-3', 'F']]" /></section>
           <section v-if="advanced" class="gx-card gx-plots__panel gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-sliders" aria-hidden="true"></i><span class="gx-section__title">Longitudinal Controller Terms</span></div><p class="gx-note gx-plots__source">P / I / F · m/s² · {{ source(data?.values?.longitudinalTermsSource) }}</p>
             <plot-graph :chart="longTermsChart" title="Longitudinal controller terms" :terms="true" /><PlotLegend :items="[['gx-plot-term-0', 'P'], ['gx-plot-term-1', 'I'], ['gx-plot-term-2', 'F']]" /></section>
-        </div><p class="gx-note">Solid lines are targets, dashed lines are observed. Missing or stale sources are never plotted as zero.</p>
+        </div><p class="gx-note">Missing or stale sources are never plotted as zero.</p>
       </template>
     </div>`,
 }
