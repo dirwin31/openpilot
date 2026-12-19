@@ -18,7 +18,7 @@ export { uploadPackage, uploadTimeout } from "./package-install.js"
 const ADDRESS = /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/
 const ADAPTER_MODELS = { aawireless: "AAWireless", default: "Motorola MA1", unofficial: "Unofficial dongle" }
 const HEAD_UNIT_APPS = { headunitpad: "HeadunitPad", openheadunit: "Open Headunit" }
-const HOTSPOT_LINK = `<a class="gx-link" href="#/galaxy">Galaxy Wi-Fi Hotspot</a>`
+const HOTSPOT_LINK = `<a class="gx-link" href="#/networks">Galaxy Wi-Fi Hotspot</a>`
 const WIRED_STATUS = `<div v-if="wired" class="gx-note">
   <div class="gx-starport-status">
     <span class="gx-starport-pill gx-pill gx-pill--dot" :class="'gx-starport-pill--' + wiredStatus.tone" role="status">{{ wiredStatus.label }}</span>
