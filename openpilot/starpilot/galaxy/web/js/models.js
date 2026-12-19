@@ -14,7 +14,8 @@ export class ModelStatusFeed {
                 later = (fn, ms) => setTimeout(fn, ms), cancel = (id) => clearTimeout(id), bluetooth = bluetoothConnection() }) {
     Object.assign(this, { publish, unauthorized, fetcher, later, cancel })
     // Bluetooth shares one slow link with the Home monitor.
-    this.timing = bluetooth ? { timeout: 10000, stale: 15000, interval: 4000 } : { timeout: 2500, stale: 1500, interval: 1000 }
+    // stale outlasts a whole poll (interval + timeout), so one slow reply doesn't blank the status
+    this.timing = bluetooth ? { timeout: 10000, stale: 15000, interval: 4000 } : { timeout: 2500, stale: 4000, interval: 1000 }
     this.active = false
     this.generation = 0
     this.displayGeneration = 0
@@ -80,12 +81,14 @@ export class ModelStatusFeed {
       if (this.expiry !== null) this.cancel(this.expiry)
       const displayGeneration = ++this.displayGeneration
       this.expiry = this.later(() => {
+        this.expiry = null
         if (this.active && displayGeneration === this.displayGeneration) {
           this.publish({ status: "stale", data: null, error: "" })
         }
       }, this.timing.stale)
     } catch (error) {
-      if (this.active && generation === this.generation) {
+      // a network blip leaves an in-date reading up until its expiry; a bad reply shows at once
+      if (this.active && generation === this.generation && (this.expiry === null || error.message === "Invalid model status")) {
         this.displayGeneration++
         if (this.expiry !== null) this.cancel(this.expiry)
         this.expiry = null
@@ -405,7 +408,7 @@ export class ModelManagerFeed {
             if (!this.active || this.data !== data) return
             this.data = { ...data, jetlink: { ...data.jetlink, active: false, state: "checking execution", runtimeState: "unavailable" } }
             this.publish({ loading: false, data: this.data, error: "" })
-          }, 1500)
+          }, 4000)
         }
         this.publish({ loading: false, data, error: "" })
       }
@@ -841,6 +844,9 @@ export const ModelsPage = {
       return this.activeRoles(model).join(" · ") || "Active"
     },
     jetsonView(model) { return !!model?.jetson },
+    jetsonWaiting(model) {
+      return !!model?.jetson && this.status.jetlinkBig === true && model.value === this.activeBigModel && model.jetson.where !== "jetson"
+    },
     jetsonMoving(model) {
       if (!model?.jetson || this.status.jetlinkBig !== true || model.value !== this.activeBigModel) return null
       return jetsonProgress(this.status.jetlink?.progressDetail)
@@ -1296,6 +1302,7 @@ export const ModelsPage = {
                       <span class="gx-model-card__progress-fill gx-progress__fill" :class="{'gx-update-progress__fill--indeterminate': jetsonMoving(m).percent === null}" :style="jetsonMoving(m).percent !== null ? {width: jetsonMoving(m).percent + '%'} : {}"></span>
                       <span class="gx-model-card__progress-label">{{ jetsonMoving(m).label }}</span>
                     </div>
+                    <button v-else-if="jetsonWaiting(m)" type="button" class="gx-btn gx-btn--tonal" disabled title="Picked; it becomes active once the Jetson has built it"><i aria-hidden="true" class="bi bi-hourglass-split"></i> Waiting for Jetson</button>
                     <button v-else-if="rowState(m) === 'active'" type="button" class="gx-btn gx-btn--tonal gx-model-item__active-btn" disabled><i aria-hidden="true" class="bi bi-check-lg"></i> {{ activeButtonLabel(m) }}</button>
                     <button v-else-if="jetsonView(m)" type="button" class="gx-btn gx-btn--tonal" :aria-label="'Use ' + m.label + ' on the Jetson'" :disabled="!actionAvailable('select-big', m)" :title="status.jetlinkBig ? jetsonStatus(m) : 'Turn on Jetlink to use this on a Jetson'" @click="runAction('select-big', m)"><i aria-hidden="true" class="bi" :class="m.jetson.where === 'download' ? 'bi-download' : 'bi-play-fill'"></i> {{ jetsonButtonText(m) }}</button>
                     <button v-else-if="m.installed" type="button" class="gx-btn" :disabled="!actionAvailable(m.requiresGpu ? 'select-big' : 'select-small', m)" @click="runAction(m.requiresGpu ? 'select-big' : 'select-small', m)"><i aria-hidden="true" class="bi bi-play-fill"></i> Set Active {{ m.requiresGpu ? 'Big' : 'Small' }}</button>
