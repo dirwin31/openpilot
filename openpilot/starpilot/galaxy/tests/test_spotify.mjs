@@ -83,7 +83,7 @@ assert.equal(SpotifyPage.computed.setupDone.call({ phoneSource: true, outputChos
   setup: { preferences: { phoneAddress: "" } } }), false)
 const sourceRequests = []
 const musicPage = { feed: { post: (...args) => sourceRequests.push(args) } }
-SpotifyPage.methods.chooseSource.call(musicPage, { target: { value: "phone" } })
+SpotifyPage.methods.chooseSource.call(musicPage, "phone")
 SpotifyPage.methods.choosePhone.call(musicPage, { target: { value: "11:22:33:44:55:66" } })
 assert.deepEqual(sourceRequests, [
   ["./api/spotify/preferences", { source: "phone" }],

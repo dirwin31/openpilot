@@ -1,5 +1,5 @@
 import { WikiHelp } from './wiki-help.js'
-import { GxDialog } from "./dialog.js"
+import { GxConfirmDialog, GxDialog } from "./dialog.js"
 import { requestJson } from "./startup.js"
 import { GxNotice } from "./notice.js"
 import { connectionError } from "./polling.js"
@@ -251,7 +251,7 @@ export class SpotifyFeed {
 }
 
 export const SpotifyPage = {
-  components: { PackageChecks, PackageUploadProgress, WikiHelp, GxDialog, GxNotice, GalaxySettingRow, BluetoothTabs },
+  components: { PackageChecks, PackageUploadProgress, WikiHelp, GxDialog, GxConfirmDialog, GxNotice, GalaxySettingRow, BluetoothTabs },
   props: {
     mode: { type: String, required: true },
     unauthorized: { type: Function, required: true },
@@ -259,7 +259,7 @@ export const SpotifyPage = {
   },
   data: () => ({
     setup: null, busy: false, error: "", uploadProgress: null, now: Date.now(),
-    installOpen: false, removeOpen: false, resetOpen: false, showSetup: false, downloadStarted: false,
+    installOpen: false, removeOpen: false, removeKeyOpen: false, resetOpen: false, showSetup: false, downloadStarted: false,
     archiveFile: null, archiveMagicError: "", archiveChecking: false, archiveSelection: 0, installAttempted: false, installBaseline: null,
     keyValue: "", keyEditing: false, nameValue: "", pauseDraft: null, skipDraft: null, alertVolumeDraft: null, duckLevelDraft: null,
   }),
@@ -355,8 +355,8 @@ export const SpotifyPage = {
       const result = await this.feed.post("./api/spotify/key", { key })
       if (result) this.keyEditing = false
     },
-    removeKey() { return this.feed.post("./api/spotify/maintenance", { action: "remove_key" }) },
-    chooseSource(event) { return this.feed.post("./api/spotify/preferences", { source: event.target.value }) },
+    removeKey() { this.removeKeyOpen = false; return this.feed.post("./api/spotify/maintenance", { action: "remove_key" }) },
+    chooseSource(source) { return this.feed.post("./api/spotify/preferences", { source }) },
     choosePhone(event) { return this.feed.post("./api/spotify/preferences", { phoneAddress: event.target.value }) },
     chooseOutput(event) {
       const value = event.target.value
@@ -441,10 +441,10 @@ export const SpotifyPage = {
             <span class="gx-row__label">Play music from</span>
             <span class="gx-row__desc">{{ phoneSource ? 'Your phone sends music to the comma over Bluetooth. No Spotify install or API key is needed.' : 'Spotify streams on the comma. Your phone controls playback in Spotify.' }}</span>
           </div>
-          <select class="gx-field" aria-label="Play music from" :value="setup.preferences.source || 'spotify'" :disabled="busy" @change="chooseSource">
-            <option value="spotify">Spotify Connect on the comma</option>
-            <option value="phone">Phone over Bluetooth</option>
-          </select>
+          <div class="gx-segmented gx-spotify-source" role="group" aria-label="Play music from">
+            <button type="button" :aria-pressed="!phoneSource" :disabled="busy" @click="chooseSource('spotify')"><i class="bi bi-spotify" aria-hidden="true"></i> Spotify</button>
+            <button type="button" :aria-pressed="phoneSource" :disabled="busy" @click="chooseSource('phone')"><i class="bi bi-phone" aria-hidden="true"></i> Phone</button>
+          </div>
         </div>
         <div v-if="setupDone && !phoneSource && !showSetup" class="gx-row">
           <div class="gx-row__info">
@@ -602,7 +602,7 @@ export const SpotifyPage = {
               <span class="gx-starport-pill gx-starport-pill--ok gx-pill gx-pill--dot" role="status">Key saved on this comma</span>
               <div class="gx-actions">
                 <button type="button" class="gx-btn gx-btn--tonal" @click="keyEditing = true">Replace Key</button>
-                <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="removeKey">Remove Key</button>
+                <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="removeKeyOpen = true">Remove Key</button>
               </div>
             </template>
             <template v-else>
@@ -624,7 +624,7 @@ export const SpotifyPage = {
 
         <li class="gx-card gx-step" :class="{ 'gx-step--done': outputChosen }">
           <div class="gx-step__head">
-            <span class="gx-step__num" aria-hidden="true"><i v-if="outputChosen" class="bi bi-check-lg"></i><template v-else>3</template></span>
+            <span class="gx-step__num" aria-hidden="true"><i v-if="outputChosen" class="bi bi-check-lg"></i><i v-else-if="phoneSource" class="bi bi-speaker"></i><template v-else>3</template></span>
             <div><h3>Where Music Plays</h3><p>Send music from the comma to your car speakers through StarPort (Android Auto), or to a Bluetooth car stereo or speaker. Alerts keep playing from the comma itself.</p></div>
           </div>
           <div class="gx-step__body">
@@ -725,6 +725,7 @@ export const SpotifyPage = {
         </div>
       </GxDialog>
 
+      <GxConfirmDialog v-if="removeKeyOpen && setup" labelledby="gx-spotify-remove-key-title" title="Remove API key?" question="Spotify stops working on this comma until you save a key again." confirm-label="Remove" @cancel="removeKeyOpen = false" @confirm="removeKey" />
       <GxDialog v-if="removeOpen && setup" labelledby="gx-spotify-remove-title" describedby="gx-spotify-remove-body" alert @close="removeOpen = false">
         <div><h3 id="gx-spotify-remove-title">Remove Spotify?</h3>
           <p id="gx-spotify-remove-body">This stops music and deletes Soloist, your API key, your Spotify sign-in and the music cache from this comma. Your Bluetooth devices and StarPort setup stay as they are.</p></div>
