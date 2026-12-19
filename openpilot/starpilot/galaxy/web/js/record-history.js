@@ -91,7 +91,7 @@ export const LocalRecordingsPage = {
       <BluetoothNotice v-if="bluetooth" feature="Local recordings and replay" />
       <RouteWorkspace v-else-if="selectedRouteId && mode === 'local'" :key="selectedRouteId" :remote="remote" :route-id="selectedRouteId" :summary="selectedSummary" :initial-mode="entryMode" :unauthorized="unauthorized" :exports="exports" @back="go('/recordings')" @changed="refresh" />
       <div v-else ref="routeList" class="gx-recordings__browse">
-      <header class="gx-settings__header gx-page-header"><div class="gx-recordings__heading"><h2>Routes</h2><span v-if="mode === 'local' && data" class="gx-note">{{ stats.count }} drives · ~{{ formatDuration(stats.minutes) }}</span></div><WikiHelp /></header>
+      <header class="gx-settings__header gx-page-header"><div class="gx-recordings__heading"><h1>Routes</h1><span v-if="mode === 'local' && data" class="gx-note">{{ stats.count }} drives · ~{{ formatDuration(stats.minutes) }}</span></div><WikiHelp /></header>
       <GxState v-if="mode !== 'local'">Local recordings are unavailable in the offline preview.</GxState>
       <template v-else>
         <template v-if="relay">

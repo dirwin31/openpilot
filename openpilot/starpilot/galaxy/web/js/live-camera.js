@@ -275,7 +275,7 @@ export const LiveCameraPage = {
   },
   template: `
     <div class="gx-view gx-settings gx-live" aria-label="Live Camera">
-      <header class="gx-settings__header gx-page-header"><div><h2>Live Camera</h2></div><WikiHelp /></header>
+      <header class="gx-settings__header gx-page-header"><div><h1>Live Camera</h1></div><WikiHelp /></header>
       <BluetoothNotice v-if="bluetooth" feature="Live camera" />
       <p v-else-if="mode !== 'local'">The live camera is available on the connected device.</p>
       <template v-else>

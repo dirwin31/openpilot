@@ -155,7 +155,7 @@ export const PipPage = {
   },
   template: `
     <section class="gx-settings gx-pip" aria-label="Adj Spot Camera & Preview saved settings" :inert="busy" :aria-busy="busy || undefined">
-      <header class="gx-settings__header gx-page-header"><div><h2>Adj Spot Camera & Preview</h2>
+      <header class="gx-settings__header gx-page-header"><div><h1>Adj Spot Camera & Preview</h1>
         <p>Shows a close-up of the cabin window as you drive. Whether it appears on your turn signal or when a car is in your blind spot depends on your settings. Choose which window each side covers and how much to zoom in.</p></div>
         <div class="gx-actions"><WikiHelp />
           <button type="button" class="gx-btn gx-btn--tonal" :disabled="bluetooth || state.cameraWarming" @click="liveCamera.refresh()"><i class="bi bi-camera" aria-hidden="true"></i> Take new snapshot</button><button type="button" class="gx-btn gx-btn--tonal" title="Position Adj Spot Cameras" @click="go('/theme_maker')"><i class="bi bi-layout-wtf" aria-hidden="true"></i> Screen layout</button></div></header>

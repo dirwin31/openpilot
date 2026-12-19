@@ -675,7 +675,7 @@
   .gx-settings { display: grid; gap: var(--sp-4); width: 100%; min-width: 0; margin: 0 auto; }
   .gx-settings__header, .gx-favorites__status { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .gx-card.gx-settings__header, .gx-card.gx-settings__row, .gx-card.gx-settings__dialog { padding: var(--panel-padding); }
-  .gx-settings__header h2, .gx-settings__row h4 { margin: 0 0 8px; }
+  .gx-settings__header h1, .gx-settings__header h2, .gx-settings__row h4 { margin: 0 0 8px; }
   .gx-settings__body { display: grid; gap: var(--sp-4); }
   .gx-settings__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 16px; }
   .gx-settings__row { display: flex; flex-direction: column; justify-content: space-between; gap: 16px; }
@@ -1073,7 +1073,7 @@
   .gx-view, .gx-monitor { min-width: 0; max-width: 100%; }
   .gx-view, .gx-driving, .gx-long-curves, .gx-vehicle { display: grid; gap: var(--sp-4); align-content: start; }
   .gx-view > *, .gx-driving > *, .gx-long-curves > *, .gx-vehicle > * { margin-block: 0; }
-  .gx-view h2, .gx-monitor h2 { margin-top: 0; }
+  .gx-view h1, .gx-view h2, .gx-monitor h1, .gx-monitor h2 { margin-top: 0; }
   * + .gx-alert { margin-top: var(--sp-4); }
   .gx-alert__body > strong { display: block; font-weight: var(--fw-bold); margin: 0; line-height: 1.5; }
   .gx-alert__text { color: var(--on-surface); font-size: var(--fs-sm); line-height: 1.5; }
@@ -2119,7 +2119,7 @@
   .gx-field:disabled, .gx-icon-btn:disabled { opacity: .4; cursor: not-allowed; }
   .gx-icon-btn:disabled:hover { background: transparent; }
   progress { max-width: 100%; accent-color: var(--primary); }
-  .gx-page-header h2, .gx-view > h2, .gx-tunnel > h2, .gx-monitor h2 { font-size: var(--fs-xl); line-height: 1.3; margin: 0 0 var(--sp-2); }
+  .gx-page-header h1, .gx-page-header h2, .gx-view > h2, .gx-tunnel > h2, .gx-monitor h2 { font-size: var(--fs-xl); line-height: 1.3; margin: 0 0 var(--sp-2); }
   .gx-page-header p, .gx-page-description { margin: 0; color: var(--on-surface-variant); font-size: var(--fs-sm); line-height: 1.5; }
   .gx-details { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(0, 2fr); gap: var(--sp-2) var(--sp-3); margin: 0; }
   .gx-details dt { color: var(--on-surface-variant); }
@@ -3349,7 +3349,7 @@
   .gx-settings__mode > span { padding: 4px 12px; border-radius: var(--radius-full); }
   .gx-settings__mode > span.is-active { background: var(--primary); color: var(--on-primary); }
   .gx-settings__header.gx-page-header { align-items: center; min-height: var(--touch-target); }
-  .gx-settings__header > h2 { flex: 1; min-width: 0; margin: 0; }
+  .gx-settings__header > h1, .gx-settings__header > h2 { flex: 1; min-width: 0; margin: 0; }
   .gx-settings .gx-wiki-help { align-self: center; }
   .gx-settings .gx-wiki-help > i { display: block; line-height: 1; }
   .gx-settings .gx-wiki-help > i::before { display: block; vertical-align: 0; }
@@ -3883,7 +3883,7 @@
   .gx-layout h3, .gx-layout h4, .gx-layout p { margin: 0; }
   .gx-app .gx-layout { --layout-sticky-top: calc(72px + env(safe-area-inset-top, 0px)); }
   .gx-layout .gx-settings__header { align-items: center; }
-  .gx-layout .gx-settings__header h2 { margin: 0; }
+  .gx-layout .gx-settings__header h1, .gx-layout .gx-settings__header h2 { margin: 0; }
   .gx-layout.is-shrunk { --pin-gap: 6px; }
   .gx-layout .gx-settings-tabs > .gx-btn[aria-pressed="true"], .gx-layout .gx-layout__segment > .gx-btn[aria-pressed="true"] {
     background: var(--primary);
@@ -4488,7 +4488,7 @@
     .gx-layout__preview-card.is-stuck::after { content: none; }
   }
   /* Tuner */
-  .gx-tuner h2, .gx-tuner h3, .gx-tuner h4, .gx-tuner p { margin: 0; }
+  .gx-tuner h1, .gx-tuner h2, .gx-tuner h3, .gx-tuner h4, .gx-tuner p { margin: 0; }
   .gx-tuner svg polyline { fill: none; stroke-width: 2.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
   .gx-tuner .gx-plot-axis { stroke: var(--on-surface-variant); opacity: .35; stroke-width: 1; }
   .gx-tuner .gx-plot-zero { stroke: var(--on-surface-variant); opacity: .2; stroke-width: 1; stroke-dasharray: 4 4; }
@@ -4515,7 +4515,7 @@
   }
   .gx-tuner .gx-plot-desired { stroke: var(--chart-desired); stroke-dasharray: none; }
   .gx-tuner .gx-plot-actual { stroke: var(--chart-actual); stroke-dasharray: 7 4; }
-  .gx-tuner .gx-tuner__heading h2 { font-size: clamp(26px, 4vw, 34px); letter-spacing: -.035em; margin: 5px 0; }
+  .gx-tuner .gx-tuner__heading h1 { font-size: clamp(26px, 4vw, 34px); letter-spacing: -.035em; margin: 5px 0; }
   .gx-tuner__heading > div > p:last-child { color: var(--on-surface-variant); }
   .gx-tuner .gx-tuner__eyebrow {
     display: flex;

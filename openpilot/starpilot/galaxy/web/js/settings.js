@@ -366,7 +366,8 @@ export const SettingsPage = {
   props: {
     mode: { type: String, required: true }, unauthorized: { type: Function, required: true },
     initialPage: { type: String, default: "hub" }, title: { type: String, default: "Toggles" },
-    initialSection: { type: String, default: null }, showPreferences: { type: Boolean, default: true }, returnTo: { type: Function, default: null }
+    initialSection: { type: String, default: null }, showPreferences: { type: Boolean, default: true }, returnTo: { type: Function, default: null },
+    embedded: Boolean
   },
   setup(props) {
     const navigation = route.view
@@ -618,7 +619,7 @@ export const SettingsPage = {
     <OnroadLayoutPage ref="layoutEditor" v-if="state.layoutOpen" :mode="mode" :unauthorized="unauthorized" :initial-panel="state.layoutPanel" @target="openLayoutTarget" @close="closeLayout" />
     <FavoritesPage ref="favoritesEditor" v-else-if="state.favoritesOpen" :mode="mode" :unauthorized="unauthorized" @close="closeFavorites" />
     <section v-else class="gx-settings" :aria-label="title || state.data?.title || 'Settings'" :inert="busy" :aria-busy="busy || undefined">
-      <div v-if="title && (initialPage !== 'hub' || atSectionRoot)" class="gx-settings__header gx-page-header"><h2>{{ title }}</h2><SettingsMode v-if="mode === 'local' && showPreferences" :advanced="advancedMode" :saving="state.settingsPreference.saving" @change="setSettingsMode" /><WikiHelp :page="state.data?.page === 'hub' ? activeSection.id : (state.data?.page || initialPage)" /></div>
+      <div v-if="title && (initialPage !== 'hub' || atSectionRoot)" class="gx-settings__header gx-page-header"><component :is="embedded ? 'h2' : 'h1'">{{ title }}</component><SettingsMode v-if="mode === 'local' && showPreferences" :advanced="advancedMode" :saving="state.settingsPreference.saving" @change="setSettingsMode" /><WikiHelp :page="state.data?.page === 'hub' ? activeSection.id : (state.data?.page || initialPage)" /></div>
         <div v-if="mode === 'local' && initialPage === 'hub' && atSectionRoot" class="gx-settings-tabs" aria-label="Settings sections">
           <button v-for="section in visibleSections" :key="section.id" type="button" class="gx-chip" :aria-pressed="section.id === activeSection.id" :title="section.label" @click="selectSection(section)">{{ section.tab || section.label }}</button>
         </div>

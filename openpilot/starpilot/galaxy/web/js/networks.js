@@ -185,7 +185,7 @@ export const NetworksPage = {
     },
   },
   template: `<section class="gx-driving gx-networks" aria-label="Networks">
-    <header class="gx-settings__header gx-page-header"><div><h2>Networks</h2><p>Wi-Fi priority, cellular data, and local hotspot access.</p></div><WikiHelp /></header>
+    <header class="gx-settings__header gx-page-header"><div><h1>Networks</h1><p>Wi-Fi priority, cellular data, and local hotspot access.</p></div><WikiHelp /></header>
     <BluetoothTabs active="networks" :go="go" />
     <GxState v-if="mode !== 'local'">Connect to your comma to manage its networks.</GxState>
     <GxState v-else-if="!snapshot && !error" loading>Loading network settings…</GxState>

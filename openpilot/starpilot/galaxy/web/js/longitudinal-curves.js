@@ -62,7 +62,7 @@ export const LongitudinalCurvesPage = {
   },
   template: `
     <section class="gx-long-curves" aria-label="Longitudinal curves" :inert="busy" :aria-busy="busy || undefined">
-      <header class="gx-settings__header gx-page-header"><div><h2>Longitudinal Curves</h2>
+      <header class="gx-settings__header gx-page-header"><div><h1>Longitudinal Curves</h1>
         <p>Adjust acceleration, braking, and following curves for each driving personality.</p></div><WikiHelp /></header>
       <GxState v-if="mode !== 'local'">Local saved curves are unavailable in preview.</GxState>
       <template v-else>

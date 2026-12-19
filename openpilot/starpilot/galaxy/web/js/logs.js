@@ -66,7 +66,7 @@ export const Logs = {
   },
   template: `
     <div class="gx-view">
-      <header v-if="path === '/logs'" class="gx-settings__header gx-page-header"><div><h2>Logs & Diagnostics</h2></div><WikiHelp /></header>
+      <header v-if="path === '/logs'" class="gx-settings__header gx-page-header"><div><h1>Logs & Diagnostics</h1></div><WikiHelp /></header>
       <p v-if="path === '/logs'" class="gx-note">Logs, diagnostics, drive state, and help.</p>
       <div v-if="path === '/logs'" class="gx-grid">
         <MenuTile v-for="tool in tools" :key="tool.path" :icon="tool.icon" :title="tool.name"
@@ -80,7 +80,7 @@ export const Logs = {
       <template v-else-if="path === '/logs/monitor'"><SystemMonitor :mode="mode" :unauthorized="unauthorized" /></template>
       <template v-else-if="path === '/logs/crashes' && mode === 'local'">
 
-        <header class="gx-settings__header gx-page-header"><div><h2>Crash Reports</h2></div><WikiHelp /></header>
+        <header class="gx-settings__header gx-page-header"><div><h1>Crash Reports</h1></div><WikiHelp /></header>
         <p class="gx-note">Local reports saved when a process stops unexpectedly.</p>
         <GxNotice tone="danger" v-if="crashes.error">{{ crashes.error }}</GxNotice>
         <div class="gx-crash-controls"><button type="button" class="gx-btn gx-btn--danger" :disabled="crashes.deleting || !crashes.reportCount" @click="pendingDelete = { all: true }">Delete All</button><span>{{ crashes.scanIncomplete ? 'At least ' : '' }}{{ crashes.reportCount }} reports · {{ crashes.storageIncomplete ? 'At least ' : '' }}{{ storedSize(crashes.storageBytes) }} stored</span><input class="gx-field" type="search" v-model="search" placeholder="Search report names" aria-label="Search crash reports"></div>

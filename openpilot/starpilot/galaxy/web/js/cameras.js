@@ -84,7 +84,7 @@ export const CamerasPage = {
   watch: { mode() { this.snapshots.stop() } },
   template: `
     <div class="gx-view gx-settings" aria-label="Cameras & Monitoring">
-      <header class="gx-settings__header gx-page-header"><div><h2>Cameras &amp; Monitoring</h2></div><WikiHelp /></header>
+      <header class="gx-settings__header gx-page-header"><div><h1>Cameras &amp; Monitoring</h1></div><WikiHelp /></header>
       <div class="gx-grid">
         <MenuTile v-for="tool in tools" :key="tool.path" :icon="tool.icon" :title="tool.name" :description="tool.description"
           :disabled="tool.availability === 'local-only' && mode !== 'local'" @select="go(tool.path)" />

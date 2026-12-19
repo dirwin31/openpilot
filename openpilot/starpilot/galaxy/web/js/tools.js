@@ -15,7 +15,7 @@ export const Tools = {
   },
   template: `
     <div class="gx-view">
-      <header class="gx-settings__header gx-page-header"><div><h2>Tools</h2></div><WikiHelp /></header>
+      <header class="gx-settings__header gx-page-header"><div><h1>Tools</h1></div><WikiHelp /></header>
       <div class="gx-grid">
         <MenuTile v-for="tool in tools" :key="tool.path" :icon="tool.icon" :title="tool.name"
           :description="tool.description" :availability="availability(tool)" @select="open(tool)" />

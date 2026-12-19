@@ -416,7 +416,7 @@ export const SpotifyPage = {
   template: `
     <section class="gx-driving gx-spotify" aria-label="Spotify" :aria-busy="busy || undefined">
       <header class="gx-settings__header gx-page-header"><div>
-        <h2>Spotify & Phone Audio</h2>
+        <h1>Spotify & Phone Audio</h1>
         <p>Play Spotify on your comma, or send music from your phone through the comma to your car.</p>
       </div><WikiHelp /></header>
       <BluetoothTabs active="spotify" :go="go" />

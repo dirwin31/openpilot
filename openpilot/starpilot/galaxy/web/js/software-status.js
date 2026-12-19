@@ -753,7 +753,7 @@ export const SoftwarePage = {
   },
   template: `
     <div class="gx-view gx-stack" :aria-busy="busy || undefined">
-      <header class="gx-settings__header gx-page-header"><div><h2>Software &amp; Updates</h2></div><WikiHelp /></header>
+      <header class="gx-settings__header gx-page-header"><div><h1>Software &amp; Updates</h1></div><WikiHelp /></header>
       <GxState v-if="mode !== 'local'">Software updates are unavailable in preview.</GxState>
       <template v-else>
         <section class="gx-card gx-panel gx-stack gx-software-card">

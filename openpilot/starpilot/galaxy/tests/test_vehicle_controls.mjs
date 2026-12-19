@@ -200,3 +200,5 @@ assert.equal(leftVehicle, 1)
 let cancelled = 0
 assert.equal(VehicleControlsPage.methods.navigateBack.call({ state: { pending: {} }, feed: { cancel: () => cancelled++ } }), true)
 assert.equal(cancelled, 1)
+assert.match(VehicleControlsPage.template, /<h1>Vehicle Selection<\/h1>/)
+assert.match(VehicleControlsPage.template, /title="Vehicle settings" :show-preferences="false" embedded/)

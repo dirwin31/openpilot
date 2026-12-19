@@ -15,7 +15,7 @@ export const GalaxyPage = {
   data: () => ({ url: '' }),
   template: `<div class="gx-settings gx-tunnel">
     <header class="gx-settings__header gx-page-header">
-      <div><h2>Galaxy Access &amp; Connections</h2><p>Remote access, app setup, networks, Bluetooth, and peripherals.</p></div>
+      <div><h1>Galaxy Access &amp; Connections</h1><p>Remote access, app setup, networks, Bluetooth, and peripherals.</p></div>
       <div class="gx-actions">
         <button type="button" class="gx-btn gx-btn--tonal" @click="go('/logs/help')">Get help</button>
         <WikiHelp />

@@ -840,7 +840,7 @@ export const StarPortPage = {
   template: `
     <section class="gx-driving" aria-label="StarPort setup" :inert="busy" :aria-busy="busy || undefined">
       <header class="gx-settings__header gx-page-header"><div>
-        <h2>StarPort</h2>
+        <h1>StarPort</h1>
         <p>Show the StarPilot driving view on your car’s screen. Choose your device, follow the setup steps, then connect.</p>
       </div><WikiHelp /></header>
       <GxNotice v-if="!setupDone" tone="info" title="Supported setups">StarPort officially supports your car’s built-in Android Auto, the AAWireless and Motorola MA1 wireless adapters, and the Open Headunit and HeadunitPad tablet apps. Other adapters and apps may work, but they aren’t tested and may not connect reliably.</GxNotice>

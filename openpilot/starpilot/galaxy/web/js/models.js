@@ -906,7 +906,7 @@ export const ModelsPage = {
       <GxState v-else-if="loading" loading>Reading installed models and available downloads…</GxState>
 
       <template v-else>
-        <header class="gx-settings__header gx-page-header"><div><h2>Models</h2>
+        <header class="gx-settings__header gx-page-header"><div><h1>Models</h1>
           <p>Choose what drives your car, pair models, and manage downloads.</p></div>
         <WikiHelp /></header>
         <GxNotice v-if="message" tone="info">{{ message }}</GxNotice>

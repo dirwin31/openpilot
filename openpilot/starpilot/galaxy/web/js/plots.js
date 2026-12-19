@@ -241,7 +241,7 @@ export const PlotsPage = {
   },
   template: `
     <div :class="['gx-plots', { 'gx-view': !embedded }]">
-      <header v-if="!embedded" class="gx-settings__header gx-page-header"><div><h2>Plots &amp; Analysis</h2><p>Live local control observations. Graphs and match scores are diagnostic, not driving-control checks.</p></div></header>
+      <header v-if="!embedded" class="gx-settings__header gx-page-header"><div><h1>Plots &amp; Analysis</h1><p>Live local control observations. Graphs and match scores are diagnostic, not driving-control checks.</p></div></header>
       <GxState v-if="mode !== 'local'">Live plots require the authenticated local Galaxy service.</GxState>
       <template v-else>
         <div class="gx-plots__toolbar"><GxIconButton :label="paused ? 'Resume live plots' : 'Pause live plots'" :icon="paused ? 'bi-play-fill' : 'bi-pause-fill'" @click="togglePause" />

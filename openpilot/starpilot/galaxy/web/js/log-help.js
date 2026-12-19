@@ -330,7 +330,7 @@ export const LogHelp = {
     <section class="gx-settings gx-log-help" aria-labelledby="gx-log-help-title">
       <header class="gx-settings__header gx-page-header">
         <div>
-          <h2 id="gx-log-help-title">Send logs &amp; get help</h2>
+          <h1 id="gx-log-help-title">Send logs &amp; get help</h1>
           <p>Choose what you're sending logs for. Your comma prepares the logs and hands off once to Discord.</p>
         </div>
         <WikiHelp path="/logs/help" />

@@ -194,7 +194,7 @@ export const ControllersPage = {
   },
   template: `
     <section class="gx-driving" aria-label="Controllers">
-      <header class="gx-settings__header gx-page-header"><div><h2>Controllers</h2><p>Assign buttons and test your connected controllers.</p></div></header>
+      <header class="gx-settings__header gx-page-header"><div><h1>Controllers</h1><p>Assign buttons and test your connected controllers.</p></div></header>
       <BluetoothTabs active="controllers" :go="go" />
     <div class="gx-stack gx-controllers" :inert="state.busy" :aria-busy="state.busy || undefined">
     <section class="gx-card" aria-label="Controller Buttons">

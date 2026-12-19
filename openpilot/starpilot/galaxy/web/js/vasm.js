@@ -144,7 +144,7 @@ export const VasmPage = {
   },
   template: `
     <section class="gx-settings gx-vasm" aria-label="V-ASM saved settings" :inert="busy" :aria-busy="busy || undefined">
-      <header class="gx-settings__header gx-page-header"><div><h2>V-ASM Spot Monitoring</h2>
+      <header class="gx-settings__header gx-page-header"><div><h1>V-ASM Spot Monitoring</h1>
         <p>Highlight the side windows a driver would check in the cabin camera, and tune visual spot-monitoring options.</p></div>
         <div class="gx-actions"><WikiHelp />
           <button type="button" class="gx-btn gx-btn--tonal" :disabled="bluetooth || state.cameraWarming" @click="liveCamera.refresh()"><i class="bi bi-camera" aria-hidden="true"></i> Take new snapshot</button></div></header>

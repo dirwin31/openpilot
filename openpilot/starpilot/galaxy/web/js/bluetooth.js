@@ -239,7 +239,7 @@ export const BluetoothPage = {
   },
   template: `
     <section class="gx-driving gx-bluetooth" :aria-label="unidenSettings ? 'Uniden settings' : 'Bluetooth'" :inert="busy" :aria-busy="busy || undefined">
-      <header class="gx-settings__header gx-page-header"><div><h2>{{ unidenSettings ? 'Uniden' : 'Bluetooth' }}</h2>
+      <header class="gx-settings__header gx-page-header"><div><h1>{{ unidenSettings ? 'Uniden' : 'Bluetooth' }}</h1>
         <p>{{ unidenSettings ? 'Detector preferences and custom frequency rules.' : 'Pair and manage devices here.' }}</p></div><WikiHelp /></header>
       <BluetoothTabs :active="unidenSettings ? 'uniden' : 'bluetooth'" :go="go" />
       <GxState v-if="mode !== 'local'">Bluetooth requires the device. No radio was checked in preview.</GxState>

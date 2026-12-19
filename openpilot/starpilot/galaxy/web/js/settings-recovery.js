@@ -49,7 +49,7 @@ export const SettingsRecoveryPage = {
     },
   },
   template: `<section class="gx-settings" :inert="busy" :aria-busy="busy || undefined">
-    <header class="gx-settings__header gx-page-header"><div><h2>Changed Settings</h2>
+    <header class="gx-settings__header gx-page-header"><div><h1>Changed Settings</h1>
       <p>Review saved settings that differ from this vehicle’s StarPilot defaults.</p></div><WikiHelp /></header>
     <GxState v-if="mode !== 'local'">Connect to local Galaxy to review saved settings.</GxState>
     <template v-else>

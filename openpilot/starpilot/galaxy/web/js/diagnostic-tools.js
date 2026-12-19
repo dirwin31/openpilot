@@ -96,7 +96,7 @@ const methods = {
 export const TroubleshootPage = {
   components: { WikiHelp, GxState, GxIconButton, GxNotice }, props, ...lifecycle,
   setup: props => setup(props, false), methods: { ...methods, report: troubleshootReport },
-  template: `<section class="gx-settings"><header class="gx-settings__header gx-page-header"><div><h2>Troubleshoot</h2>
+  template: `<section class="gx-settings"><header class="gx-settings__header gx-page-header"><div><h1>Troubleshoot</h1>
     <p>Read-only device, vehicle and settings snapshot. Copy it when reporting a problem.</p></div><WikiHelp /></header>
     <GxNotice tone="danger" v-if="state.error">{{ state.error }}</GxNotice>
     <GxNotice v-if="state.notice && !state.error" tone="info">{{ state.notice }}</GxNotice>
@@ -108,7 +108,7 @@ export const TroubleshootPage = {
 export const TmuxPage = {
   components: { WikiHelp, GxState, GxIconButton, GxNotice }, props, ...lifecycle,
   setup: props => setup(props, true), methods,
-  template: `<section class="gx-settings"><header class="gx-settings__header gx-page-header"><div><h2>tmux Live View</h2>
+  template: `<section class="gx-settings"><header class="gx-settings__header gx-page-header"><div><h1>tmux Live View</h1>
     <p>Live view of the launcher console, refreshed every few seconds.</p></div><WikiHelp /></header>
     <GxState v-if="state.loading && !state.error" loading>Loading console…</GxState><GxNotice tone="danger" v-if="state.error">{{ state.error }}</GxNotice><GxNotice v-if="state.notice && !state.error" tone="info">{{ state.notice }}</GxNotice>
     <div class="gx-settings__controls gx-actions"><GxIconButton :label="state.live ? 'Pause console updates' : 'Resume console updates'" :icon="state.live ? 'bi-pause-fill' : 'bi-play-fill'" :disabled="mode !== 'local'" @click="feed.setLive(!state.live)" /><GxIconButton label="Copy console text" icon="bi-clipboard" :disabled="!state.data?.text" @click="copyText(state.data.text)" /><GxIconButton label="Download console text" icon="bi-download" :disabled="!state.data?.text" @click="saveText(state.data.text)" /></div>

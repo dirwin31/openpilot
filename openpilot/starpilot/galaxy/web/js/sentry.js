@@ -158,7 +158,7 @@ export const SentryEventsPage = {
   },
   template: `
     <div class="gx-view gx-home gx-sentry" aria-label="Sentry">
-      <header class="gx-settings__header gx-page-header"><div><h2>Sentry</h2>
+      <header class="gx-settings__header gx-page-header"><div><h1>Sentry</h1>
         <p>Review parked events, configure motion monitoring, and choose what sends notifications.</p></div><WikiHelp /></header>
 
       <div class="gx-tabs gx-model-mode gx-sentry__tabs gx-segmented" role="tablist" aria-label="Sentry views">

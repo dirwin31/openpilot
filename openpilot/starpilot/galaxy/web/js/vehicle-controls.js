@@ -207,7 +207,7 @@ export const VehicleControlsPage = {
   },
   template: `
     <section class="gx-vehicle" aria-label="Vehicle Controls" :inert="state.busy" :aria-busy="state.busy || undefined">
-      <header class="gx-settings__header gx-page-header"><div><h2>Vehicle Selection</h2>
+      <header class="gx-settings__header gx-page-header"><div><h1>Vehicle Selection</h1>
         <p>Choose Auto Detection or save a vehicle for the next start.</p></div></header>
       <GxState v-if="mode !== 'local'">Local vehicle selection is unavailable in preview.</GxState>
       <template v-else>
@@ -240,7 +240,7 @@ export const VehicleControlsPage = {
           </template>
         </div></article>
         <ToyotaToolsPage :mode="mode" :unauthorized="unauthorized" />
-        <SettingsPage ref="vehicleSettings" :mode="mode" :unauthorized="unauthorized" initial-page="vehicle" title="Vehicle settings" :show-preferences="false" />
+        <SettingsPage ref="vehicleSettings" :mode="mode" :unauthorized="unauthorized" initial-page="vehicle" title="Vehicle settings" :show-preferences="false" embedded />
         <GxSaveDialog v-if="state.pending" labelledby="gx-vehicle-controls-confirm-title" title="Confirm Vehicle Selection" :question="state.pending.question" @cancel="feed.cancel()" @save="feed.confirm()"><p>The choice takes effect after the next start.</p></GxSaveDialog>
       </template>
     </section>`,
