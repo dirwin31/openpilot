@@ -947,7 +947,11 @@ assert.deepEqual(branchLayout.calls, ['beta', 'stable'])
 assert.equal(previousSelection.primaryChoice, 'other:', 'previous selection synchronizes both selectors without refreshing')
 
 assert.doesNotMatch(SoftwarePage.template, /Refresh versions/)
-assert.match(SoftwarePage.template, /@click="loadVersions">Refresh/ )
+assert.match(SoftwarePage.template, /@click="loadVersions"><i class="bi bi-arrow-clockwise" aria-hidden="true"><\/i> Refresh/)
+assert.match(SoftwarePage.template, /v-if="selectionChanged" type="button" class="gx-btn"/)
+assert.doesNotMatch(SoftwarePage.template, /:disabled="!canInstallSelection"[^>]*>\{\{ selectedVersionAction \}\}<\/button>\s*<button type="button" class="gx-btn gx-btn--tonal"/)
+assert.equal(SoftwarePage.computed.selectionChanged.call({ selectedVersion: { hash: 'a' }, data: { installed: { commit: 'a' } } }), false)
+assert.equal(SoftwarePage.computed.selectionChanged.call({ selectedVersion: { hash: 'b' }, data: { installed: { commit: 'a' } } }), true)
 assert.match(SoftwarePage.template, /feed.action\('check'\)">Check for updates/)
 
 assert.match(SoftwarePage.template, /GalaxySelect show-description v-model="primaryChoice"/)

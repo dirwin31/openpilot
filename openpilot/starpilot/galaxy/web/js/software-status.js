@@ -592,6 +592,7 @@ export const SoftwarePage = {
       return this.data?.updater.finalizedUpdateReady && this.data.updater.targetBranch === this.draftBranch && this.draftBranch === this.operations?.selectedTarget ?
         this.operations?.history?.downloaded?.[0]?.hash : null
     },
+    selectionChanged() { return !!this.selectedVersion && this.selectedVersion.hash !== this.data?.installed.commit },
     selectedVersionAction() {
       if (!this.selectedVersion || this.selectedVersion.hash === this.data?.installed.commit) return "No changes selected"
       if (this.selectedVersion.hash === this.previousVersion?.hash) return "Install selected version"
@@ -811,10 +812,13 @@ export const SoftwarePage = {
               </GalaxySelect>
             </label>
             <div class="gx-actions gx-version-actions">
-              <button type="button" class="gx-btn" :class="{'gx-version-action--pending': selectionNeedsInstall}" :disabled="!canInstallSelection" @click="askSelectedVersion">{{ selectedVersionAction }}</button>
-              <button type="button" class="gx-btn gx-btn--tonal" :disabled="metadataActionDisabled || !operations.canCheck" @click="loadVersions">Refresh</button>
-              <button type="button" class="gx-btn gx-btn--tonal" :disabled="!canDownloadSelection" @click="downloadSelectedVersion">Download only</button>
-              <button type="button" class="gx-btn gx-btn--tonal" :disabled="actionDisabled || !previousVersion" @click="selectPreviousVersion">Select previous version</button>
+              <button v-if="selectionChanged" type="button" class="gx-btn" :class="{'gx-version-action--pending': selectionNeedsInstall}" :disabled="!canInstallSelection" @click="askSelectedVersion">{{ selectedVersionAction }}</button>
+              <span v-else class="gx-note gx-version-actions__hint">Choose a version below to change it.</span>
+              <button v-if="selectionChanged" type="button" class="gx-btn gx-btn--text" :disabled="!canDownloadSelection" @click="downloadSelectedVersion">Download only</button>
+              <span class="gx-version-actions__secondary">
+                <button type="button" class="gx-btn gx-btn--text" :disabled="actionDisabled || !previousVersion" @click="selectPreviousVersion">Select previous version</button>
+                <button type="button" class="gx-btn gx-btn--text" :disabled="metadataActionDisabled || !operations.canCheck" @click="loadVersions"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button>
+              </span>
             </div>
             <div v-if="visibleVersions.length" class="gx-version-scroll" role="region" aria-label="Versions" tabindex="0">
               <ol class="gx-version-list">

@@ -1443,6 +1443,9 @@
   .gx-software-card details { padding:12px 0; }
   .gx-software-card summary { cursor:pointer; font-weight:600; }
   .gx-version-action--pending { animation: gx-version-heartbeat 1.8s ease-in-out infinite; }
+  .gx-version-actions { align-items: center; }
+  .gx-version-actions__hint { margin: 0; }
+  .gx-version-actions__secondary { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); margin-inline-start: auto; }
   @keyframes gx-version-heartbeat {
     0%, 45%, 100% { box-shadow: 0 0 0 0 transparent; }
     12%, 32% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 25%, transparent), 0 0 20px color-mix(in srgb, var(--primary) 55%, transparent); }
