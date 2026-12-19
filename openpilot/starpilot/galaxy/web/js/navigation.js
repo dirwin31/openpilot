@@ -625,7 +625,7 @@ export const NavigationPage = {
             <button v-if="data?.hasKey" type="button" class="gx-btn gx-btn--tonal" :aria-expanded="mapboxOpen" aria-controls="navigation-mapbox" @click="mapboxOpen = !mapboxOpen">{{ mapboxOpen ? 'Hide' : 'Manage' }}</button>
           </div>
           <GxCollapse><div id="navigation-mapbox" v-show="!data?.hasKey || mapboxOpen" class="gx-step__body">
-            <details class="gx-starport-wiki gx-navigation__guide gx-disclosure" :open="!data?.hasKey"><summary>Setup your mapbox key</summary>
+            <details class="gx-starport-wiki gx-navigation__guide gx-disclosure" :open="!data?.hasKey"><summary>Set up your Mapbox key</summary>
               <ol><li><strong>Create an account.</strong> Sign up free at <a href="https://account.mapbox.com/auth/signup/" target="_blank" rel="noopener noreferrer">Mapbox ↗</a>, or sign in if you already have one.</li>
                 <li><strong>Open your tokens.</strong> Go to <a href="https://account.mapbox.com/access-tokens/" target="_blank" rel="noopener noreferrer">Access tokens ↗</a>. The <strong>Default public token</strong> is the one you need. It starts with <strong>pk.</strong></li>
                 <li><strong>Copy it.</strong> Use the public token only. A secret token (starts with sk.) isn't needed, and URL-restricted tokens may be rejected.</li>
@@ -657,7 +657,7 @@ export const NavigationPage = {
           </div>
           <GxNotice v-if="data?.hasGoogleKey && !data?.hasKey" tone="warn">Google isn't used until the Mapbox key above is added too.</GxNotice>
           <GxCollapse><div id="navigation-google" v-show="googleOpen" class="gx-step__body">
-            <details class="gx-starport-wiki gx-navigation__guide gx-disclosure" :open="!data?.hasGoogleKey"><summary>Setup your google key</summary>
+            <details class="gx-starport-wiki gx-navigation__guide gx-disclosure" :open="!data?.hasGoogleKey"><summary>Set up your Google key</summary>
               <ol><li><strong>Create a project.</strong> Sign in to <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener noreferrer">Google Cloud ↗</a> and create a project.</li>
                 <li><strong>Turn on billing.</strong> Open <a href="https://console.cloud.google.com/billing" target="_blank" rel="noopener noreferrer">Google Cloud Billing ↗</a>. Google asks for a card and puts a temporary $50 hold on it, like a gas station does. It is not a charge and it drops off on its own. StarPilot blocks Google at 99% of the free usage, so you won't be charged.</li>
                 <li><strong>Enable three APIs.</strong> Press Enable on each: <a href="https://console.cloud.google.com/apis/library/tile.googleapis.com" target="_blank" rel="noopener noreferrer">Map Tiles API ↗</a> for the map, <a href="https://console.cloud.google.com/apis/library/routes.googleapis.com" target="_blank" rel="noopener noreferrer">Routes API ↗</a> for routes and <a href="https://console.cloud.google.com/apis/library/places.googleapis.com" target="_blank" rel="noopener noreferrer">Places API (New) ↗</a> for place search.</li>

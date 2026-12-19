@@ -58,7 +58,7 @@ export const RecordingActions = {
           <p v-if="all">{{ includePreserved ? "Preserved drives will also be deleted." : "Preserved drives will be kept." }}</p>
           <GxNotice tone="danger" v-if="error">{{ error }}</GxNotice>
           <div class="gx-settings__controls gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="action=''">Cancel</button>
-            <button class="gx-btn" :class="{ 'gx-btn--danger': action === 'delete' }">{{ action === 'rename' ? 'Save name' : 'Delete recording' }}</button></div>
+            <button type="submit" class="gx-btn" :class="{ 'gx-btn--danger': action === 'delete' }">{{ action === 'rename' ? 'Save name' : 'Delete recording' }}</button></div>
         </form>
       </GxDialog>
     </div>`,

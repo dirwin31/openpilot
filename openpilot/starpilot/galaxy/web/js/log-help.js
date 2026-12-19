@@ -409,9 +409,9 @@ export const LogHelp = {
             <div class="gx-log-help__group">
               <label class="gx-log-help__label" for="gx-log-help-note">What happened?</label>
               <div class="gx-starport-send__field">
-                <input id="gx-log-help-note" class="gx-field" type="text" :value="currentNote" :maxlength="stage.noteLimit"
+                <textarea id="gx-log-help-note" class="gx-field" rows="2" :value="currentNote" :maxlength="stage.noteLimit"
                   :placeholder="currentTopic.placeholder" :disabled="stage.state === 'staging'"
-                  @input="updateNote($event.target.value)" @keydown.enter="submitReport">
+                  @input="updateNote($event.target.value)" @keydown.enter.exact.prevent="submitReport"></textarea>
                 <span class="gx-starport-send__count" aria-live="polite">{{ currentNote.length }}/{{ stage.noteLimit }}</span>
               </div>
             </div>

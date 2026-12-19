@@ -144,7 +144,7 @@ export const RestartNeeds = {
           <p v-else-if="restartNeeds.carOn === true" class="gx-restart-needs__note">Park and switch the comma to Offroad to restart it.</p>
           <p v-else-if="restartNeeds.carOn == null" class="gx-restart-needs__note">Waiting for the comma to confirm Offroad status…</p>
           <p v-else-if="error" class="gx-restart-needs__note">{{ error }}</p>
-          <button v-if="restartState !== 'requested'" type="button" class="gx-btn gx-restart-needs__button"
+          <button v-if="restartState !== 'requested'" type="button" class="gx-btn gx-btn--tonal gx-restart-needs__button"
             :disabled="!canRestart" @click="confirming = true">{{ restartState === 'sending' ? 'Requesting restart…' : 'Restart comma' }}</button>
         </template></div>
     </div>

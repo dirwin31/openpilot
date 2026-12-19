@@ -16,7 +16,7 @@ const KINDS = {
     title: "CAN Cable Required",
     text: page => "The Tesla CAN add-on cable was not detected when the car last started, so " + (page ? "settings with a lock have" : "this has") +
       " no effect. The Vehicle page says what the cable does and how to fit it.",
-    go: "Go to the cable", target: "tesla-cable-status", advanced: false,
+    go: "View cable setup", target: "tesla-cable-status", advanced: false,
   },
 }
 let open = null
