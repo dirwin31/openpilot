@@ -257,19 +257,19 @@ export const BluetoothPage = {
             </div></section>
           <section ref="addDevice" v-if="addingDevice" class="gx-card" aria-label="Add a device">
             <div class="gx-section__header"><i class="bi bi-plus-circle" aria-hidden="true"></i><span class="gx-section__title">Add a device</span>
-              <button class="gx-btn gx-btn--tonal" @click="closeAdd">Done</button></div>
+              <button type="button" class="gx-btn gx-btn--tonal" @click="closeAdd">Done</button></div>
             <div class="gx-panel gx-stack">
               <div class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Phone</span><span class="gx-row__desc">Connect the StarPilot app and phone audio.</span></div>
-                <button class="gx-btn gx-btn--tonal" :disabled="!status.powered || !status.parked || status.discovering || status.pairing?.state === 'pairing'" @click="action('accept_pair')">Pair phone</button></div>
+                <button type="button" class="gx-btn gx-btn--tonal" :disabled="!status.powered || !status.parked || status.discovering || status.pairing?.state === 'pairing'" @click="action('accept_pair')">Pair phone</button></div>
               <div class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Detector, controller or audio device</span><span class="gx-row__desc">Put the device in pairing mode, then search.</span></div>
-                <button class="gx-btn gx-btn--tonal" :disabled="!status.powered || !status.parked || status.pairing?.state === 'pairing'" @click="action(status.discovering ? 'stop_scan' : 'scan')">{{ status.discovering ? 'Stop search' : 'Search' }}</button></div>
+                <button type="button" class="gx-btn gx-btn--tonal" :disabled="!status.powered || !status.parked || status.pairing?.state === 'pairing'" @click="action(status.discovering ? 'stop_scan' : 'scan')">{{ status.discovering ? 'Stop search' : 'Search' }}</button></div>
               <details><summary class="gx-link">Pairing a Uniden detector?</summary><p class="gx-note">Enable Bluetooth and open BT Pairing on the detector. Close other apps connected to it. After pairing, open the Uniden tab to select it.</p></details>
               <p class="gx-note">Android Auto pairing is found on the <a class="gx-link" href="#/starport">StarPort page</a>.</p>
             </div>
             <div v-if="status.discovering || nearby.length" class="gx-section__header"><span class="gx-section__title">Nearby devices</span></div>
             <p v-if="status.discovering && !nearby.length" class="gx-note gx-inset" role="status">Searching for devices…</p>
             <div v-for="device in nearby" :key="device.address" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">{{ device.name || device.address }}</span><span class="gx-row__desc">{{ device.address }}</span></div>
-              <button class="gx-btn" :disabled="!status.powered || !status.parked || status.pairing?.state === 'pairing'" @click="action('pair', {address:device.address})">Pair</button></div>
+              <button type="button" class="gx-btn" :disabled="!status.powered || !status.parked || status.pairing?.state === 'pairing'" @click="action('pair', {address:device.address})">Pair</button></div>
           </section>
           <div ref="phonePairing" v-if="status.claim?.open || addingDevice && status.claim?.claimed" class="gx-card gx-driving__intro gx-bt-card" role="status"><h3>Pair phone</h3>
             <p v-if="status.claim.open && !status.claim.claimed">Open the StarPilot app and tap <strong>Pair with comma</strong>. No app? Tap <strong>{{ status.adapterName || 'this comma' }}</strong> in your phone’s Bluetooth settings.</p>
