@@ -544,12 +544,12 @@ export const ReplayViewer = {
         </span>
       </label>
       <div class="gx-replay__controls">
-        <button type="button" class="gx-btn" aria-label="Back ten seconds" :disabled="controlsBusy" @click="seek(replay.position-10)">-10 s</button>
-        <button v-if="replay.state === 'ended'" type="button" class="gx-btn" aria-label="Return to start" :disabled="controlsBusy" @click="seek(replay.start)">Restart</button>
-        <button v-else type="button" class="gx-btn" :disabled="controlsBusy" @click="client.control('pause', !replay.paused)">{{ replay.paused ? 'Play' : 'Pause' }}</button>
-        <button type="button" class="gx-btn" aria-label="Forward ten seconds" :disabled="controlsBusy" @click="seek(replay.position+10)">+10 s</button>
+        <button type="button" class="gx-btn" aria-label="Back ten seconds" :disabled="controlsBusy" @click="seek(replay.position-10)"><i class="bi bi-arrow-counterclockwise" aria-hidden="true"></i> 10 s</button>
+        <button v-if="replay.state === 'ended'" type="button" class="gx-btn gx-replay__play" aria-label="Return to start" :disabled="controlsBusy" @click="seek(replay.start)"><i class="bi bi-skip-start-fill" aria-hidden="true"></i> Restart</button>
+        <button v-else type="button" class="gx-btn gx-replay__play" :disabled="controlsBusy" @click="client.control('pause', !replay.paused)"><i class="bi" :class="replay.paused ? 'bi-play-fill' : 'bi-pause-fill'" aria-hidden="true"></i> {{ replay.paused ? 'Play' : 'Pause' }}</button>
+        <button type="button" class="gx-btn" aria-label="Forward ten seconds" :disabled="controlsBusy" @click="seek(replay.position+10)">10 s <i class="bi bi-arrow-clockwise" aria-hidden="true"></i></button>
         <button type="button" class="gx-btn" aria-label="Replay speed" :disabled="controlsBusy" @click="cycleRate">{{ replay.rate }}x</button>
-        <button type="button" class="gx-btn" :disabled="replayBusy" @click="close">Stop</button>
+        <button type="button" class="gx-btn gx-replay__stop" :disabled="replayBusy" @click="close"><i class="bi bi-stop-fill" aria-hidden="true"></i> Stop</button>
       </div>
     </div>
     </div>
