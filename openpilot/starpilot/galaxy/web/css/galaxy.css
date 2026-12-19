@@ -1082,6 +1082,8 @@
   .gx-alert__text p { margin: 0; }
   .gx-alert__text > p + p { margin-top: var(--sp-2); }
   .gx-alert__actions { margin: 0; justify-content: flex-start; }
+  .gx-alert__dismiss { flex: none; align-self: flex-start; margin: -8px -8px -8px 0; color: inherit; }
+  .gx-icon-btn.gx-icon-btn--danger { color: var(--error); }
   .gx-alert__actions .gx-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; padding-block: var(--sp-2); box-shadow: none; }
   .gx-alert .gx-spinner { border-top-color: var(--notice-accent); }
   .gx-alert:first-child { margin-top: 0; }

@@ -858,7 +858,7 @@ export const SoftwarePage = {
         </section>
         <div :inert="busy || uncertain || refreshingStatus"><SystemMaintenance :unauthorized="unauthorized" /></div>
         <GxDialog v-if="dialog" labelledby="gx-software-status-confirm-title" @close="closeDialog"><h3 id="gx-software-status-confirm-title">{{ dialog.title }}</h3><p>{{ dialog.message }}</p>
-          <div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="closeDialog">Cancel</button><button type="button" class="gx-btn" @click="confirmDialog">{{ dialog.label }}</button></div>
+          <template #actions><button type="button" class="gx-btn gx-btn--tonal" @click="closeDialog">Cancel</button><button type="button" class="gx-btn" @click="confirmDialog">{{ dialog.label }}</button></template>
         </GxDialog>
       </template>
     </div>`,

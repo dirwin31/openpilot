@@ -73,6 +73,6 @@ export const SettingsRecoveryPage = {
     </section></template>
     <GxDialog v-if="pending" labelledby="recovery-question" alert @close="pending = null">
       <h2 id="recovery-question">{{ pending.question }}</h2><ul><li v-for="label in pending.labels" :key="label">{{ label }}</li></ul>
-      <div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="pending = null" :disabled="busy">Cancel</button><button type="button" class="gx-btn gx-btn--danger" @click="confirm" :disabled="busy">Reset Settings</button></div>
+      <template #actions><button type="button" class="gx-btn gx-btn--tonal" @click="pending = null" :disabled="busy">Cancel</button><button type="button" class="gx-btn gx-btn--danger" @click="confirm" :disabled="busy">Reset Settings</button></template>
     </GxDialog></section>`,
 }

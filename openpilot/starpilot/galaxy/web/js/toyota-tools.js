@@ -98,7 +98,7 @@ export const ToyotaToolsPage = {
     </template>
     <GxDialog v-if="state.pending" labelledby="gx-toyota-confirm" :alert="state.pending.action === 'delete_key'" @close="cancel()"><h3 id="gx-toyota-confirm">{{ pendingCopy(state.pending)[0] }}</h3>
       <p>{{ pendingCopy(state.pending)[1] }}</p>
-      <div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="cancel()">Cancel</button><button type="button" class="gx-btn" :class="{ 'gx-btn--danger': state.pending.action === 'delete_key' }" @click="confirm()">{{ state.pending.action === 'delete_key' ? 'Delete' : 'Confirm' }}</button></div>
+      <template #actions><button type="button" class="gx-btn gx-btn--tonal" @click="cancel()">Cancel</button><button type="button" class="gx-btn" :class="{ 'gx-btn--danger': state.pending.action === 'delete_key' }" @click="confirm()">{{ state.pending.action === 'delete_key' ? 'Delete' : 'Confirm' }}</button></template>
     </GxDialog></div>
   </section>`,
 }

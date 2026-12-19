@@ -151,8 +151,8 @@ export const RestartNeeds = {
     <GxDialog v-if="confirming && canRestart" labelledby="gx-restart-needs-title" @close="confirming = false">
       <h3 id="gx-restart-needs-title">Restart the comma?</h3>
       <p>Galaxy will disconnect briefly. If an update is ready, it may install during the restart.</p>
-      <div class="gx-settings__controls gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="confirming = false">Cancel</button>
-        <button type="button" class="gx-btn" @click="restart">Restart comma</button></div>
+      <template #actions><button type="button" class="gx-btn gx-btn--tonal" @click="confirming = false">Cancel</button>
+        <button type="button" class="gx-btn" @click="restart">Restart comma</button></template>
     </GxDialog>
   </div>`,
 }

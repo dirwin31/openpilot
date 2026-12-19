@@ -49,10 +49,10 @@ export const SaveMe = {
         <label for="gx-erase-starpilot">Type ERASE STARPILOT DATA to continue</label>
         <input id="gx-erase-starpilot" class="gx-field" v-model="typed" autocomplete="off" autocapitalize="characters" spellcheck="false" :disabled="busy">
         <GxNotice v-if="error" tone="danger">{{ error }}</GxNotice>
-        <div class="gx-actions">
+        <template #actions>
           <button type="button" class="gx-btn gx-btn--tonal" @click="confirmOpen=false" :disabled="busy">Cancel</button>
           <button type="button" class="gx-btn gx-btn--danger" @click="erase" :disabled="busy || !confirmed">Erase data and restart</button>
-        </div>
+        </template>
       </GxDialog>
     </div>`,
 }

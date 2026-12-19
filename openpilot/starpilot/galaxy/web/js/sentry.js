@@ -263,7 +263,7 @@ export const SentryEventsPage = {
         <div v-if="expanded.event.images.length > 1" class="gx-tabs gx-model-mode gx-segmented" role="group" aria-label="Camera">
           <button v-for="camera in expanded.event.images" :key="camera" type="button" :aria-pressed="expanded.camera === camera" @click="expanded.camera = camera">{{ cameraName(camera) }}</button></div>
         <div class="gx-live__frame"><BalancedImage :key="expanded.camera" :balance="expanded.camera === 'cabin'" :src="imageUrl(expanded.event, expanded.camera)" :alt="cameraName(expanded.camera) + ' camera, full frame'" class="gx-media" /></div>
-        <div class="gx-dialog__actions"><button type="button" class="gx-btn" @click="expanded = null">Close</button></div>
+        <template #actions><button type="button" class="gx-btn" @click="expanded = null">Close</button></template>
       </GxDialog>
     </div>`,
 }

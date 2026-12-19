@@ -719,20 +719,20 @@ export const SpotifyPage = {
       <GxDialog v-if="resetOpen && setup" labelledby="gx-spotify-reset-title" describedby="gx-spotify-reset-body" alert @close="resetOpen = false">
         <div><h3 id="gx-spotify-reset-title">Use a different Spotify account?</h3>
           <p id="gx-spotify-reset-body">This signs your comma out of Spotify and clears its cache. Then pick it in the Spotify app on the account you want.</p></div>
-        <div class="gx-settings__controls gx-actions">
+        <template #actions>
           <button type="button" class="gx-btn gx-btn--tonal" @click="resetOpen = false">Cancel</button>
           <button type="button" class="gx-btn" @click="resetSession">Sign Out</button>
-        </div>
+        </template>
       </GxDialog>
 
       <GxConfirmDialog v-if="removeKeyOpen && setup" labelledby="gx-spotify-remove-key-title" title="Remove API key?" question="Spotify stops working on this comma until you save a key again." confirm-label="Remove" @cancel="removeKeyOpen = false" @confirm="removeKey" />
       <GxDialog v-if="removeOpen && setup" labelledby="gx-spotify-remove-title" describedby="gx-spotify-remove-body" alert @close="removeOpen = false">
         <div><h3 id="gx-spotify-remove-title">Remove Spotify?</h3>
           <p id="gx-spotify-remove-body">This stops music and deletes Soloist, your API key, your Spotify sign-in and the music cache from this comma. Your Bluetooth devices and StarPort setup stay as they are.</p></div>
-        <div class="gx-settings__controls gx-actions">
+        <template #actions>
           <button type="button" class="gx-btn gx-btn--tonal" @click="removeOpen = false">Cancel</button>
           <button type="button" class="gx-btn gx-btn--danger" @click="removeAll">Remove</button>
-        </div>
+        </template>
       </GxDialog>
 
       <GxDialog v-if="installOpen && setup" labelledby="gx-spotify-install-title" class="gx-starport-sheet__dialog" @close="closeInstall">

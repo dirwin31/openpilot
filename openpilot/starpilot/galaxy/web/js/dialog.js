@@ -14,7 +14,8 @@ export const GxDialog = {
   },
   template: `<Teleport to="body"><dialog ref="dialog" v-bind="$attrs" class="gx-card gx-settings__dialog gx-dialog"
     :role="alert ? 'alertdialog' : 'dialog'" :aria-labelledby="labelledby" :aria-describedby="describedby"
-    @cancel.prevent="$emit('close')" @click="backdrop"><slot></slot></dialog></Teleport>`,
+    @cancel.prevent="$emit('close')" @click="backdrop"><slot></slot>
+    <div v-if="$slots.actions" class="gx-settings__controls gx-actions gx-dialog__actions"><slot name="actions"></slot></div></dialog></Teleport>`,
 }
 
 export const GxConfirmDialog = {
@@ -30,10 +31,10 @@ export const GxConfirmDialog = {
   template: `<GxDialog :labelledby="labelledby" alert @close="$emit('cancel')">
     <h3 :id="labelledby">{{ title }}</h3><p v-if="question">{{ question }}</p>
     <slot />
-    <div class="gx-settings__controls gx-actions">
+    <template #actions>
       <button type="button" class="gx-btn gx-btn--tonal" @click="$emit('cancel')">Cancel</button>
       <button type="button" class="gx-btn" :class="{ 'gx-btn--danger': danger }" @click="$emit('confirm')">{{ confirmLabel }}</button>
-    </div>
+    </template>
   </GxDialog>`,
 }
 
@@ -48,9 +49,9 @@ export const GxSaveDialog = {
   template: `<GxDialog :labelledby="labelledby" @close="$emit('cancel')">
     <h3 :id="labelledby">{{ title }}</h3><p>{{ question }}</p>
     <slot />
-    <div class="gx-settings__controls gx-actions">
+    <template #actions>
       <button type="button" class="gx-btn gx-btn--tonal" @click="$emit('cancel')">Cancel</button>
       <button type="button" class="gx-btn" @click="$emit('save')">Save</button>
-    </div>
+    </template>
   </GxDialog>`,
 }

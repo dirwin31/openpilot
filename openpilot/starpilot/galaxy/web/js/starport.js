@@ -964,19 +964,19 @@ export const StarPortPage = {
       <GxDialog v-if="enableOpen && setup" :inert="busy" labelledby="gx-starport-enable-title" describedby="gx-starport-enable-body" alert @close="cancelEnable">
           <div><h3 id="gx-starport-enable-title">Enable Bluetooth?</h3>
             <p id="gx-starport-enable-body">Android Auto requires Bluetooth for setup and connecting to your car. Bluetooth is currently off. Enable Bluetooth and turn on Android Auto?</p></div>
-          <div class="gx-settings__controls gx-actions">
+          <template #actions>
             <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="cancelEnable">Cancel</button>
             <button type="button" class="gx-btn" :disabled="busy" @click="confirmEnable">{{ busy ? 'Enabling…' : 'Enable Bluetooth and Turn On' }}</button>
-          </div>
+          </template>
       </GxDialog>
 
       <GxDialog v-if="removeOpen && setup" :inert="busy" labelledby="gx-starport-remove-title" describedby="gx-starport-remove-body" alert @close="closeRemove">
           <div><h3 id="gx-starport-remove-title">Remove StarPort support?</h3>
             <p id="gx-starport-remove-body">This deletes the Android Auto certificate and key from this comma. StarPort will disconnect first if connected. Your comma won’t connect to your car until you set it up again.</p></div>
-          <div class="gx-settings__controls gx-actions">
+          <template #actions>
             <button type="button" class="gx-btn gx-btn--tonal" @click="closeRemove">Cancel</button>
             <button type="button" class="gx-btn gx-btn--danger" @click="removePackage">Remove</button>
-          </div>
+          </template>
       </GxDialog>
 
       <GxDialog v-if="installOpen && setup" labelledby="gx-starport-install-title" class="gx-starport-sheet__dialog" @close="closeInstall">
