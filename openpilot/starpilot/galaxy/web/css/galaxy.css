@@ -904,6 +904,13 @@
   .gx-plot-actual, .gx-plot-term-1 { stroke: var(--chart-actual); }
   .gx-plot-term-2 { stroke: var(--chart-term-2); }
   .gx-plot-term-3 { stroke: var(--chart-term-3); }
+  .gx-plots .gx-plot-actual, .gx-plots .gx-plot-term-1 { stroke-dasharray: 7 4; }
+  .gx-plots .gx-plot-term-2 { stroke-dasharray: 2 4; }
+  .gx-plots .gx-plot-term-3 { stroke-dasharray: 10 4 2 4; }
+  .gx-plot-legend { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); margin: var(--sp-1) 0 0; padding: 0; list-style: none; color: var(--on-surface-variant); font-size: var(--fs-sm); }
+  .gx-plot-legend li { display: inline-flex; align-items: center; gap: 6px; }
+  .gx-plots__panel .gx-plot-legend svg { width: 28px; height: 8px; min-height: 0; background: none; border-radius: 0; }
+  .gx-plot-legend line { stroke-width: 2.5; stroke-linecap: round; }
   button.gx-crash-row:active { transform: scale(0.97); }
   button.gx-crash-row:hover { background: var(--glass-bg-hover); transform: translateY(-2px); }
   .gx-underlay {
