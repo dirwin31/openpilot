@@ -386,7 +386,7 @@ export const NavigationPage = {
       return [{ label: "Map", value: google(this.data.mapProvider), icon: "bi-map" },
         { label: "Directions", value: google(this.data.routeProvider), icon: "bi-signpost-split" },
         { label: "Places", value: google(this.data.routeProvider), icon: "bi-geo-alt" },
-        { label: "Position", value: this.gpsLabel.replace("GPS: ", ""), icon: "bi-crosshair" }]
+        { label: "Position", value: this.gpsLabel.replace("GPS: ", ""), icon: "bi-crosshair", gps: true }]
     },
     googleUsage() { return this.data?.googleMap?.usage || null },
     googleRouteUsage() { return this.data?.googleRoutes?.usage || null },
@@ -558,8 +558,8 @@ export const NavigationPage = {
     <div class="gx-view gx-navigation" :inert="busy || searchPending" :aria-busy="busy || searchPending || undefined">
       <header class="gx-settings__header gx-page-header"><div><h2>Navigation</h2>
         <p>Pick a destination, save maps for offline use, and choose where maps, directions and position come from.</p></div><WikiHelp /></header>
-      <ul v-if="sources.length" class="gx-navigation__sources" aria-label="Current sources">
-        <li v-for="source in sources" :key="source.label"><a class="gx-navigation__chip" href="#/navigation/setup" @click.prevent="selectTab('setup')"><i class="bi" :class="source.icon" aria-hidden="true"></i><span>{{ source.label }}: {{ source.value }}</span></a></li>
+      <ul v-if="sources.length && tab !== 'setup'" class="gx-navigation__sources" aria-label="Current sources">
+        <li v-for="source in sources" :key="source.label"><a class="gx-navigation__chip" href="#/navigation/setup" @click.prevent="source.gps ? openGpsSetup() : selectTab('setup')"><i class="bi" :class="source.icon" aria-hidden="true"></i><span>{{ source.label }}: {{ source.value }}</span></a></li>
       </ul>
       <div class="gx-tabs gx-actions" role="group" aria-label="Navigation tools">
         <button v-for="item in tabs" :key="item.tab"
@@ -784,8 +784,8 @@ export const NavigationPage = {
               <div v-for="place in favorites" :key="'saved-' + place.id" class="gx-navigation__row gx-list-row">
                 <button type="button" class="gx-navigation__suggestion" :disabled="!controlsAvailable" @click="pick(place)">
                   <i class="bi" :class="placeIcon(place)" aria-hidden="true"></i><span><strong><span :translate="place.label ? undefined : 'no'">{{ placeName(place) }}</span></strong><small v-if="placeDetail(place)"><span :translate="placeDetail(place) ? 'no' : undefined">{{ placeDetail(place) }}</span></small></span></button>
-                <button type="button" class="gx-navigation__icon" :aria-label="'Remove ' + place.name + ' from saved places'" :disabled="!controlsAvailable" @click="removeFavorite(place)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
                 <button type="button" class="gx-navigation__icon" :aria-label="'Save ' + place.name + ' as Home, Work, or Other'" :aria-expanded="favoritePicker === favoriteKey(place)" :disabled="!controlsAvailable" @click="openFavorite(place)"><i class="bi bi-star-fill" aria-hidden="true"></i></button>
+                <button type="button" class="gx-navigation__icon" :aria-label="'Remove ' + place.name + ' from saved places'" :disabled="!controlsAvailable" @click="removeFavorite(place)"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
                 <FavoriteChoices v-if="favoritePicker === favoriteKey(place)" :available="controlsAvailable" @choose="saveAs(place, $event)" />
               </div>
               <div v-if="recents.length" class="gx-navigation__group"><span>Recent</span>
@@ -845,7 +845,8 @@ export const NavigationPage = {
           <section v-if="data && !data.hasKey" class="gx-card gx-navigation__section gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-key" aria-hidden="true"></i><span class="gx-section__title">Connect Mapbox</span></div><p>Add your public Mapbox key to search for places and plan a route. Your key stays on your comma.</p>
             <form @submit.prevent="saveKey(true)" class="gx-navigation__search"><label for="navigation-inline-token" class="gx-sr-only">Public Mapbox access token</label><input id="navigation-inline-token" class="gx-field" type="password" autocomplete="off" v-model="token" placeholder="pk.…" maxlength="2048" required :disabled="!controlsAvailable"><button type="submit" class="gx-btn" :disabled="!controlsAvailable || !token.trim()">Save and enable</button></form><button type="button" class="gx-btn gx-btn--tonal" @click="selectTab('setup')">Key details</button>
           </section>
-          <section v-else-if="data && !data.enabled" class="gx-card gx-navigation__section gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-power" aria-hidden="true"></i><span class="gx-section__title">Navigation is off</span></div><p>Turn on the Navigation switch above to search for a destination.</p></section>
+          <section v-else-if="data && !data.enabled" class="gx-card gx-navigation__section gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-power" aria-hidden="true"></i><span class="gx-section__title">Navigation is off</span></div><p>Turn on Navigation to search for a destination.</p>
+            <button type="button" class="gx-btn" :disabled="!available" @click="reportSave(() => client.action('configure', { patch: { enabled: true } }))">Turn on Navigation</button></section>
           <template v-else>
             <p v-if="busy || searchPending" role="status" class="gx-navigation__busy">{{ searchPending ? 'Searching…' : 'Working…' }}</p>
             <p v-if="searched && !busy && !error && results.length === 0" class="gx-card gx-navigation__section gx-note gx-card--flush-header">No places found. Try a nearby town or a more specific address.</p>

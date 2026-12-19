@@ -242,7 +242,7 @@ export const OfflineRoadMapsPanel = {
         <div>
           <div class="gx-navigation__step-title">
             <h3 class="gx-section__title">Offline Map Management</h3>
-            <span class="gx-starport-pill gx-starport-pill--danger gx-pill gx-pill--dot">Mapbox only</span>
+            <span class="gx-starport-pill gx-pill">Uses Mapbox</span>
           </div>
           <p class="gx-note">Saves Mapbox road lines on your comma so the map overlay keeps drawing roads with no cell signal. Google Maps tiles require internet and can't be saved offline, so these road lines always back them up. Downloads happen on Wi-Fi.</p>
         </div>
@@ -293,7 +293,8 @@ export const OfflineRoadMapsPanel = {
             <div class="gx-navigation__actions">
               <button type="button" class="gx-btn gx-btn--tonal" @click="focus(area, area.radiusKm)">Show</button>
               <button v-if="confirmDelete !== area.id" type="button" class="gx-btn gx-btn--tonal" @click="confirmDelete = area.id">Delete</button>
-              <button v-else type="button" class="gx-btn" @click="remove(area)">Delete {{ area.name }}?</button>
+              <template v-else><button type="button" class="gx-btn gx-btn--tonal" @click="confirmDelete = null">Cancel</button>
+                <button type="button" class="gx-btn gx-btn--danger" :aria-label="'Delete ' + area.name" @click="remove(area)">Delete</button></template>
             </div>
           </li>
         </ul>
