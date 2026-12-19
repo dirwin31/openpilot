@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
 import { ModelStatusFeed, ModelManagerFeed, ModelsPage, modelActionAllowed, fitsModelProfile, formatRate, formatEta, describeProgress } from "../web/js/models.js"
 
-assert.equal((ModelsPage.template.match(/v-if="m\.upstreamMaster === true"[^>]*>Upstream Master</g) || []).length, 2)
+assert.equal((ModelsPage.template.match(/v-for="note in metaNotes\(m\)"/g) || []).length, 2)
+assert.doesNotMatch(ModelsPage.template, />Community Favorite<|>Upstream Master</)
+assert.deepEqual(ModelsPage.methods.metaNotes({ builtin: true, communityFavorite: true, upstreamMaster: true }).map(note => note.label), ["Built-in", "Community favorite", "Upstream master"])
+assert.match(ModelsPage.template, /v-if="m\.downloadAvailable && !m\.installed" class="gx-model-item__note">\{\{ fileSizeText\(m\) \}\}/)
 
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }
 function fixture(bluetooth = false) {

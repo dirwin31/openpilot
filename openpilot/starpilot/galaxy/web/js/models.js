@@ -144,6 +144,11 @@ function formatBytes(value) {
   return value >= 1e9 ? `${(value / 1e9).toFixed(2)} GB` : `${(value / 1e6).toFixed(1)} MB`
 }
 
+function metaNotes(model) {
+  return [model?.builtin && { label: "Built-in" }, model?.communityFavorite && { label: "Community favorite" },
+    model?.upstreamMaster === true && { label: "Upstream master", title: "Appeared on upstream openpilot master. This does not imply a stable release or endorsement." }].filter(Boolean)
+}
+
 function fileSizeText(model) {
   const installed = bytes(model?.fileSizeBytes)
   const declared = bytes(model?.declaredSizeBytes || model?.artifactSize)
@@ -800,7 +805,7 @@ export const ModelsPage = {
       const emoji = label.search(/\p{Extended_Pictographic}/u)
       return emoji < 0 ? [label, ""] : [label.slice(0, emoji), label.slice(emoji)]
     },
-    hardwareLabel, hardwareTag, fileSizeText, releasedText, modelFacts,
+    hardwareLabel, hardwareTag, fileSizeText, releasedText, modelFacts, metaNotes,
     // "active" while this model downloads, "queued" while Download Missing works through the rest
     downloadStage(model) {
       if (!this.status.downloading) return ""
@@ -1080,7 +1085,8 @@ export const ModelsPage = {
                     </div>
                     <div class="gx-model-item__meta">
                       <span class="gx-model-item__hw" :class="{'gx-model-item__hw--gpu': m.requiresGpu}" :title="hardwareTag(m).title || null"><i aria-hidden="true" class="bi" :class="m.requiresGpu ? 'bi-gpu-card' : 'bi-cpu'"></i> {{ m.requiresGpu ? 'External' : 'On-device' }}</span>
-                      <span v-if="m.builtin" class="gx-model-specs"><span class="gx-model-spec">Built-in</span></span>
+                      <span v-for="note in metaNotes(m)" :key="note.label" class="gx-model-item__note" :title="note.title || null">{{ note.label }}</span>
+                      <span v-if="m.downloadAvailable && !m.installed" class="gx-model-item__note">{{ fileSizeText(m) }}</span>
                     </div>
                     <div class="gx-model-item__tagstrip">
                       <span v-for="role in pairRoles(m)" :key="role" class="gx-chip">{{ role }}</span>
@@ -1088,8 +1094,6 @@ export const ModelsPage = {
                       <span v-else class="gx-chip">Single-model only</span>
                       <span v-if="isPolaris(m)" class="gx-chip gx-polaris-badge"><span class="gx-polaris-badge__star" aria-hidden="true">✦</span> StarPilot Custom</span>
                       <span v-if="isChronos(m)" class="gx-chip gx-chronos-badge"><span class="gx-polaris-badge__star" aria-hidden="true">✦</span> Chubbs Custom</span>
-                      <span v-if="m.communityFavorite" class="gx-chip">Community Favorite</span>
-                      <span v-if="m.upstreamMaster === true" class="gx-chip" title="Appeared on upstream openpilot master. This does not imply a stable release or endorsement.">Upstream Master</span>
                     </div>
                   </div>
                   <div class="gx-model-item__date">{{ releasedText(m.released) }}</div>
@@ -1170,13 +1174,11 @@ export const ModelsPage = {
                     <span v-if="isPolaris(m)" class="gx-chip gx-polaris-badge"><span class="gx-polaris-badge__star" aria-hidden="true">✦</span> StarPilot Custom</span>
                     <button v-if="isPolaris(m)" type="button" class="gx-icon-btn gx-model-about" aria-label="About Polaris models" title="About Polaris models" @click="polarisAbout = true"><i class="bi bi-question-circle" aria-hidden="true"></i></button>
                     <span v-if="isChronos(m)" class="gx-chip gx-chronos-badge"><span class="gx-polaris-badge__star" aria-hidden="true">✦</span> Chubbs Custom</span>
-                      <span v-if="m.communityFavorite" class="gx-chip">Community Favorite</span>
-                    <span v-if="m.upstreamMaster === true" class="gx-chip" title="Appeared on upstream openpilot master. This does not imply a stable release or endorsement.">Upstream Master</span>
                     <span v-if="pairableFilter && isPairable(m)" class="gx-model-tag gx-model-tag--pair gx-pill" title="An eGPU variant is published, so this model can be part of a model pair"><i aria-hidden="true" class="bi bi-bezier2"></i> Pairable</span>
                   </div>
                   <div class="gx-model-item__meta">
                     <span class="gx-model-item__hw" :class="{'gx-model-item__hw--gpu': m.requiresGpu}" :title="hardwareTag(m).title || null"><i aria-hidden="true" class="bi" :class="m.requiresGpu ? 'bi-gpu-card' : 'bi-cpu'"></i> {{ m.requiresGpu ? 'External' : 'On-device' }}</span>
-                    <span v-if="m.builtin" class="gx-model-specs"><span class="gx-model-spec">Built-in</span></span>
+                    <span v-for="note in metaNotes(m)" :key="note.label" class="gx-model-item__note" :title="note.title || null">{{ note.label }}</span>
                   </div>
                   <p v-if="m.unavailableReason && !downloadStage(m) && !(rowState(m) === 'available' && m.downloadAvailable && m.unavailableReason === 'Download required')" class="gx-model-reason gx-model-card__reason">{{ m.unavailableReason }}</p>
                   <div v-if="status.randomizer || m.blacklisted" class="gx-model-random" :class="{disabled: !actionAvailable(m.blacklisted ? 'include' : 'exclude', m)}">

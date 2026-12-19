@@ -2966,6 +2966,8 @@
   .gx-model-item__hw--gpu > i { color: var(--secondary, #7dd3fc); }
   .gx-model-specs { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .gx-model-spec { display: inline-flex; align-items: center; white-space: nowrap; }
+  .gx-model-item__note { white-space: nowrap; }
+  .gx-model-item__note::before { content: "·"; margin-inline-end: 8px; color: var(--text-muted); }
   .gx-model-spec::before { content: "·"; margin-right: 6px; opacity: .5; }
   .gx-model-spec--ver {
     padding: 2px 7px;
