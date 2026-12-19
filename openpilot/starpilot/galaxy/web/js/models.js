@@ -735,16 +735,12 @@ export const ModelsPage = {
       return result
     },
     enablePair() { return reportSave(() => this.runLabAction("enable")) },
-    async setDriveMode(mode) {
-      if (mode === this.driveMode) return null
-      if (mode === "single") {
-        this.pairView = "single"
-        const result = this.lab?.configuration.enabled ? await reportSave(() => this.runLabAction("disable")) : true
-        this.pairView = null
-        return result
-      }
-      this.pairView = "pair"
-      return this.labActionAvailable("enable") ? this.enablePair() : null
+    disablePair() { return reportSave(() => this.runLabAction("disable")) },
+    setDriveMode(mode) { this.pairView = mode },
+    async togglePair(event) {
+      const result = event.target.checked ? await this.enablePair() : await this.disablePair()
+      if (!this.disposed) event.target.checked = this.lab?.configuration.enabled === true
+      return result
     },
     activeRoles(model) {
       const roles = []
@@ -924,8 +920,8 @@ export const ModelsPage = {
         <section class="gx-card gx-model-driving">
           <div class="gx-panel gx-model-driving__body">
             <div class="gx-tabs gx-model-mode gx-segmented" role="group" aria-label="Driving models">
-              <button type="button" :aria-pressed="driveMode === 'single'" :disabled="!!busy || labLocked && driveMode !== 'single'" @click="setDriveMode('single')"><i aria-hidden="true" class="bi bi-cpu"></i> Single model</button>
-              <button type="button" :aria-pressed="driveMode === 'pair'" :disabled="!!busy || labLocked" @click="setDriveMode('pair')"><i aria-hidden="true" class="bi bi-bezier2"></i> Model pair</button>
+              <button type="button" :aria-pressed="driveMode === 'single'" @click="setDriveMode('single')"><i aria-hidden="true" class="bi bi-cpu"></i> Single model</button>
+              <button type="button" :aria-pressed="driveMode === 'pair'" @click="setDriveMode('pair')"><i aria-hidden="true" class="bi bi-bezier2"></i> Model pair</button>
             </div>
 
             <div class="gx-panel-stage" :style="{'--panel-direction': driveMode === 'pair' ? 1 : -1}">
@@ -954,7 +950,8 @@ export const ModelsPage = {
               </div>
               <p v-if="status.randomizer" class="gx-model-reason">A different verified model is chosen each start. {{ status.gpuAvailable && activeBigModel ? 'Big GPU' : 'Small on-device' }} models are used. {{ (status.blacklistedModels || []).length }} excluded. Favorites only mark your preferred models.</p>
               <p v-if="gpuNote" class="gx-model-reason">{{ gpuNote }}</p>
-              <p class="gx-model-reason">{{ laboratoryEnabled ? 'Small/Big selections are saved as fallback choices. Turn off Laboratory to use them normally at the next start.' : 'Selections take effect the next time the driving model starts.' }}</p>
+              <p class="gx-model-reason">{{ laboratoryEnabled ? 'Model pair is on, so Small/Big selections are saved as fallback choices.' : 'Selections take effect the next time the driving model starts.' }}</p>
+              <button v-if="laboratoryEnabled" type="button" class="gx-btn gx-btn--tonal" :disabled="!!busy || labLocked || !labActionAvailable('disable')" @click="disablePair">Turn off model pair</button>
             </template>
 
             <div v-else id="gx-model-laboratory" ref="laboratory" class="gx-model-laboratory">
@@ -970,6 +967,10 @@ export const ModelsPage = {
               <p v-if="!lab && !labError" class="gx-note">Loading Model Laboratory…</p>
               <template v-if="lab">
                 <p class="gx-model-reason">Pair lateral judgment from one model with longitudinal judgment from another.</p>
+                <div class="gx-row gx-row--borderless">
+                  <span class="gx-row__info gx-row__label"><i aria-hidden="true" class="bi bi-bezier2"></i> Use model pair <small class="gx-model-driving__random-hint">replaces Small/Big at the next start</small></span>
+                  <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Use model pair" :checked="lab.configuration.enabled === true" :disabled="!!busy || labLocked || !labActionAvailable(lab.configuration.enabled ? 'disable' : 'enable')" @change="togglePair($event)"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label>
+                </div>
                 <div class="gx-model-driving__selects">
                   <div class="gx-model-control">
                     <label class="gx-row__label" for="gx-lab-lateral">Lateral model <small class="gx-model-driving__random-hint">steering &amp; path</small></label>
@@ -995,7 +996,7 @@ export const ModelsPage = {
                   <span class="gx-model-reason">Verified downloads: {{ labReady.length }} of {{ lab.summary?.published || 0 }} published for pairing.</span>
                   <button type="button" class="gx-btn gx-btn--tonal" @click="showPairable"><i aria-hidden="true" class="bi bi-bezier2"></i> Show pairable models</button>
                 </div>
-                <p class="gx-model-reason">Pairing increases inference time. Two Big models cannot run together at the required speed. Choose a Small model for one role. Other combinations can also cause model lag warnings. When available, the comma GPU runs one Small role while Chestnut runs the other role.</p>
+                <details class="gx-disclosure"><summary>Performance notes</summary><p class="gx-model-reason">Pairing increases inference time. Two Big models cannot run together at the required speed. Choose a Small model for one role. Other combinations can also cause model lag warnings. When available, the comma GPU runs one Small role while Chestnut runs the other role.</p></details>
               </template>
             </div>
               </div>
@@ -1039,7 +1040,7 @@ export const ModelsPage = {
               </div>
               <div class="gx-actions gx-model-toolbar__actions">
                 <button v-if="status.downloading" type="button" class="gx-btn gx-btn--danger" :disabled="!actionAvailable('cancel')" @click="runAction('cancel')"><i aria-hidden="true" class="bi bi-stop-circle"></i> {{ cancelLabel }}</button>
-                <button v-else type="button" class="gx-btn" :disabled="!actionAvailable('downloadAll')" @click="runAction('downloadAll')"><i aria-hidden="true" class="bi bi-download"></i> Download all<template v-if="summary.missing"> ({{ summary.missing }})</template></button>
+                <button v-else type="button" class="gx-btn gx-btn--tonal" :disabled="!actionAvailable('downloadAll')" @click="runAction('downloadAll')"><i aria-hidden="true" class="bi bi-download"></i> Download all<template v-if="summary.missing"> ({{ summary.missing }})</template></button>
                 <button type="button" class="gx-btn gx-btn--tonal" :disabled="!actionAvailable('refresh')" aria-label="Check for new models" title="Check for new models" @click="runAction('refresh')"><i aria-hidden="true" v-if="busy === 'refresh:' || status.refreshing" class="bi bi-arrow-repeat gx-spin"></i><i aria-hidden="true" v-else class="bi bi-arrow-clockwise"></i> <span class="gx-model-toolbar__label">Check for new models</span></button>
               </div>
             </div>
@@ -1193,7 +1194,7 @@ export const ModelsPage = {
                     </div>
                     <button v-else-if="downloadStage(m) === 'queued'" type="button" class="gx-btn gx-btn--tonal" disabled><i aria-hidden="true" class="bi bi-hourglass-split"></i> Waiting in the queue</button>
                     <button v-else-if="rowState(m) === 'active'" type="button" class="gx-btn gx-btn--tonal gx-model-item__active-btn" disabled><i aria-hidden="true" class="bi bi-check-lg"></i> {{ activeButtonLabel(m) }}</button>
-                    <button v-else-if="m.installed" type="button" class="gx-btn" :disabled="!actionAvailable(m.requiresGpu ? 'select-big' : 'select-small', m)" @click="runAction(m.requiresGpu ? 'select-big' : 'select-small', m)"><i aria-hidden="true" class="bi bi-play-fill"></i> Set Active {{ m.requiresGpu ? 'Big' : 'Small' }}</button>
+                    <button v-else-if="m.installed" type="button" class="gx-btn gx-btn--tonal" :disabled="!actionAvailable(m.requiresGpu ? 'select-big' : 'select-small', m)" @click="runAction(m.requiresGpu ? 'select-big' : 'select-small', m)"><i aria-hidden="true" class="bi bi-play-fill"></i> Set Active {{ m.requiresGpu ? 'Big' : 'Small' }}</button>
                     <button v-else-if="m.downloadAvailable" type="button" class="gx-btn gx-btn--tonal" :disabled="!actionAvailable('download', m)" :aria-label="'Download ' + m.label" @click="runAction('download', m)"><i aria-hidden="true" class="bi bi-download"></i> Download · {{ fileSizeText(m) }}</button>
                     <button v-else type="button" class="gx-btn gx-btn--tonal" disabled>Not available yet</button>
                   </div>
