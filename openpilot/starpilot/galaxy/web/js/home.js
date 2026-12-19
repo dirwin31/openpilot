@@ -92,12 +92,13 @@ export function driveSummary(feed) {
       unresponsive: last.unresponsiveMoments === null ? "Unavailable" : String(last.unresponsiveMoments) },
     totals: { distance: distance(data.totals.distanceMeters, isMetric), duration: hours(data.totals.durationSeconds),
       engaged: duration(data.totals.engagedSeconds), drives: data.totals.drives,
+      engagedRate: percent(data.totals.engagedSeconds === null || !(data.totals.durationSeconds > 0) ? null : data.totals.engagedSeconds / data.totals.durationSeconds * 100),
       aol: duration(data.totals.aolSeconds), aolDrives: data.totals.aolDrives ?? 0 },
-    week: { timezone: data.week.timezone || "UTC", distance: distance(data.week.distanceMeters, isMetric), duration: hours(data.week.durationSeconds),
+    week: { timezone: data.week.timezone || "UTC", unit: isMetric ? "km" : "mi", distance: distance(data.week.distanceMeters, isMetric), duration: hours(data.week.durationSeconds),
       engaged: percent(data.week.engagedPercent), progress: data.week.engagedPercent ?? 0, drives: data.week.drives,
       aol: percent(data.week.aolPercent), aolDrives: data.week.aolDrives ?? 0,
       days: data.week.days.map((day) => ({ date: day.date, label: dayLabel(day.date),
-        distance: distance(day.distanceMeters, isMetric), height: day.distanceMeters === null ? 0 : day.distanceMeters / maximum * 100 })) },
+        distance: distance(day.distanceMeters, isMetric), value: distance(day.distanceMeters, isMetric).replace(/ (km|mi)$/, ""), height: day.distanceMeters === null ? 0 : day.distanceMeters / maximum * 100 })) },
     recent: data.recentDrives.slice(0, 5).map((drive) => ({ ...analysisStatus(drive), routeId: drive.routeId, date: driveDate(drive.startTime, drive.endTime),
       complete: drive.complete, partial: !!drive.partial, ignored: drive.ignored, distance: distance(drive.distanceMeters, isMetric),
       duration: duration(drive.durationSeconds), engaged: percent(drive.engagedPercent), aol: percent(drive.aolPercent), model: modelLabel(drive.model) })),
@@ -221,7 +222,7 @@ export const Home = {
             <p v-if="driving.last.aol === 'Unavailable'" class="gx-home__subtle">AOL steering only · Not measured</p>
             <p v-else class="gx-home__subtle">{{ driving.last.aol }} AOL steering only · {{ driving.last.aolDuration }}</p>
             <div class="gx-home__attention"><span class="gx-home__model-tag"><i class="bi bi-cpu"></i> {{ driving.last.model }}</span><span><i class="bi bi-eye"></i> {{ driving.last.distracted === "Unavailable" ? "Attention data unavailable" : driving.last.distracted + " distracted " + (driving.last.distracted === "1" ? "moment" : "moments") }}</span>
-              <span><i class="bi bi-exclamation-triangle"></i> {{ driving.last.unresponsive }} unresponsive {{ driving.last.unresponsive === "1" ? "moment" : "moments" }}</span></div>
+              <span><i class="bi bi-exclamation-triangle"></i> {{ driving.last.unresponsive === "Unavailable" ? "Unresponsive data unavailable" : driving.last.unresponsive + " unresponsive " + (driving.last.unresponsive === "1" ? "moment" : "moments") }}</span></div>
           </template>
         </section>
         <template v-if="driving">
@@ -232,8 +233,8 @@ export const Home = {
           <p v-if="driving.partialRoutes" class="gx-home__subtle">Totals include recorded portions of {{ counted(driving.partialRoutes, "incomplete drive") }}. Personal records use complete drives.</p>
           <div class="gx-home__totals">
             <section class="gx-card"><h2>Saved History</h2><strong>{{ driving.totals.distance }}</strong><span>{{ counted(driving.totals.drives, "drive") }}</span></section>
-            <section class="gx-card"><h2>Time on the Road</h2><strong>{{ driving.totals.duration }}</strong><span>{{ driving.totals.engaged }} engaged</span><span>{{ driving.totals.aol }} AOL steering only · {{ driving.totals.aolDrives }}/{{ driving.totals.drives }} drives measured</span></section>
-            <section class="gx-card"><h2>This Week</h2><strong>{{ driving.week.distance }}</strong><span>{{ counted(driving.week.drives, "drive") }} · {{ driving.week.duration }}</span></section>
+            <section class="gx-card"><h2>Time on the Road</h2><strong>{{ driving.totals.duration }}</strong><span>{{ driving.totals.engaged }} engaged</span></section>
+            <section class="gx-card"><h2>Engaged Rate</h2><strong>{{ driving.totals.engagedRate }}</strong><span>{{ driving.totals.aol }} AOL steering only · {{ driving.totals.aolDrives }}/{{ driving.totals.drives }} drives measured</span></section>
           </div>
           <div class="gx-home__pair">
             <section class="gx-card gx-home__week gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-calendar-week"></i><h2 class="gx-section__title">This Week</h2></div>
@@ -241,9 +242,9 @@ export const Home = {
                 <strong>{{ driving.week.engaged }}</strong><span>engaged</span></div>
                 <div><strong>{{ driving.week.distance }}</strong><span>across {{ counted(driving.week.drives, "drive") }}</span></div></div>
               <p class="gx-home__subtle">{{ driving.week.aol }} AOL steering only · {{ driving.week.aolDrives }}/{{ driving.week.drives }} drives measured</p>
-              <h3>Distance per day · {{ driving.week.timezone }}</h3>
+              <h3>Distance per day ({{ driving.week.unit }}) · {{ driving.week.timezone }}</h3>
               <div class="gx-home__bars"><div v-for="day in driving.week.days" :key="day.date" :aria-label="day.date + ': ' + day.distance" :title="day.date + ': ' + day.distance">
-                <div class="gx-home__bar-track"><span :style="{ height: day.height + '%' }"></span></div><small>{{ day.label }}</small><small>{{ day.distance }}</small></div></div>
+                <div class="gx-home__bar-track"><span :style="{ height: day.height + '%' }"></span></div><small>{{ day.label }}</small><small>{{ day.value }}</small></div></div>
             </section>
             <section class="gx-card gx-home__records gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-trophy"></i><h2 class="gx-section__title">Personal Records</h2></div>
               <p v-if="!driving.records.length" class="gx-home__subtle">Records will appear as drives are saved.</p>
@@ -255,7 +256,7 @@ export const Home = {
             <div v-for="drive in driving.recent" :key="drive.routeId" class="gx-home__drive" :class="{ 'is-ignored': drive.ignored }">
               <div><strong>{{ drive.date }}</strong><small>{{ drive.model }}</small></div>
               <div><strong>{{ drive.complete || drive.partial ? drive.distance : drive.analysisLabel }}</strong><small v-if="drive.partial">{{ drive.analysisLabel }}</small><small>{{ drive.duration }} · {{ drive.engaged }} engaged</small><small v-if="drive.aol === 'Unavailable'">AOL steering only · Not measured</small><small v-else>{{ drive.aol }} AOL steering only</small></div>
-              <div><small>{{ drive.ignored ? 'Excluded from totals' : drive.complete ? 'Included in totals' : drive.partial ? 'Recorded portion included in totals' : drive.analysisLabel }}</small>
+              <div><span v-if="drive.ignored" class="gx-pill">Excluded</span><span v-else-if="drive.partial" class="gx-pill gx-pill--warn" title="Recorded portion included in totals">Partial</span><span v-else-if="!drive.complete" class="gx-pill gx-pill--warn">{{ drive.analysisLabel }}</span>
                 <button type="button" class="gx-home__link" :disabled="drives.busy || !!drives.error" :aria-busy="drives.busy || undefined" @click="ignoreDrive(drive)">
                   {{ drive.ignored ? 'Include in stats' : 'Ignore drive stats' }}</button></div>
             </div>
