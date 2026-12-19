@@ -17,6 +17,26 @@ export const GxDialog = {
     @cancel.prevent="$emit('close')" @click="backdrop"><slot></slot></dialog></Teleport>`,
 }
 
+export const GxConfirmDialog = {
+  components: { GxDialog },
+  props: {
+    labelledby: { type: String, required: true },
+    title: { type: String, required: true },
+    question: { type: String, default: "" },
+    confirmLabel: { type: String, default: "Delete" },
+    danger: { type: Boolean, default: true },
+  },
+  emits: ["cancel", "confirm"],
+  template: `<GxDialog :labelledby="labelledby" alert @close="$emit('cancel')">
+    <h3 :id="labelledby">{{ title }}</h3><p v-if="question">{{ question }}</p>
+    <slot />
+    <div class="gx-settings__controls gx-actions">
+      <button type="button" class="gx-btn gx-btn--tonal" @click="$emit('cancel')">Cancel</button>
+      <button type="button" class="gx-btn" :class="{ 'gx-btn--danger': danger }" @click="$emit('confirm')">{{ confirmLabel }}</button>
+    </div>
+  </GxDialog>`,
+}
+
 export const GxSaveDialog = {
   components: { GxDialog },
   props: {
