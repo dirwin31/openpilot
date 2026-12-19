@@ -26,13 +26,13 @@ const post = (fetcher, path, body, signal) => fetcher(path, {
 })
 
 export const SETTINGS_SECTIONS = Object.freeze([
-  { id: "lateral", label: "Lateral (Steering)", icon: "bi-arrows-move", pages: ["aol", "lane_change", "lane", "torque", "torque/developer"] },
-  { id: "longitudinal", label: "Longitudinal (Speed & Following)", icon: "bi-speedometer2", pages: ["profiles", "curve", "slc", "personalities", "aggressive", "standard", "relaxed", "traffic", "profiles/developer"] },
-  { id: "wheel", label: "Wheel Controls", icon: "bi-controller", pages: ["wheel"] },
-  { id: "visual", label: "Visual (Display & UI)", icon: "bi-eye", pages: ["display", "appearance", "ui_layout", "favorites", "pip"] },
-  { id: "sounds", label: "Sounds & Alerts", icon: "bi-volume-up", pages: ["sounds"] },
+  { id: "lateral", label: "Lateral (Steering)", tab: "Steering", icon: "bi-arrows-move", pages: ["aol", "lane_change", "lane", "torque", "torque/developer"] },
+  { id: "longitudinal", label: "Longitudinal (Speed & Following)", tab: "Speed", icon: "bi-speedometer2", pages: ["profiles", "curve", "slc", "personalities", "aggressive", "standard", "relaxed", "traffic", "profiles/developer"] },
+  { id: "wheel", label: "Wheel Controls", tab: "Wheel", icon: "bi-controller", pages: ["wheel"] },
+  { id: "visual", label: "Visual (Display & UI)", tab: "Display", icon: "bi-eye", pages: ["display", "appearance", "ui_layout", "favorites", "pip"] },
+  { id: "sounds", label: "Sounds & Alerts", tab: "Sounds", icon: "bi-volume-up", pages: ["sounds"] },
   { id: "vehicle", label: "Vehicle", icon: "bi-car-front", pages: ["vehicle"] },
-  { id: "device", label: "Device & System", icon: "bi-hdd", pages: ["power", "data", "starport_options", "browser_preferences", "localization", "developer"] },
+  { id: "device", label: "Device & System", tab: "Device", icon: "bi-hdd", pages: ["power", "data", "starport_options", "browser_preferences", "localization", "developer"] },
 ])
 
 // Crop numeric rows and the inline editor row are controlled from the dedicated
@@ -353,11 +353,10 @@ export class SettingsFeed {
 const SettingsMode = {
   props: { advanced: Boolean, saving: Boolean },
   emits: ["change"],
-  template: `<button type="button" class="gx-btn gx-btn--tonal gx-chip gx-settings__mode" :disabled="saving" :aria-pressed="advanced"
+  template: `<button type="button" class="gx-btn gx-btn--tonal gx-settings__mode" :disabled="saving" :aria-pressed="advanced"
     :title="advanced ? 'Switch to Simple' : 'Switch to Advanced'" aria-label="Settings mode"
     @click="$emit('change', advanced ? 'simple' : 'advanced')">
-    <i class="bi" :class="advanced ? 'bi-chevron-contract' : 'bi-chevron-expand'" aria-hidden="true"></i>
-    <span>{{ advanced ? 'Advanced' : 'Simple' }}</span>
+    <span :class="{ 'is-active': !advanced }">Simple</span><span :class="{ 'is-active': advanced }">Advanced</span>
   </button>`,
 }
 
@@ -621,7 +620,7 @@ export const SettingsPage = {
     <section v-else class="gx-settings" :aria-label="title || state.data?.title || 'Settings'" :inert="busy" :aria-busy="busy || undefined">
       <div v-if="title && (initialPage !== 'hub' || atSectionRoot)" class="gx-settings__header gx-page-header"><h2>{{ title }}</h2><SettingsMode v-if="mode === 'local' && showPreferences" :advanced="advancedMode" :saving="state.settingsPreference.saving" @change="setSettingsMode" /><WikiHelp :page="state.data?.page === 'hub' ? activeSection.id : (state.data?.page || initialPage)" /></div>
         <div v-if="mode === 'local' && initialPage === 'hub' && atSectionRoot" class="gx-settings-tabs" aria-label="Settings sections">
-          <button v-for="section in visibleSections" :key="section.id" type="button" class="gx-chip" :aria-pressed="section.id === activeSection.id" @click="selectSection(section)">{{ section.label }}</button>
+          <button v-for="section in visibleSections" :key="section.id" type="button" class="gx-chip" :aria-pressed="section.id === activeSection.id" :title="section.label" @click="selectSection(section)">{{ section.tab || section.label }}</button>
         </div>
       <p class="gx-page-description" v-if="state.data?.page === 'data'">Configure cloud services, remote access and data uploads.</p>
       <p class="gx-page-description" v-else-if="initialPage === 'pip'">Choose when to show the camera and adjust its saved crop. Use the crop editor for a live preview.</p>
@@ -662,8 +661,8 @@ export const SettingsPage = {
               <button type="button" class="gx-btn gx-btn--tonal" @click="state.jerkOpen = false"><i class="bi bi-arrow-left" aria-hidden="true"></i> {{ state.data.title }}</button>
             </div>
             <GxCollapse v-for="(card, cardIndex) in rowCards" :key="card.key"><section :data-setting="card.key || undefined" v-show="!card.entries.length || card.entries.some(entry => entry.visible)" class="gx-card gx-settings__section">
-              <button v-if="card.collapsible" type="button" class="gx-section__header gx-section__header--toggle" :aria-expanded="card.open" @click="toggleCard(card.key)"><i class="bi bi-car-front" aria-hidden="true"></i><span class="gx-section__title">{{ card.title }}</span><i class="bi" :class="card.open ? 'bi-chevron-up' : 'bi-chevron-down'" aria-hidden="true"></i></button>
-              <div v-else-if="!['main', 'jerk'].includes(card.key)" class="gx-section__header" :class="{ 'gx-section__header--about': card.desc }"><i class="bi bi-car-front" aria-hidden="true"></i><span class="gx-section__heading"><span class="gx-section__title">{{ card.title }}</span><span v-if="card.desc" class="gx-section__about">{{ card.desc }}</span></span></div>
+              <button v-if="card.collapsible" type="button" class="gx-section__header gx-section__header--toggle" :aria-expanded="card.open" @click="toggleCard(card.key)"><i class="bi" :class="activeSection.icon" aria-hidden="true"></i><span class="gx-section__title">{{ card.title }}</span><i class="bi" :class="card.open ? 'bi-chevron-up' : 'bi-chevron-down'" aria-hidden="true"></i></button>
+              <div v-else-if="!['main', 'jerk'].includes(card.key)" class="gx-section__header" :class="{ 'gx-section__header--about': card.desc }"><i class="bi" :class="activeSection.icon" aria-hidden="true"></i><span class="gx-section__heading"><span class="gx-section__title">{{ card.title }}</span><span v-if="card.desc" class="gx-section__about">{{ card.desc }}</span></span></div>
               <div v-else class="gx-section__header"><i class="bi" :class="activeSection.icon" aria-hidden="true"></i><span class="gx-section__title">{{ state.jerkOpen ? card.title : state.data.page === 'hub' ? activeSection.label : state.data.title }}</span>
                 <div v-if="state.data.page === 'sentry'" class="gx-sentry-status" :class="'gx-sentry-status--' + sentryStatus.tone" role="status">
                   <strong class="gx-sentry-status__label"><span class="gx-status-dot" aria-hidden="true"></span>{{ sentryStatus.label }}</strong>

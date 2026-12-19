@@ -6,6 +6,7 @@ import { showAlphaWhy } from "./alpha-why.js"
 export const FINE_SCRUB_HOLD_MS = 300
 export const FINE_SCRUB_FACTOR = 5
 const FINE_SCRUB_JITTER_PX = 4
+const SAVE_FEEDBACK_CONTROLS = new Set(["switch", "slider", "select"])
 
 // Standalone preferences use the same pending-value lifecycle as settings pages.
 export const switchRow = (label, enabled, reason = "") => ({
@@ -123,14 +124,14 @@ export const GalaxySettingRow = {
       if (savedValue === null) return
       this.preview = value
       this.updating = true
-      const token = this.feedback === "saved" && this.control === "switch" ? beginSave() : null
+      const token = this.feedback === "saved" && SAVE_FEEDBACK_CONTROLS.has(this.control) ? beginSave() : null
       try {
         const result = await this.saveValue(this.index, savedValue)
         if (token !== null) {
           await this.$nextTick()
           finishSave(token, result !== false && result !== null &&
             (result === true || result?.saved === true || String(this.presentedRow.value) === String(value)))
-        } else if (this.feedback === "draft" && this.control === "switch" && result !== false) showDraftChange()
+        } else if (this.feedback === "draft" && SAVE_FEEDBACK_CONTROLS.has(this.control) && result !== false) showDraftChange()
       } catch (error) {
         if (token !== null) finishSave(token, false)
         throw error
@@ -240,7 +241,7 @@ export const GalaxySettingRow = {
     <div class="gx-row" :data-setting="row.id || row.key || undefined" :class="{ disabled: dimmed, 'gx-row--alpha': lockKind, 'gx-row--alpha-set': lockKind && !dimmed, 'gx-row--stack': control === 'slider', 'gx-row--heading': row.heading }" :role="row.heading ? 'heading' : undefined" :aria-level="row.heading ? 3 : undefined" :inert="busy || updating" :aria-busy="busy || updating || undefined">
       <button v-if="lockKind && dimmed" type="button" class="gx-alpha-cover" :aria-label="row.label + ': ' + lockText + '. Show why'" aria-haspopup="dialog" @click="showAlphaWhy($event.currentTarget, false, lockKind)"></button>
       <div class="gx-row__info">
-        <span class="gx-row__label" :class="{ 'gx-row__label--alpha': lockKind }"><span>{{ row.label }}</span> <span v-if="row.level === 'advanced'" class="gx-setting-level" role="img" aria-label="Advanced control" title="Advanced control"></span><button v-if="lockKind && !dimmed" type="button" class="gx-alpha-lock gx-alpha-lock--button" :aria-label="lockText + ': show why'" aria-haspopup="dialog" @click="showAlphaWhy($event.currentTarget, false, lockKind)"><i class="bi bi-lock-fill" aria-hidden="true"></i></button><i v-else-if="lockKind" class="bi bi-lock-fill gx-alpha-lock" aria-hidden="true"></i></span>
+        <span class="gx-row__label" :class="{ 'gx-row__label--alpha': lockKind }"><span>{{ row.label }}</span> <span v-if="row.level === 'advanced'" class="gx-setting-level" role="img" aria-label="Advanced control" title="Advanced control">Adv</span><button v-if="lockKind && !dimmed" type="button" class="gx-alpha-lock gx-alpha-lock--button" :aria-label="lockText + ': show why'" aria-haspopup="dialog" @click="showAlphaWhy($event.currentTarget, false, lockKind)"><i class="bi bi-lock-fill" aria-hidden="true"></i></button><i v-else-if="lockKind" class="bi bi-lock-fill gx-alpha-lock" aria-hidden="true"></i></span>
         <span v-if="presentedRow.reason && !row.heading && !compact" class="gx-row__desc"
           :class="{ 'gx-row__desc--paragraphs': row.id === 'AlphaLongitudinalEnabled' }">{{ ' ' + presentedRow.reason.replace('https://firestar.link/discord', '') }}</span>
         <template v-if="compact && presentedRow.reason && !row.heading"><span class="gx-row__desc">{{ presentedRow.reason.split('. ')[0] + (presentedRow.reason.includes('. ') ? '.' : '') }}</span><details class="gx-row__help gx-disclosure"><summary>What this changes</summary><p>{{ presentedRow.reason }}</p></details></template>
