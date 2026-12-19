@@ -118,10 +118,45 @@ function saveTab(value) {
   return tab
 }
 
-function matchesHardware(model, tab) {
-  if (tab === "gpu") return model?.requiresGpu === true
+const BIG_VIEW_KEY = "galaxy.modelManager.bigView"
+const BIG_VIEWS = new Set(["chestnut", "jetson"])
+
+function readBigView() {
+  try {
+    const value = localStorage.getItem(BIG_VIEW_KEY)
+    return BIG_VIEWS.has(value) ? value : ""
+  } catch {
+    return ""
+  }
+}
+
+function saveBigView(value) {
+  const view = BIG_VIEWS.has(value) ? value : ""
+  try { localStorage.setItem(BIG_VIEW_KEY, view) } catch {}
+  return view
+}
+
+function isChestnut(model) {
+  return model?.chestnut === true || model?.chestnut === undefined && model?.requiresGpu === true
+}
+
+function matchesHardware(model, tab, big = "chestnut") {
+  if (tab === "gpu") return big === "jetson" ? !!model?.jetson : isChestnut(model)
   if (tab === "comma") return model?.requiresGpu === false
   return true
+}
+
+export function hardwareText(model) {
+  if (model?.requiresGpu !== true) return "On-device"
+  return model?.jetson ? "Jetson" : "Chestnut"
+}
+
+export function jetsonStatus(model) {
+  const where = model?.jetson?.where
+  if (where === "jetson") return "Built on the Jetson"
+  if (where === "comma") return "Already on the comma"
+  const size = bytes(model?.jetson?.size)
+  return size ? `Downloads ${formatBytes(size)} if the Jetson doesn't have it` : "Downloads if the Jetson doesn't have it"
 }
 
 function hardwareLabel(model) {
@@ -538,7 +573,7 @@ export const ModelsPage = {
   data() {
     return {
       showAllModels: false, polarisAbout: false, loading: true, error: "", message: "", trackingProgress: false, busy: "", selectionUncertain: true, disposed: false,
-      sortMode: "release_date", userFilter: "all", communityFilter: "all", tab: readTab(), pairableFilter: false, search: "", failureDismissed: false,
+      sortMode: "release_date", userFilter: "all", communityFilter: "all", tab: readTab(), bigView: readBigView(), pairableFilter: false, search: "", failureDismissed: false,
       models: [], currentModel: "", activeSmallModel: "", activeBigModel: "", capabilities: {},
       summary: { installed: 0, missing: 0, total: 0 }, status: { isOnroad: true },
       runtime: { status: "idle", data: null, error: "" }, dialog: null, pendingChoice: null,
@@ -584,8 +619,22 @@ export const ModelsPage = {
         { id: "gpu", long: "Needs GPU or Jetlink", short: "GPU", count: gpu },
         { id: "both", long: "All", short: "All", count: this.models.length }]
     },
+    bigTab() { return BIG_VIEWS.has(this.bigView) ? this.bigView : this.status.bigTarget === "jetlink" ? "jetson" : "chestnut" },
+    bigTabs() {
+      return [{ id: "chestnut", label: "Chestnut", count: this.models.filter(isChestnut).length },
+        { id: "jetson", label: "Jetson", count: this.models.filter(m => !!m.jetson).length }]
+    },
+    bigNote() {
+      if (this.libraryTab !== "gpu") return ""
+      if (this.bigTab === "jetson") {
+        if (!this.models.some(m => m.jetson)) return "Jetlink's model list isn't on the comma yet. It downloads when Jetlink is on and the comma is online."
+        return this.status.jetlinkBig === true ? "Models a Jetson can run over Jetlink. The comma copies the one you pick to the Jetson, which builds it."
+          : "Models a Jetson can run over Jetlink. Turn on Jetlink above to use one."
+      }
+      return this.status.gpuAvailable ? "Models built for Chestnut." : "Models built for Chestnut. No Chestnut is detected; downloads are kept for later."
+    },
     sorted() {
-      return this.models.filter(m => matchesHardware(m, this.libraryTab))
+      return this.models.filter(m => matchesHardware(m, this.libraryTab, this.bigTab))
         .filter(m => this.userFilter === "all" || !!m.userFavorite === (this.userFilter === "yes"))
         .filter(m => this.communityFilter === "all" || !!m.communityFavorite === (this.communityFilter === "yes"))
         .filter(m => !this.pairableFilter || this.isPairable(m))
@@ -645,6 +694,7 @@ export const ModelsPage = {
     userFilter() { this.showAllModels = false },
     communityFilter() { this.showAllModels = false },
     tab() { this.showAllModels = false },
+    bigView() { this.showAllModels = false },
     pairableFilter() { this.showAllModels = false },
     search() { this.showAllModels = false },
     "status.downloading"(value) { if (value) this.failureDismissed = false },
@@ -660,7 +710,7 @@ export const ModelsPage = {
       if (!update.data && this.status.jetlink) this.status = { ...this.status, jetlink: { ...this.status.jetlink, active: false, state: "unavailable" } }
       if (update.data) {
         const p = update.data
-        this.models = p.models
+        this.models = [...p.models, ...(Array.isArray(p.jetsonModels) ? p.jetsonModels.filter(m => m && typeof m.value === "string" && typeof m.label === "string") : [])]
         this.currentModel = p.currentModel || ""
         this.activeSmallModel = p.activeSmallModel || ""
         this.activeBigModel = p.activeBigModel || ""
@@ -754,8 +804,11 @@ export const ModelsPage = {
       return roles
     },
     activeButtonLabel(model) {
+      if (this.status.jetlinkBig === true && model.value === this.activeBigModel) return "Active on Jetson"
       return this.activeRoles(model).join(" · ") || "Active"
     },
+    jetsonView(model) { return !!model?.jetson },
+    setBigView(value) { this.bigView = saveBigView(value) },
     pairRoles(model) {
       const pair = this.lab?.configuration
       if (!pair) return []
@@ -804,7 +857,7 @@ export const ModelsPage = {
       const emoji = label.search(/\p{Extended_Pictographic}/u)
       return emoji < 0 ? [label, ""] : [label.slice(0, emoji), label.slice(emoji)]
     },
-    hardwareLabel, hardwareTag, fileSizeText, releasedText, modelFacts,
+    hardwareLabel, hardwareTag, hardwareText, jetsonStatus, fileSizeText, releasedText, modelFacts,
     // "active" while this model downloads, "queued" while Download Missing works through the rest
     downloadStage(model) {
       if (!this.status.downloading) return ""
@@ -1050,6 +1103,15 @@ export const ModelsPage = {
                   <span class="gx-model-tabs__long">{{ t.long }}</span><span class="gx-model-tabs__short">{{ t.short }}</span> <span class="gx-model-tabs__count">{{ t.count }}</span>
                 </label>
               </div>
+              <div v-if="libraryTab === 'gpu'" class="gx-model-big">
+                <div class="gx-guided__segmented gx-model-tabs gx-segmented gx-segmented--wrap" role="radiogroup" aria-label="Big model hardware">
+                  <label v-for="t in bigTabs" :key="t.id" class="gx-btn gx-btn--tonal gx-guided__choice">
+                    <input class="gx-sr-only" type="radio" name="gx-model-big" :checked="bigTab === t.id" @change="setBigView(t.id)">
+                    <span>{{ t.label }}</span> <span class="gx-model-tabs__count">{{ t.count }}</span>
+                  </label>
+                </div>
+                <p v-if="bigNote" class="gx-model-reason">{{ bigNote }}</p>
+              </div>
               <div class="gx-settings-tabs gx-model-filters gx-segmented gx-segmented--wrap" role="group" aria-label="Sort and filter models">
                 <GalaxySelect class="gx-field gx-model-sort" aria-label="Sort models" :value="sortMode" @change="sortMode = $event.target.value">
                   <option value="release_date">Newest first</option>
@@ -1078,7 +1140,7 @@ export const ModelsPage = {
                       <button v-if="isPolaris(m)" type="button" class="gx-icon-btn gx-model-about" aria-label="About Polaris models" title="About Polaris models" @click="polarisAbout = true"><i class="bi bi-question-circle" aria-hidden="true"></i></button>
                     </div>
                     <div class="gx-model-item__meta">
-                      <span class="gx-model-item__hw" :class="{'gx-model-item__hw--gpu': m.requiresGpu}" :title="hardwareTag(m).title || null"><i aria-hidden="true" class="bi" :class="m.requiresGpu ? 'bi-gpu-card' : 'bi-cpu'"></i> {{ m.requiresGpu ? 'External' : 'On-device' }}</span>
+                      <span class="gx-model-item__hw" :class="{'gx-model-item__hw--gpu': m.requiresGpu}" :title="hardwareTag(m).title || null"><i aria-hidden="true" class="bi" :class="m.requiresGpu ? 'bi-gpu-card' : 'bi-cpu'"></i> {{ hardwareText(m) }}</span>
                       <span v-if="m.builtin" class="gx-model-specs"><span class="gx-model-spec">Built-in</span></span>
                     </div>
                     <div class="gx-model-item__tagstrip">
@@ -1110,7 +1172,7 @@ export const ModelsPage = {
                         </button>
                       </span>
                       <span class="gx-model-item__icon-slot">
-                        <button type="button" class="gx-icon-btn" :disabled="!actionAvailable(m.userFavorite ? 'unfavorite' : 'favorite', m)" :aria-label="(m.userFavorite ? 'Remove from your favorites: ' : 'Add to your favorites: ') + m.label" :title="m.userFavorite ? 'Remove from your favorites' : 'Add to your favorites'" @click="runAction(m.userFavorite ? 'unfavorite' : 'favorite', m)">
+                        <button v-if="!m.jetsonOnly" type="button" class="gx-icon-btn" :disabled="!actionAvailable(m.userFavorite ? 'unfavorite' : 'favorite', m)" :aria-label="(m.userFavorite ? 'Remove from your favorites: ' : 'Add to your favorites: ') + m.label" :title="m.userFavorite ? 'Remove from your favorites' : 'Add to your favorites'" @click="runAction(m.userFavorite ? 'unfavorite' : 'favorite', m)">
                           <i aria-hidden="true" class="bi" :class="m.userFavorite ? 'bi-star-fill' : 'bi-star'"></i>
                         </button>
                       </span>
@@ -1174,11 +1236,12 @@ export const ModelsPage = {
                     <span v-if="pairableFilter && isPairable(m)" class="gx-model-tag gx-model-tag--pair gx-pill" title="An eGPU variant is published, so this model can be part of a model pair"><i aria-hidden="true" class="bi bi-bezier2"></i> Pairable</span>
                   </div>
                   <div class="gx-model-item__meta">
-                    <span class="gx-model-item__hw" :class="{'gx-model-item__hw--gpu': m.requiresGpu}" :title="hardwareTag(m).title || null"><i aria-hidden="true" class="bi" :class="m.requiresGpu ? 'bi-gpu-card' : 'bi-cpu'"></i> {{ m.requiresGpu ? 'External' : 'On-device' }}</span>
+                    <span class="gx-model-item__hw" :class="{'gx-model-item__hw--gpu': m.requiresGpu}" :title="hardwareTag(m).title || null"><i aria-hidden="true" class="bi" :class="m.requiresGpu ? 'bi-gpu-card' : 'bi-cpu'"></i> {{ hardwareText(m) }}</span>
                     <span v-if="m.builtin" class="gx-model-specs"><span class="gx-model-spec">Built-in</span></span>
                   </div>
-                  <p v-if="m.unavailableReason && !downloadStage(m) && !(rowState(m) === 'available' && m.downloadAvailable && m.unavailableReason === 'Download required')" class="gx-model-reason gx-model-card__reason">{{ m.unavailableReason }}</p>
-                  <div v-if="status.randomizer || m.blacklisted" class="gx-model-random" :class="{disabled: !actionAvailable(m.blacklisted ? 'include' : 'exclude', m)}">
+                  <p v-if="jetsonView(m)" class="gx-model-reason gx-model-card__reason">{{ jetsonStatus(m) }}</p>
+                  <p v-if="m.unavailableReason && !jetsonView(m) && !downloadStage(m) && !(rowState(m) === 'available' && m.downloadAvailable && m.unavailableReason === 'Download required')" class="gx-model-reason gx-model-card__reason">{{ m.unavailableReason }}</p>
+                  <div v-if="(status.randomizer || m.blacklisted) && !m.jetsonOnly" class="gx-model-random" :class="{disabled: !actionAvailable(m.blacklisted ? 'include' : 'exclude', m)}">
                     <span class="gx-row__label">Include in Randomizer</span>
                     <label class="gx-switch"><input type="checkbox" role="switch" :aria-label="'Include ' + m.label + ' in Randomizer'" :checked="!m.blacklisted" :disabled="!actionAvailable(m.blacklisted ? 'include' : 'exclude', m)"
                       @change="$event.target.checked=!m.blacklisted; runAction(m.blacklisted ? 'include' : 'exclude', m)"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label>
@@ -1193,16 +1256,17 @@ export const ModelsPage = {
                     </div>
                     <button v-else-if="downloadStage(m) === 'queued'" type="button" class="gx-btn gx-btn--tonal" disabled><i aria-hidden="true" class="bi bi-hourglass-split"></i> Waiting in the queue</button>
                     <button v-else-if="rowState(m) === 'active'" type="button" class="gx-btn gx-btn--tonal gx-model-item__active-btn" disabled><i aria-hidden="true" class="bi bi-check-lg"></i> {{ activeButtonLabel(m) }}</button>
+                    <button v-else-if="jetsonView(m)" type="button" class="gx-btn" :disabled="!actionAvailable('select-big', m)" :title="status.jetlinkBig ? null : 'Turn on Jetlink to use this on a Jetson'" @click="runAction('select-big', m)"><i aria-hidden="true" class="bi bi-play-fill"></i> Use on Jetson</button>
                     <button v-else-if="m.installed" type="button" class="gx-btn" :disabled="!actionAvailable(m.requiresGpu ? 'select-big' : 'select-small', m)" @click="runAction(m.requiresGpu ? 'select-big' : 'select-small', m)"><i aria-hidden="true" class="bi bi-play-fill"></i> Set Active {{ m.requiresGpu ? 'Big' : 'Small' }}</button>
                     <button v-else-if="m.downloadAvailable" type="button" class="gx-btn gx-btn--tonal" :disabled="!actionAvailable('download', m)" :aria-label="'Download ' + m.label" @click="runAction('download', m)"><i aria-hidden="true" class="bi bi-download"></i> Download · {{ fileSizeText(m) }}</button>
                     <button v-else type="button" class="gx-btn gx-btn--tonal" disabled>Not available yet</button>
                   </div>
                   <div class="gx-model-item__icons">
                     <span class="gx-model-item__icon-slot">
-                      <button v-if="m.installed && !m.builtin" type="button" class="gx-icon-btn gx-text-danger" :disabled="!actionAvailable('delete', m)" :aria-label="'Delete files for ' + m.label" :title="'Delete files for ' + m.label" @click="runAction('delete', m)"><i aria-hidden="true" class="bi bi-trash"></i></button>
+                      <button v-if="m.installed && !m.builtin && !jetsonView(m)" type="button" class="gx-icon-btn gx-text-danger" :disabled="!actionAvailable('delete', m)" :aria-label="'Delete files for ' + m.label" :title="'Delete files for ' + m.label" @click="runAction('delete', m)"><i aria-hidden="true" class="bi bi-trash"></i></button>
                     </span>
                     <span class="gx-model-item__icon-slot">
-                      <button type="button" class="gx-icon-btn" :disabled="!actionAvailable(m.userFavorite ? 'unfavorite' : 'favorite', m)" :aria-label="(m.userFavorite ? 'Remove from your favorites: ' : 'Add to your favorites: ') + m.label" :title="m.userFavorite ? 'Remove from your favorites' : 'Add to your favorites'" @click="runAction(m.userFavorite ? 'unfavorite' : 'favorite', m)">
+                      <button v-if="!m.jetsonOnly" type="button" class="gx-icon-btn" :disabled="!actionAvailable(m.userFavorite ? 'unfavorite' : 'favorite', m)" :aria-label="(m.userFavorite ? 'Remove from your favorites: ' : 'Add to your favorites: ') + m.label" :title="m.userFavorite ? 'Remove from your favorites' : 'Add to your favorites'" @click="runAction(m.userFavorite ? 'unfavorite' : 'favorite', m)">
                         <i aria-hidden="true" class="bi" :class="m.userFavorite ? 'bi-star-fill' : 'bi-star'"></i>
                       </button>
                     </span>

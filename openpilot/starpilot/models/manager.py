@@ -21,6 +21,7 @@ import uuid
 from collections.abc import Callable
 from urllib.request import urlopen
 
+from openpilot.starpilot.models.jetlink_catalog import JetlinkCatalog
 from openpilot.starpilot.models.chronos_plan import CHRONOS_FORMAT, CHRONOS_RELEASES, ROAD_CONTEXT_FORMAT, WARP_PART_SIZES
 from openpilot.starpilot.models.catalog import (
   ARTIFACT_ABI, BUNDLED_CURRENT, BY_ID, CATALOG_PATH, COMPILER_REVISION, DEFAULT_SMALL, DEFAULT_SMALL_SHA256,
@@ -286,20 +287,11 @@ def verified_artifact(model_id: str, entries: dict[str, dict], root: Path = ROOT
     return None
 
 
-def onnx_sha256(row: dict) -> str | None:
-  """The ONNX a big model was built from, by the hash the catalog gives it: what Jetlink runs. None without one."""
-  digests = row.get("source_sha256")
-  if not isinstance(digests, dict) or len(digests) != 1:
-    return None
-  digest = next(iter(digests.values()))
-  return digest if isinstance(digest, str) and SHA.fullmatch(digest) else None
-
-
-def jetlink_active_big(entries: dict[str, dict], pick: dict | None) -> tuple[str, str]:
-  """Active Big while Jetlink runs the big model: the model whose ONNX Jetlink was told to run, and what none
-  means, the Jetlink app's choice, named when it is one StarPilot does not list."""
+def jetlink_active_big(listed: list[dict], pick: dict | None) -> tuple[str, str]:
+  """Active Big while Jetlink runs the big model: the Jetlink model it was told to run, and what none means,
+  the Jetlink app's choice, named when it is one the comma's Jetlink list does not have."""
   sha = pick["sha256"] if pick else None
-  mid = next((mid for mid, row in entries.items() if row.get("uses_external_gpu") and onnx_sha256(row) == sha), "") if sha else ""
+  mid = next((m["id"] for m in listed if m["sha256"] == sha), "") if sha else ""
   name = pick.get("displayName") if pick and not mid else None
   return mid, f"{name} · from the Jetlink app" if isinstance(name, str) and name else "Jetlink app's choice"
 
@@ -384,6 +376,7 @@ class ModelManager:
     self.refresh_catalog = refresh_catalog
     self.last_refresh_attempt: float | None = None
     self.jetlink = jetlink
+    self.jetlink_catalog = JetlinkCatalog(root)
     self.parked = parked or (lambda: False)
     self.download_allowed = download_allowed
     if gpu_present is None:
@@ -660,7 +653,15 @@ class ModelManager:
       jetlink = owner.snapshot()
       # with Jetlink running the big model, Active Big is its choice: a model whose ONNX the catalog names
       jetlink_big = owner.chooses_big(jetlink)
-      active_big, big_none = (jetlink_active_big(entries, owner.pick()) if jetlink_big else
+      listed = self.jetlink_catalog.models()
+      built = getattr(owner, "built_sha256", lambda: None)()
+
+      def jetson(found):
+        where = ("jetson" if found["sha256"] == built else
+                 "comma" if self.jetlink_catalog.on_comma(found["sha256"], found["size"]) else "download")
+        return {"sha256": found["sha256"], "size": found["size"], "where": where}
+
+      active_big, big_none = (jetlink_active_big(listed, owner.pick()) if jetlink_big else
                               (prefs["big"], "None — always use Active Small"))
       models = []
       for mid, row in entries.items():
@@ -674,13 +675,20 @@ class ModelManager:
                        "installed": installed, "checking": checking,
                        "builtin": mid == DEFAULT_SMALL,
                        "requiresGpu": requires_gpu, "gpuAvailable": gpu or not requires_gpu, "small": not requires_gpu,
-                       "selectable": onnx_sha256(row) is not None if requires_gpu and jetlink_big else installed,
+                       "chestnut": requires_gpu,
+                       "selectable": False if requires_gpu and jetlink_big else installed,
                        "downloadAvailable": published, "artifactSize": row.get("artifact_size", 0),
                        "unavailableReason": "" if installed else "Checking artifact" if checking else
                        "Download required" if published else f"{GENERATION} download not published"})
       count = sum(bool(row["installed"]) for row in models)
+      jetson_models = [{"value": m["id"], "label": m["name"], "version": "", "series": "", "released": m["released"],
+                  "communityFavorite": False, "upstreamMaster": False, "userFavorite": False, "blacklisted": False,
+                  "installed": False, "checking": False, "builtin": False, "requiresGpu": True, "gpuAvailable": gpu,
+                  "small": False, "chestnut": False, "jetson": jetson(m), "jetsonOnly": True, "selectable": jetlink_big,
+                  "downloadAvailable": False, "deletable": False, "artifactSize": 0, "unavailableReason": ""} for m in listed]
       return {"schemaVersion": 1, "models": models, "activeSmallModel": prefs["small"], "activeBigModel": active_big,
               "jetlinkBig": jetlink_big, "bigNoneLabel": big_none, "laboratory": configuration(self.root),
+              "bigTarget": "chestnut" if gpu else "jetlink" if jetlink_big else "none", "jetsonModels": jetson_models,
               "currentModel": prefs["big"] if gpu and prefs["big"] else prefs["small"], "userFavorites": prefs["userFavorites"],
               "sortMode": prefs["sortMode"], "randomizer": prefs["randomizer"], "blacklistedModels": prefs["blacklistedModels"],
               "summary": {"total": len(models), "installed": count, "missing": len(models)-count},
@@ -812,14 +820,16 @@ class ModelManager:
         if preferences(self.root)["randomizer"]:
           raise ModelError("Turn Model Randomizer off before choosing a model")
         mid, profile, entries = payload["model"], payload["profile"], catalog(self.root)
-        # Jetlink runs a big model's ONNX, so it needs no download here, only the catalog's hash for it
+        # Jetlink runs a model from its own list, so it needs no download here
         jetlink = profile == "big" and self.jetlink_owner().chooses_big()
+        listed = {m["id"]: m for m in self.jetlink_catalog.models()} if jetlink else {}
         if mid != BUNDLED_CURRENT and not (profile == "big" and mid == ""):
-          if mid not in entries or entries[mid].get("uses_external_gpu", False) != (profile == "big"):
+          if jetlink and mid in listed:
+            pass
+          elif mid not in entries or entries[mid].get("uses_external_gpu", False) != (profile == "big"):
             raise ModelError("Model does not match the selected hardware profile")
-          if jetlink:
-            if onnx_sha256(entries[mid]) is None:
-              raise ModelError("Jetlink cannot run this model yet: its catalog entry names no ONNX")
+          elif jetlink:
+            raise ModelError("Jetlink runs models from its own list; choose one under Jetson")
           elif not self._installed(mid, entries):
             raise ModelError("Download and verify this model first")
         with state_lock(self.root):
@@ -833,8 +843,8 @@ class ModelManager:
             raise ModelError("Wait for the model download to finish before selecting a model")
           if jetlink:
             # Chestnut's choice stays as it was; none leaves the model to the Jetlink app
-            row = entries.get(mid, {})
-            self.jetlink_owner().choose(onnx_sha256(row), row.get("name", ""))
+            found = listed.get(mid)
+            self.jetlink_owner().choose(found["sha256"] if found else None, found["name"] if found else "", found["ref"] if found else None)
             return {"message": "Model selected for Jetlink"}
           saved[profile] = mid
           atomic_json(self.root / "preferences.json", saved)

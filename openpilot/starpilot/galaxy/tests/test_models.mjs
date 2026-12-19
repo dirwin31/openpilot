@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { ModelStatusFeed, ModelManagerFeed, ModelsPage, modelActionAllowed, fitsModelProfile, formatRate, formatEta, describeProgress } from "../web/js/models.js"
+import { ModelStatusFeed, ModelManagerFeed, ModelsPage, modelActionAllowed, fitsModelProfile, formatRate, formatEta, describeProgress, hardwareText, jetsonStatus } from "../web/js/models.js"
 
 assert.equal((ModelsPage.template.match(/v-if="m\.upstreamMaster === true"[^>]*>Upstream Master</g) || []).length, 2)
 
@@ -286,6 +286,26 @@ assert.deepEqual(ModelsPage.computed.sorted.call(view).map(m => m.value), ['b'])
 assert.deepEqual(ModelsPage.computed.sorted.call({ ...view, libraryTab: 'comma' }).map(m => m.value), ['a'])
 assert.deepEqual(ModelsPage.computed.sorted.call({ ...view, libraryTab: 'both' }).map(m => m.value), ['a', 'b'])
 assert.equal(modelActionAllowed(managerPayload, 'setup'), false)
+
+// big models split by hardware: Chestnut builds and models a Jetson can run, both always listed
+const jet = { sha256: 'e'.repeat(64), size: 766e6, where: 'download' }
+const bigModels = [{ value: 'small', label: 'Small', requiresGpu: false },
+  { value: 'impala', label: 'Impala', requiresGpu: true, chestnut: true },
+  { value: 'chestnut', label: 'Chestnut only', requiresGpu: true, chestnut: true },
+  { value: 'jetlink:1', label: 'Impala Model', requiresGpu: true, chestnut: false, jetson: jet, jetsonOnly: true }]
+const bigView = { ...view, models: bigModels, libraryTab: 'gpu' }
+assert.deepEqual(ModelsPage.computed.sorted.call({ ...bigView, bigTab: 'chestnut' }).map(m => m.value), ['chestnut', 'impala'])
+assert.deepEqual(ModelsPage.computed.sorted.call({ ...bigView, bigTab: 'jetson' }).map(m => m.value), ['jetlink:1'])
+assert.deepEqual(ModelsPage.computed.bigTabs.call({ models: bigModels }).map(t => [t.id, t.count]), [['chestnut', 2], ['jetson', 1]])
+assert.equal(ModelsPage.computed.bigTab.call({ bigView: '', status: { bigTarget: 'jetlink' } }), 'jetson')
+assert.equal(ModelsPage.computed.bigTab.call({ bigView: '', status: { bigTarget: 'none' } }), 'chestnut')
+assert.equal(ModelsPage.computed.bigTab.call({ bigView: 'chestnut', status: { bigTarget: 'jetlink' } }), 'chestnut')
+assert.deepEqual(bigModels.map(hardwareText), ['On-device', 'Chestnut', 'Chestnut', 'Jetson'])
+assert.equal(jetsonStatus({ jetson: jet }), "Downloads 766.0 MB if the Jetson doesn't have it")
+assert.equal(jetsonStatus({ jetson: { ...jet, where: 'comma' } }), 'Already on the comma')
+assert.equal(jetsonStatus({ jetson: { ...jet, where: 'jetson' } }), 'Built on the Jetson')
+assert.deepEqual(bigModels.map(m => ModelsPage.methods.jetsonView(m)), [false, false, false, true])
+assert.match(ModelsPage.computed.bigNote.call({ libraryTab: 'gpu', bigTab: 'jetson', models: bigModels.slice(0, 3), status: {} }), /isn't on the comma yet/)
 
 // download progress: bytes when the backend sends them, the old text line otherwise
 assert.equal(formatRate(6.4e6), '6.4 MB/s')
