@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { ModelStatusFeed, ModelManagerFeed, ModelsPage, modelActionAllowed, fitsModelProfile, formatRate, formatEta, describeProgress, hardwareText, jetsonStatus } from "../web/js/models.js"
+import { ModelStatusFeed, ModelManagerFeed, ModelsPage, modelActionAllowed, fitsModelProfile, formatRate, formatEta, describeProgress, hardwareText, hardwareIcon, jetsonStatus, jetsonButtonText, jetsonProgress } from "../web/js/models.js"
 
 assert.equal((ModelsPage.template.match(/v-if="m\.upstreamMaster === true"[^>]*>Upstream Master</g) || []).length, 2)
 
@@ -301,7 +301,17 @@ assert.equal(ModelsPage.computed.bigTab.call({ bigView: '', status: { bigTarget:
 assert.equal(ModelsPage.computed.bigTab.call({ bigView: '', status: { bigTarget: 'none' } }), 'chestnut')
 assert.equal(ModelsPage.computed.bigTab.call({ bigView: 'chestnut', status: { bigTarget: 'jetlink' } }), 'chestnut')
 assert.deepEqual(bigModels.map(hardwareText), ['On-device', 'Chestnut', 'Chestnut', 'Jetson'])
-assert.equal(jetsonStatus({ jetson: jet }), "Downloads 766.0 MB if the Jetson doesn't have it")
+assert.equal(jetsonButtonText({ jetson: jet }), 'Use on Jetson · 766.0 MB')
+assert.equal(jetsonButtonText({ jetson: { ...jet, where: 'jetson' } }), 'Use on Jetson')
+assert.deepEqual(jetsonProgress({ code: 'upload', frac: 0.25, args: { got_mb: 191, total_mb: 766 } }), { percent: 25, label: 'Sending to Jetson · 25%', title: '191 of 766 MB' })
+assert.deepEqual(jetsonProgress({ code: 'downloading', frac: 0.5, args: { got_mb: 383, total_mb: 766 } }), { percent: 50, label: 'Downloading · 50%', title: '383 of 766 MB' })
+assert.deepEqual(jetsonProgress({ code: 'build', frac: 0.4, msg: 'about 2 min left' }), { percent: 40, label: 'Building · about 2 min left', title: 'about 2 min left' })
+assert.equal(jetsonProgress({ code: 'engine_ready', frac: 1 }), null)
+assert.equal(jetsonProgress(null), null)
+const moving = { status: { jetlinkBig: true, jetlink: { progressDetail: { code: 'upload', frac: 0.1 } } }, activeBigModel: 'jetlink:1' }
+assert.equal(ModelsPage.methods.jetsonMoving.call(moving, { value: 'jetlink:1', jetson: jet }).label, 'Sending to Jetson · 10%')
+assert.equal(ModelsPage.methods.jetsonMoving.call(moving, { value: 'jetlink:2', jetson: jet }), null)
+assert.deepEqual(bigModels.map(hardwareIcon), ['bi-cpu', 'bi-gpu-card', 'bi-gpu-card', 'bi-motherboard'])
 assert.equal(jetsonStatus({ jetson: { ...jet, where: 'comma' } }), 'Already on the comma')
 assert.equal(jetsonStatus({ jetson: { ...jet, where: 'jetson' } }), 'Built on the Jetson')
 assert.deepEqual(bigModels.map(m => ModelsPage.methods.jetsonView(m)), [false, false, false, true])
@@ -573,3 +583,19 @@ for (const key of ["sortMode", "userFilter", "communityFilter", "tab", "pairable
 }
 assert.match(ModelsPage.template, /v-for="m in visibleModels"/)
 assert.match(ModelsPage.template, /:aria-expanded="showAllModels"/)
+
+{
+  const jetsonFeed = managerFixture()
+  const jetRow = { value: 'jetlink:1', label: 'Lebowski', requiresGpu: true, jetsonOnly: true, jetson: { sha256: 'a'.repeat(64), size: 1, where: 'download' } }
+  jetsonFeed.manager.start()
+  await jetsonFeed.reply(0, { ...managerPayload, jetsonModels: [jetRow], userFavorites: ['kept'] })
+  const favorite = jetsonFeed.manager.action('favorite', jetRow)
+  const sent = jetsonFeed.requests.find(r => r.url === './api/models/preferences')
+  assert.ok(sent, 'a Jetson row reaches the comma')
+  assert.deepEqual(JSON.parse(sent.options.body).userFavorites, ['kept', 'jetlink:1'])
+  sent.resolve({ ok: true, status: 200, json: async () => ({ message: 'saved' }) })
+  await flush()
+  jetsonFeed.manager.stop?.()
+  void favorite
+}
+console.log('Jetson rows reach the comma')

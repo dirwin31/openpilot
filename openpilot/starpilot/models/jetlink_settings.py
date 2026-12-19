@@ -69,6 +69,7 @@ class JetlinkSettings:
             "activeArtifactSha256": status.running_sha256 if active else None,
             "activeCheckpoint": status.running_checkpoint if active else None,
             "state": state, "reason": reason, "progress": str(progress.get("msg", "")),
+            "progressDetail": {k: progress[k] for k in ("code", "frac", "msg", "args") if k in progress} or None,
             "model": status.model if status is not None else None,
             "transport": status.transport if status is not None else "USB",
             "chargePhone": params.get_bool("JetlinkChargePhone")}

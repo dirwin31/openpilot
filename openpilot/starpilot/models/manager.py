@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Callable
 from urllib.request import urlopen
 
-from openpilot.starpilot.models.jetlink_catalog import JetlinkCatalog
+from openpilot.starpilot.models.jetlink_catalog import JetlinkCatalog, catalog_versions, name_key
 from openpilot.starpilot.models.chronos_plan import CHRONOS_FORMAT, CHRONOS_RELEASES, ROAD_CONTEXT_FORMAT, WARP_PART_SIZES
 from openpilot.starpilot.models.catalog import (
   ARTIFACT_ABI, BUNDLED_CURRENT, BY_ID, CATALOG_PATH, COMPILER_REVISION, DEFAULT_SMALL, DEFAULT_SMALL_SHA256,
@@ -226,6 +226,11 @@ def catalog(root: Path = ROOT) -> dict[str, dict]:
   return base
 
 
+def jetson_ids(root: Path) -> set[str]:
+  """The Jetson list's model ids, which can be favorites too."""
+  return {m["id"] for m in JetlinkCatalog(root).models()}
+
+
 def preferences(root: Path = ROOT) -> dict:
   default = {"small": DEFAULT_SMALL, "big": "", "userFavorites": [], "sortMode": "name",
              "randomizer": False, "blacklistedModels": []}
@@ -237,9 +242,11 @@ def preferences(root: Path = ROOT) -> dict:
       if isinstance(mid, str) and (mid == BUNDLED_CURRENT or (profile == "big" and mid == "") or (
           mid in entries and entries[mid].uses_external_gpu == (profile == "big"))):
         default[profile] = (DEFAULT_SMALL if profile == "small" else "") if mid == BUNDLED_CURRENT else mid
+    jetson = jetson_ids(root)
     for key in ("userFavorites", "blacklistedModels"):
       if isinstance(saved.get(key), list):
-        default[key] = list(dict.fromkeys(x for x in saved[key] if isinstance(x, str) and x in entries))
+        known = entries.keys() | jetson if key == "userFavorites" else entries
+        default[key] = list(dict.fromkeys(x for x in saved[key] if isinstance(x, str) and x in known))
     if type(saved.get("randomizer")) is bool:
       default["randomizer"] = saved["randomizer"]
     if saved.get("sortMode") in ("name", "date", "date_oldest", "community", "series", "favorites", "released"):
@@ -681,8 +688,14 @@ class ModelManager:
                        "unavailableReason": "" if installed else "Checking artifact" if checking else
                        "Download required" if published else f"{GENERATION} download not published"})
       count = sum(bool(row["installed"]) for row in models)
-      jetson_models = [{"value": m["id"], "label": m["name"], "version": "", "series": "", "released": m["released"],
-                  "communityFavorite": False, "upstreamMaster": False, "userFavorite": False, "blacklisted": False,
+      by_sha, by_name = catalog_versions(entries)
+
+      def version(m):
+        return by_sha.get(m["sha256"]) or by_name.get(name_key(m["name"])) or ""
+
+      jetson_models = [{"value": m["id"], "label": m["name"], "version": version(m), "series": "", "released": m["released"],
+                  "communityFavorite": False, "upstreamMaster": False, "blacklisted": False,
+                  "userFavorite": m["id"] in prefs["userFavorites"],
                   "installed": False, "checking": False, "builtin": False, "requiresGpu": True, "gpuAvailable": gpu,
                   "small": False, "chestnut": False, "jetson": jetson(m), "jetsonOnly": True, "selectable": jetlink_big,
                   "downloadAvailable": False, "deletable": False, "artifactSize": 0, "unavailableReason": ""} for m in listed]
@@ -739,10 +752,12 @@ class ModelManager:
       if action == "preferences":
         if not payload or set(payload) - {"userFavorites", "sortMode", "randomizer", "blacklistedModels"}:
           raise ModelError("Invalid model preferences")
+        jetson = {m["id"] for m in self.jetlink_catalog.models()}
         for key in ("userFavorites", "blacklistedModels"):
           values = payload.get(key, [])
-          if (not isinstance(values, list) or len(values) > len(model_entries(self.root)) or
-              any(not isinstance(x, str) or x not in model_entries(self.root) for x in values)):
+          known = model_entries(self.root).keys() | jetson if key == "userFavorites" else model_entries(self.root)
+          if (not isinstance(values, list) or len(values) > len(known) or
+              any(not isinstance(x, str) or x not in known for x in values)):
             raise ModelError("Unknown model preference")
         if "randomizer" in payload and type(payload["randomizer"]) is not bool:
           raise ModelError("Invalid randomizer preference")
