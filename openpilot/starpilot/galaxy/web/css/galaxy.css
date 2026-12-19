@@ -985,8 +985,12 @@
     .gx-back-btn { display: inline-flex; }
     .gx-appbar__search { flex: 1; min-width: 0; }
     .gx-status-pill { display: none; }
-    .gx-status-pill.gx-device-state { display: inline-flex; flex: none; width: 24px; height: 32px; padding: 0; justify-content: center; border: 0; background: none; }
+    .gx-status-pill.gx-device-state { display: inline-flex; flex: none; gap: 4px; min-width: 40px; min-height: 40px; padding: 0 6px; justify-content: center; border: 0; background: none; font-size: var(--fs-xs); }
     .gx-device-state__label { display: none; }
+    .gx-device-state__short { display: inline; }
+  }
+  @container galaxy-header (max-width: 360px) {
+    .gx-device-state__short { display: none; }
   }
   @container galaxy-header (max-width: 743px) {
     .gx-searchwrap { display: none; }
@@ -1877,6 +1881,8 @@
   .gx-boot--failed .gx-boot__orbit, .gx-boot [hidden] { display: none; }
   .gx-device-state__icon { color: var(--secondary); flex: none; }
   .gx-device-state__icon.is-stale { color: var(--text-muted); }
+  .gx-device-state__short { display: none; font-weight: var(--fw-medium); }
+  .gx-device-state.is-stale .gx-device-state__short { color: var(--text-muted); }
   .gx-route { grid-area: 1 / 1; align-self: start; width: 100%; min-width: 0; }
   .gx-route > *, .gx-settings__body > * { min-width: 0; max-width: 100%; }
   .gx-route .gx-card { min-width: 0; overflow-wrap: anywhere; }
