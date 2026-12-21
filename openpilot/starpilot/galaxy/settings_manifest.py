@@ -42,7 +42,14 @@ SETTINGS_SECTIONS: tuple[dict, ...] = (
     "label": "Visual (Display & UI)",
     "shortLabel": "Visual",
     "icon": "eye",
-    "pages": ("display", "appearance", "ui_layout", "favorites", "pip"),
+    "pages": ("display", "appearance", "ui_layout", "favorites"),
+  },
+  {
+    "id": "cameras",
+    "label": "Camera Settings",
+    "shortLabel": "Cameras",
+    "icon": "eye",
+    "pages": ("pip", "sentry", "vasm"),
   },
   {
     "id": "sounds",
@@ -70,7 +77,14 @@ SETTINGS_SECTIONS: tuple[dict, ...] = (
     "label": "Device & System",
     "shortLabel": "Device",
     "icon": "gear",
-    "pages": ("power", "data", "starport_options", "browser_preferences", "localization", "developer"),
+    "pages": ("power", "browser_preferences", "localization", "developer"),
+  },
+  {
+    "id": "connections",
+    "label": "Connections",
+    "shortLabel": "Connections",
+    "icon": "gear",
+    "pages": ("data", "starport_options"),
   },
 )
 

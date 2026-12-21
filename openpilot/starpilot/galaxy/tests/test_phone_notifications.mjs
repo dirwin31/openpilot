@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { compile } from '../web/vendor/vue/vue.esm-browser.js'
 import { OUTCOME_TEXT, PhoneNotifications, ago, validPhoneNotifications } from '../web/js/phone-notifications.js'
 import { StarPortPage } from '../web/js/starport.js'
-import { SettingsPage, SETTINGS_SECTIONS } from '../web/js/settings.js'
+import { CONTROL_CATEGORIES, SettingsPage, SETTINGS_SECTIONS } from '../web/js/settings.js'
 
 const app = { id: 'com.whatsapp', name: 'WhatsApp', source: 'android', messaging: true, allowed: true, chosen: false }
 const value = { enabled: true, hideWhileMoving: false, apps: [app] }
@@ -29,7 +29,7 @@ assert.ok(SettingsPage.components.PhoneNotifications === PhoneNotifications)
 assert.ok(SettingsPage.template.includes('<PhoneNotifications v-if="phoneOpen"'))
 const phone = SETTINGS_SECTIONS.find(section => section.id === 'phone')
 assert.equal(phone?.label, 'Phone')
-assert.equal(SETTINGS_SECTIONS.at(-1).id, 'device', 'Device & System stays the last section')
+assert.ok(CONTROL_CATEGORIES.find(item => item.id === 'phone')?.tools.includes('/starport/phone'), 'Phone is reachable from the Settings categories')
 assert.ok(!StarPortPage.components.PhoneNotifications && !StarPortPage.template.includes('<PhoneNotifications'))
 const phoneOpen = (initialPage, id) => SettingsPage.computed.phoneOpen.call({ initialPage, activeSection: { id } })
 assert.equal(phoneOpen('hub', 'phone'), true)

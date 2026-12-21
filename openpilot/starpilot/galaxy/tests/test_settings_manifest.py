@@ -74,7 +74,7 @@ class TestSettingsManifest(unittest.TestCase):
       and any(isinstance(t, ast.Name) and t.id in ("PAGES", "MAX_VIEWS", "TTL", "CAR_CONTROL_SECTIONS") for t in node.targets)
     ]
     gateway = next(node for node in source.body if isinstance(node, ast.ClassDef) and node.name == "SettingsGateway")
-    page_fn = next(node for node in gateway.body if isinstance(node, ast.FunctionDef) and node.name == "page")
+    page_fn = next(node for node in gateway.body if isinstance(node, ast.FunctionDef) and node.name == "_render_page")
     namespace: dict[str, Any] = {
       "hashlib": hashlib,
       "secrets": secrets,
@@ -114,15 +114,16 @@ class TestSettingsManifest(unittest.TestCase):
       lock=threading.Lock(),
       clock=lambda: 100.0,
       _clean=lambda: None,
-      _context=lambda _page: SimpleNamespace(cp=SimpleNamespace(carFingerprint="TESLA_MODEL_Y"), cp_raw=b"cp"),
+      _read_context=lambda: SimpleNamespace(cp=SimpleNamespace(carFingerprint="TESLA_MODEL_Y"), cp_raw=b"cp"),
       _state=lambda page, _ctx: states[page],
+      _child_pages=lambda _ctx: {},
       _state_marks=lambda page, _ctx: (states[page], frozenset(), {}, False, frozenset()),
     )
-    result = namespace["page"](owner, "hub", "session", b"generation")
+    result = namespace["_render_page"](owner, "hub", "session", b"generation")
     self.assertIn("manifest", result)
     self.assertEqual(result["manifest"]["version"], 1)
     sec_ids = [sec["id"] for sec in result["manifest"]["sections"]]
-    self.assertEqual(sec_ids, ["lateral", "longitudinal", "wheel", "visual", "sounds", "vehicle", "device"])
+    self.assertEqual(sec_ids, ["lateral", "longitudinal", "wheel", "visual", "cameras", "sounds", "vehicle", "device", "connections"])
     self.assertIn("power", result["pageLevels"])
     self.assertIn("sounds", result["pageLevels"])
 
