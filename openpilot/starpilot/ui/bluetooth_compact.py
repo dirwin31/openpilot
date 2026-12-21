@@ -434,6 +434,7 @@ class BluetoothCompact(NavScroller):
     action.set_click_callback(lambda: self._request("disconnect" if connected else "connect", address=address,
                                                     return_to_root=True))
     action.set_enabled(self._ready)
+    action.disabled_reason = lambda: bluetooth_reason(self)
     cards.append(action)
     pan = (self.status or {}).get("pan")
     pan_selected = bool(pan and pan.get("enabled") and pan.get("address") == address)
@@ -442,16 +443,19 @@ class BluetoothCompact(NavScroller):
       hotspot.set_click_callback(lambda a=address, sel=pan_selected: self._request(
         "pan_disable" if sel else "pan_enable", address=None if sel else a))
       hotspot.set_enabled(lambda sel=pan_selected: self._ready() and (sel or bool(self.status and self.status.get("parked"))))
+      hotspot.disabled_reason = lambda: bluetooth_reason(self) if not self._ready() else OFFROAD
       cards.append(hotspot)
       if pan_selected and pan and pan.get("state") in ("waiting_phone", "error"):
         retry = BigButton("retry hotspot", "reconnect personal hotspot")
         retry.set_click_callback(lambda: self._request("pan_retry"))
         retry.set_enabled(self._ready)
+        retry.disabled_reason = lambda: bluetooth_reason(self)
         cards.append(retry)
     forget = BigButton("forget device", "remove saved device")
     forget.set_click_callback(lambda: gui_app.push_widget(BigConfirmationDialog(
       "forget device", self.icon, lambda: self._forget(address), red=True)))
     forget.set_enabled(self._ready)
+    forget.disabled_reason = lambda: bluetooth_reason(self)
     cards.append(forget)
     self.device_page._scroller.items.clear()
     self.device_page._scroller.add_widgets(cards)

@@ -542,18 +542,6 @@ void main() {
 
 # ---------------------------------------------------------------- overlay
 
-def downsample_guidance(route: np.ndarray, height: int, width: int) -> np.ndarray:
-  factor = GUIDANCE_SUPERSAMPLE
-  blocks = route.reshape(height, factor, width, factor, 4)
-  if factor != 2:
-    return blocks.mean(axis=(1, 3), dtype=np.float32)
-  # Summing pairs of RGBA8 pixels in uint16 is exact, including fully opaque white.
-  rows = np.add(blocks[:, 0], blocks[:, 1], dtype=np.uint16)
-  result = np.add(rows[:, :, 0], rows[:, :, 1], dtype=np.float32)
-  result *= .25
-  return result
-
-
 class MapOverlay:
   """Owns two canvases (front/back), a widget texture and the mask shader."""
 

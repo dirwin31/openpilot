@@ -42,7 +42,7 @@ export const ONROAD_LAYOUT_TEMPLATE = `
           <button class="gx-btn gx-btn--tonal" :aria-pressed="!projection" :disabled="!!state.drag" @click="$emit('target', commaTarget)">Comma</button>
           <button class="gx-btn gx-btn--tonal" :aria-pressed="projection" :disabled="!!state.drag" @click="$emit('target', split ? 'projection-phone' : 'projection')">StarPort</button>
         </nav>
-        <nav v-if="showArrangement" class="gx-layout__tabs gx-layout__segment" aria-label="Screen arrangement">
+        <nav v-if="showArrangement" class="gx-layout__tabs gx-layout__segment gx-segmented" aria-label="Screen arrangement">
           <button class="gx-btn gx-btn--tonal" :aria-pressed="!split" :disabled="!!state.drag" @click="$emit('target', projection ? 'projection' : 'device')">Full screen</button>
           <button class="gx-btn gx-btn--tonal" :aria-pressed="split" :disabled="!!state.drag" @click="$emit('target', projection ? 'projection-phone' : 'device-phone')"><i class="bi bi-phone" aria-hidden="true"></i> With phone screen</button>
         </nav>
