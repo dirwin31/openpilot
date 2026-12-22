@@ -514,7 +514,7 @@ class PiPRenderer:
 
       def draw(rect=rect, crop=crop, warning=warning, gain=gain, saturation=saturation, pixels=pixels, side=side):
         if pixels is not None:
-          self._draw_pixels(pixels, rect, warning)
+          self._draw_pixels(pixels, rect, warning, side)
         elif software:
           self._draw_software(frame, rect, crop, invert, warning, gain, saturation, side, highlight)
         else:
@@ -561,7 +561,7 @@ class PiPRenderer:
       self._stats["cached"] += 1
       pixels = cached[1]
     self._log_stats(width, height)
-    self._draw_pixels(pixels, rect, warning)
+    self._draw_pixels(pixels, rect, warning, side)
 
   def _software_pixels(self, frame, rect, crop, invert, gain, saturation, side, highlight):
     width, height = round(rect.width), round(rect.height)
@@ -579,7 +579,7 @@ class PiPRenderer:
       return pixels
     return cached[1]
 
-  def _draw_pixels(self, pixels, rect, warning):
+  def _draw_pixels(self, pixels, rect, warning, side):
     height, width = pixels.shape[:2]
     target = rl.Rectangle(rect.x, rect.y, rect.width, rect.height)
     sink = getattr(self, 'projection_sink', None)
