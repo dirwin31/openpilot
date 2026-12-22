@@ -5,7 +5,6 @@ import { haptic } from './haptics.js'
 // `title` names the settings page in view for the breadcrumb, including one opened in place.
 export const categoryBar = reactive({ page: null, title: null })
 
-const STEP_ZONE = 1 / 3 // Share of the wheel at each end where a tap steps instead of opening the list.
 const TAP_TRAVEL = 5
 const DRAG_TRAVEL = 7
 const FLICK_TRAVEL = 24
@@ -125,7 +124,7 @@ export const ControlsCategorySelector = {
       this.open = !this.open
       if (this.open) { this.highlighted = this.selectedIndex; this.revealHighlighted(); this.$nextTick(() => this.$refs.list?.focus()) }
     },
-    // Keyboards and screen readers click an item; touches and the mouse use the zones in pointerUp.
+    // Keyboards and screen readers click an item; touches and the mouse go through pointerUp.
     activate(item) {
       if (this.disabled) return
       if (this.mode === 'idle' && item.slot === this.centerSlot) this.toggle()
@@ -145,7 +144,9 @@ export const ControlsCategorySelector = {
       if (caught) { this.open = false; this.focusOnCommit = false }
       this.suppressClick = true
       const { left, width } = event.currentTarget.getBoundingClientRect()
-      const at = (event.clientX - left) / width
+      const reach = Math.max(1, Math.floor(width / 2 / this.stepSize))
+      const chevron = !!event.target?.closest?.('.gx-category-picker__chevron')
+      const offset = chevron ? 0 : Math.round((event.clientX - left - width / 2) / this.stepSize)
       this.gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, position: this.position, target,
         zone: at < STEP_ZONE ? -1 : at > 1 - STEP_ZONE ? 1 : 0,
         axis: '', travel: 0, flicked: false, spinning, caught, samples: [{ x: event.clientX, time: event.timeStamp }] }
