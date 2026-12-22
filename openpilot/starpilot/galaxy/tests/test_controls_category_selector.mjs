@@ -8,6 +8,7 @@ const frames = new Map()
 globalThis.requestAnimationFrame = callback => { const id = ++sequence; frames.set(id, callback); return id }
 globalThis.cancelAnimationFrame = id => frames.delete(id)
 globalThis.matchMedia = () => ({ matches: reduced })
+Object.defineProperty(performance, 'now', { value: () => time })
 function advance(ms = 16) {
   time += ms
   const scheduled = [...frames.values()]
@@ -30,13 +31,15 @@ const picker = { ...ControlsCategorySelector.data(), stepSize: 86, categories: C
 for (const [name, method] of Object.entries(ControlsCategorySelector.methods)) picker[name] = method.bind(picker)
 for (const [name, getter] of Object.entries(ControlsCategorySelector.computed)) Object.defineProperty(picker, name, { get: () => getter.call(picker) })
 const pointer = (x, y, stamp, id = 1) => ({ isPrimary: true, pointerType: 'touch', pointerId: id, clientX: x, clientY: y, timeStamp: stamp,
-  currentTarget: { clientWidth: 327, setPointerCapture() {} } })
-const item = index => ({ index, category: CONTROL_CATEGORIES[index] })
-const consumeClick = () => { let stopped = 0; picker.suppressDraggedClick({ preventDefault() { stopped++ }, stopPropagation() { stopped++ } }); return stopped }
+  currentTarget: { setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, width: 300 }) } })
+const item = slot => ({ slot, category: CONTROL_CATEGORIES[picker.wrap(slot)] })
+const at = () => CONTROL_CATEGORIES[picker.centerIndex].id
+const tap = (x, slip = 0) => { picker.pointerDown(pointer(x, 40, time)); if (slip) picker.pointerMove(pointer(x + slip, 40, time)); picker.pointerUp(pointer(x, 40, time)) }
+const consumeClick = (detail = 1) => { let stopped = 0; picker.suppressPointerClick({ detail, preventDefault() { stopped++ }, stopPropagation() { stopped++ } }); return stopped }
 
 // Touching the wheel must not change the spacing before any dragging occurs.
 const beforeTouch = picker.itemStyle(1).transform
-picker.pointerDown({ ...pointer(150, 40, -20), currentTarget: { clientWidth: 480 } })
+picker.pointerDown(pointer(150, 40, -20))
 assert.equal(picker.itemStyle(1).transform, beforeTouch, 'pointer-down keeps category spacing stable')
 picker.pointerUp(pointer(150, 40, -10))
 
@@ -45,7 +48,8 @@ picker.pointerDown(pointer(320, 40, 0))
 picker.pointerMove(pointer(-110, 42, 1000))
 assert.ok(Math.abs(picker.position - 5) < 0.01)
 assert.equal(picker.selected, 'driving')
-assert.deepEqual(picker.neighbors.map(entry => entry.index), [1, 2, 3, 4, 5, 6, 7, 8])
+assert.deepEqual(picker.neighbors.map(entry => entry.slot), [1, 2, 3, 4, 5, 6, 7, 8, 9])
+assert.equal(picker.neighbors.at(-1).category.id, 'driving', 'the wheel loops past its last category')
 picker.pointerUp(pointer(-110, 42, 1200))
 assert.equal(picker.mode, 'spring')
 assert.equal(picker.selected, 'driving', 'the page is not changed while moving')
@@ -68,22 +72,23 @@ consumeClick(); settle()
 assert.ok(picker.position > releasedAt + 1)
 assert.equal(changes.length, priorChanges + 1)
 assert.equal(picker.position, Math.round(picker.position))
-assert.equal(picker.selected, CONTROL_CATEGORIES[picker.position].id)
+assert.equal(picker.selected, at())
 
-// Tapping a neighboring label animates to it; tapping the centered label opens the list.
+// A keyboard or screen reader click on a neighbor moves to it; one on the centered label opens the list.
 picker.choose(4); settle()
-const neighbor = item(picker.centerIndex + 1)
-picker.onCategoryTap(neighbor)
+const neighbor = item(picker.centerSlot + 1)
+picker.activate(neighbor)
 assert.equal(picker.mode, 'spring')
 settle()
 assert.equal(picker.selected, neighbor.category.id)
-picker.onCategoryTap(item(picker.centerIndex))
+picker.activate(item(picker.centerSlot))
 assert.equal(picker.open, true)
-picker.pointerDown(pointer(150, 40, 2100))
-picker.pointerUp(pointer(150, 40, 2110))
-picker.onCategoryTap(item(picker.centerIndex))
+time += 400
+tap(150)
+assert.equal(consumeClick(), 2, 'the click after a handled tap does nothing more')
 assert.equal(picker.open, false, 'tapping the centered category again closes the list')
-picker.onCategoryTap(item(picker.centerIndex))
+tap(150)
+assert.equal(consumeClick(0), 0, 'a keyboard click is never swallowed')
 assert.equal(picker.open, true)
 const key = value => ({ key: value, preventDefault() {} })
 picker.listKey(key('End'))
@@ -92,25 +97,51 @@ settle()
 assert.equal(picker.selected, CONTROL_CATEGORIES.at(-1).id)
 assert.ok(focusCount > 0, 'keyboard selection returns focus to the centered category')
 picker.step(1); settle()
-assert.equal(picker.selected, CONTROL_CATEGORIES.at(-1).id, 'the last category is a hard endpoint')
-assert.equal(picker.neighbors.at(-1).index, CONTROL_CATEGORIES.length - 1)
-picker.choose(0); settle()
+assert.equal(picker.selected, 'driving', 'stepping past the last category loops to the first')
 picker.step(-1); settle()
-assert.equal(picker.selected, 'driving', 'the first category is a hard endpoint')
-assert.equal(picker.neighbors[0].index, 0)
+assert.equal(picker.selected, CONTROL_CATEGORIES.at(-1).id, 'stepping back from the first loops to the last')
+const beforePick = picker.centerSlot
+picker.choose(1); settle()
+assert.equal(picker.centerSlot, beforePick + 2, 'a pick takes the short way around')
+assert.equal(picker.neighbors.filter(entry => entry.category).length, 9, 'both sides of the wheel stay filled')
 
-// Long drags and flicks cannot overshoot either endpoint.
-picker.pointerDown(pointer(100, 40, 2200))
-picker.pointerMove(pointer(600, 42, 2230))
-assert.equal(picker.position, 0)
-picker.pointerUp(pointer(600, 42, 2240)); consumeClick(); settle()
-assert.equal(picker.selected, 'driving')
-picker.choose(CONTROL_CATEGORIES.length - 2); settle()
-picker.pointerDown(pointer(250, 40, 2300))
-picker.pointerMove(pointer(150, 42, 2330))
-picker.pointerUp(pointer(150, 42, 2340)); consumeClick(); settle()
-assert.equal(picker.position, CONTROL_CATEGORIES.length - 1)
-assert.equal(picker.selected, CONTROL_CATEGORIES.at(-1).id)
+// Quick taps on an end step once each, even mid-animation, and open one page.
+picker.choose(0); settle()
+const beforeTaps = changes.length
+for (let i = 0; i < 3; i++) { tap(280); consumeClick(); advance(); advance() }
+settle()
+assert.equal(at(), CONTROL_CATEGORIES[3].id)
+assert.equal(changes.length, beforeTaps + 1, 'categories passed on the way are not opened')
+assert.equal(picker.open, false)
+tap(20); settle()
+assert.equal(at(), CONTROL_CATEGORIES[2].id)
+
+// The center opens the list only for a still thumb on a wheel that has been at rest.
+tap(150)
+assert.equal(picker.open, false, 'a tap right after a step is ignored')
+time += 400
+tap(150, 6)
+assert.equal(picker.open, false, 'a tap that slides is ignored')
+tap(150)
+assert.equal(picker.open, true)
+picker.open = false
+
+// Flicking up opens the list and flicking down closes it, from anywhere on the wheel.
+const flick = (x, dy) => { picker.pointerDown(pointer(x, 40, time)); picker.pointerMove(pointer(x, 40 + dy / 2, time)); picker.pointerMove(pointer(x, 40 + dy, time)); picker.pointerUp(pointer(x, 40 + dy, time)); consumeClick() }
+flick(20, -40)
+assert.equal(picker.open, true)
+flick(280, -40)
+assert.equal(picker.open, true, 'a second flick up keeps it open')
+flick(280, 40)
+assert.equal(picker.open, false)
+flick(150, -20)
+assert.equal(picker.open, false, 'a short nudge is not a flick')
+assert.equal(at(), CONTROL_CATEGORIES[2].id, 'a flick never changes the category')
+picker.pointerDown(pointer(250, 40, time)); picker.pointerMove(pointer(100, 42, time + 20)); picker.pointerUp(pointer(100, 42, time + 25))
+assert.equal(picker.mode, 'momentum')
+advance(); tap(280); settle()
+assert.equal(picker.open, false)
+assert.equal(picker.selected, at(), 'a tap stops a spinning wheel')
 
 // A finger catches a spinning wheel and the following click cannot open the dropdown.
 picker.step(-1)
@@ -138,14 +169,14 @@ reduced = true
 picker.step(1)
 assert.equal(picker.mode, 'idle')
 assert.equal(frames.size, 0)
-assert.equal(picker.selected, CONTROL_CATEGORIES[picker.position].id)
+assert.equal(picker.selected, at())
 reduced = false
 picker.step(1)
 assert.ok(frames.size)
 picker.selected = 'cameras'
 ControlsCategorySelector.watch.selected.call(picker)
 assert.equal(frames.size, 0)
-assert.equal(CONTROL_CATEGORIES[picker.position].id, 'cameras')
+assert.equal(at(), 'cameras')
 picker.disabled = true
 picker.step(1)
 assert.equal(frames.size, 0)
@@ -168,7 +199,7 @@ console.log('Controls wheel: live drag, momentum, snapping, taps, endpoints, acc
 
 // Mount the actual wheel and its parent selection binding.
 const { createRenderer, nextTick } = await import('../web/vendor/vue/vue.esm-browser.js')
-const hostNode = (type, text = '') => ({ type, text, props: {}, style: {}, children: [], parent: null })
+const hostNode = (type, text = '') => ({ type, text, props: {}, style: {}, children: [], parent: null, focus() {}, querySelector() {} })
 const portal = hostNode('body')
 globalThis.document = { addEventListener() {}, removeEventListener() {} }
 const renderer = createRenderer({
@@ -200,17 +231,21 @@ assert.equal(vm.selected, 'visual')
 app.unmount()
 assert.equal(frames.size, 0)
 
-// Off Controls, nothing is selected: the wheel rests on the last category and a tap opens it.
+// Off Controls, nothing is selected: the wheel rests on the last category and one tap still opens the list.
 const idleRoot = hostNode('root')
 const idle = renderer.createApp({ components: { ControlsCategorySelector }, data: () => ({ selected: '', picked: '', categories: CONTROL_CATEGORIES }),
   template: `<ControlsCategorySelector :categories="categories" :selected="selected" resting="visual" @select="picked = $event.id" />` })
 idle.config.compilerOptions.decodeEntities = value => value.replaceAll('&amp;', '&')
 const idleVm = idle.mount(idleRoot)
 const idleCenter = allNodes(idleRoot).find(node => node.type === 'button' && node.props['data-center'] === true)
-assert.equal(idleCenter.props['aria-label'], 'Select Visual', 'the resting category is centered without claiming to be open')
-assert.equal(idleCenter.props['aria-haspopup'], null)
-assert.ok(!allNodes(idleCenter).some(node => node.type === 'i' && String(node.props.class).includes('bi-chevron')), 'no dropdown chevron without a selection')
+assert.equal(idleCenter.props['aria-label'], 'Visual, open categories')
+assert.equal(idleCenter.props['aria-current'], null, 'the resting category does not claim to be open')
 idleCenter.props.onClick()
 await nextTick()
-assert.equal(idleVm.picked, 'visual', 'tapping the resting category opens it')
+const visualOption = allNodes(idleRoot).find(node => node.props.id === 'gx-category-option-visual')
+assert.ok(visualOption, 'the list opens without a page change first')
+assert.equal(idleVm.picked, '')
+visualOption.props.onClick()
+await nextTick()
+assert.equal(idleVm.picked, 'visual', 'the resting category can be picked')
 idle.unmount()

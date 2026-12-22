@@ -5,7 +5,13 @@ import { haptic } from './haptics.js'
 // `title` names the settings page in view for the breadcrumb, including one opened in place.
 export const categoryBar = reactive({ page: null, title: null })
 
-// A continuous wheel. The active Controls page changes only after the wheel settles.
+const STEP_ZONE = 0.3 // Share of the wheel at each end where a tap steps instead of opening the list.
+const TAP_TRAVEL = 5
+const DRAG_TRAVEL = 7
+const FLICK_TRAVEL = 24
+const SETTLE_MS = 350
+
+// A looping wheel. The active page changes only after the wheel settles.
 export const ControlsCategorySelector = {
   props: {
     categories: { type: Array, required: true },
@@ -15,19 +21,19 @@ export const ControlsCategorySelector = {
   },
   emits: ['select'],
   data: () => ({ open: false, highlighted: 0, position: 0, velocity: 0, target: 0, frame: null,
-    frameTime: null, mode: 'idle', gesture: null, suppressClick: false, focusOnCommit: false, stepSize: 124 }),
+    frameTime: null, mode: 'idle', gesture: null, suppressClick: false, focusOnCommit: false, settledAt: 0, stepSize: 124 }),
   computed: {
     chosen() { return this.categories.some(category => category.id === this.selected) },
     selectedIndex() {
       const id = this.chosen ? this.selected : this.resting
       return Math.max(0, this.categories.findIndex(category => category.id === id))
     },
-    current() { return this.categories[this.selectedIndex] },
-    centerIndex() { return Math.round(this.position) },
+    // Slots keep counting past either end; an index is the category a slot shows.
+    centerSlot() { return Math.round(this.position) },
+    centerIndex() { return this.wrap(this.centerSlot) },
     neighbors() {
-      return Array.from({ length: 9 }, (_, i) => this.centerIndex + i - 4)
-        .filter(index => index >= 0 && index < this.categories.length)
-        .map(index => ({ index, offset: index - this.position, category: this.categories[index] }))
+      return Array.from({ length: 9 }, (_, i) => this.centerSlot + i - 4)
+        .map(slot => ({ slot, offset: slot - this.position, category: this.categories[this.wrap(slot)] }))
     },
   },
   watch: {
@@ -45,7 +51,11 @@ export const ControlsCategorySelector = {
   },
   beforeUnmount() { this.stopMotion(); document.removeEventListener('pointerdown', this.outsidePointer, true) },
   methods: {
-    clamp(position) { return Math.max(0, Math.min(this.categories.length - 1, position)) },
+    wrap(slot) { const count = this.categories.length; return ((slot % count) + count) % count },
+    nearestSlot(index) {
+      const ahead = this.wrap(index - this.centerSlot)
+      return this.centerSlot + (ahead > this.categories.length / 2 ? ahead - this.categories.length : ahead)
+    },
     reducedMotion() { return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true },
     stopMotion() {
       if (this.frame !== null) cancelAnimationFrame(this.frame)
@@ -55,14 +65,15 @@ export const ControlsCategorySelector = {
       this.stopMotion()
       this.gesture = null
       this.focusOnCommit = false
-      this.position = this.selectedIndex
+      this.position = this.nearestSlot(this.selectedIndex)
       this.target = this.position
     },
     commit() {
-      this.position = Math.round(this.position)
+      this.position = this.centerSlot
       this.target = this.position
+      this.settledAt = performance.now()
       this.stopMotion()
-      const category = this.categories[this.position]
+      const category = this.categories[this.centerIndex]
       if (!this.disabled && category && category.id !== this.selected) {
         haptic()
         this.$emit('select', category)
@@ -77,20 +88,12 @@ export const ControlsCategorySelector = {
       const dt = this.frameTime === null ? 0 : Math.min(0.04, Math.max(0, (time - this.frameTime) / 1000))
       this.frameTime = time
       if (this.mode === 'momentum') {
-        this.position = this.clamp(this.position + this.velocity * dt)
-        if ((this.position === 0 && this.velocity < 0) || (this.position === this.categories.length - 1 && this.velocity > 0)) {
-          this.commit()
-          return
-        }
+        this.position += this.velocity * dt
         this.velocity *= Math.exp(-4.5 * dt)
-        if (Math.abs(this.velocity) < 0.65) { this.target = Math.round(this.position); this.mode = 'spring' }
+        if (Math.abs(this.velocity) < 0.65) { this.target = this.centerSlot; this.mode = 'spring' }
       } else if (this.mode === 'spring') {
         this.velocity += (190 * (this.target - this.position) - 25 * this.velocity) * dt
-        this.position = this.clamp(this.position + this.velocity * dt)
-        if ((this.position === 0 && this.velocity < 0) || (this.position === this.categories.length - 1 && this.velocity > 0)) {
-          this.commit()
-          return
-        }
+        this.position += this.velocity * dt
         if (Math.abs(this.position - this.target) < 0.001 && Math.abs(this.velocity) < 0.01) {
           this.position = this.target
           this.commit()
@@ -99,17 +102,17 @@ export const ControlsCategorySelector = {
       } else return
       this.schedule()
     },
-    animateTo(position) {
+    animateTo(slot) {
       if (this.disabled) return
       this.stopMotion()
       this.open = false
-      this.target = this.clamp(Math.round(position))
+      this.target = slot
       if (this.reducedMotion() || this.position === this.target) { this.position = this.target; this.commit(); return }
       this.mode = 'spring'
       this.schedule()
     },
-    choose(index) { this.animateTo(index) },
-    step(direction, focus = false) { this.focusOnCommit = focus; this.animateTo(this.centerIndex + direction) },
+    choose(index) { this.animateTo(this.nearestSlot(index)) },
+    step(direction, focus = false) { this.focusOnCommit = focus; this.animateTo(this.centerSlot + direction) },
     itemStyle(offset) {
       const distance = Math.abs(offset)
       return { transform: `translate(-50%, -50%) translateX(${offset * this.stepSize}px) scale(${Math.max(0.76, 1 - distance * 0.09)})`,
@@ -119,26 +122,32 @@ export const ControlsCategorySelector = {
     toggle() {
       if (this.disabled) return
       this.open = !this.open
-      if (this.open) { this.highlighted = this.selectedIndex; this.$nextTick(() => this.$refs.list?.focus()) }
+      if (this.open) { this.highlighted = this.selectedIndex; this.revealHighlighted(); this.$nextTick(() => this.$refs.list?.focus()) }
     },
-    onCategoryTap(item) {
-      if (this.disabled || this.suppressClick) return
-      if (this.mode === 'idle' && item.index === this.centerIndex && item.category.id === this.selected) this.toggle()
-      else this.animateTo(item.index)
+    // Keyboards and screen readers click an item; touches and the mouse use the zones in pointerUp.
+    activate(item) {
+      if (this.disabled) return
+      if (this.mode === 'idle' && item.slot === this.centerSlot) this.toggle()
+      else this.animateTo(item.slot)
     },
-    suppressDraggedClick(event) {
+    suppressPointerClick(event) {
       if (!this.suppressClick) return
       this.suppressClick = false
+      if (event.detail === 0) return
       event.preventDefault(); event.stopPropagation()
     },
     pointerDown(event) {
       if (this.disabled || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return
-      const caught = this.mode === 'momentum' || this.mode === 'spring'
+      const spinning = this.mode === 'momentum', caught = spinning || this.mode === 'spring'
+      const target = spinning ? this.centerSlot : this.target
       this.stopMotion()
       if (caught) { this.open = false; this.focusOnCommit = false }
-      this.suppressClick = false
-      this.gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, position: this.position,
-        axis: '', caught, samples: [{ x: event.clientX, time: event.timeStamp }] }
+      this.suppressClick = true
+      const { left, width } = event.currentTarget.getBoundingClientRect()
+      const at = (event.clientX - left) / width
+      this.gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, position: this.position, target,
+        zone: at < STEP_ZONE ? -1 : at > 1 - STEP_ZONE ? 1 : 0,
+        axis: '', travel: 0, flicked: false, spinning, caught, samples: [{ x: event.clientX, time: event.timeStamp }] }
       this.mode = 'drag'
     },
     sample(event) {
@@ -150,41 +159,51 @@ export const ControlsCategorySelector = {
       const start = this.gesture
       if (!start || start.id !== event.pointerId) return
       const dx = event.clientX - start.x, dy = event.clientY - start.y
-      if (!start.axis && Math.max(Math.abs(dx), Math.abs(dy)) > 7) {
+      start.travel = Math.max(start.travel, Math.hypot(dx, dy))
+      if (!start.axis && Math.max(Math.abs(dx), Math.abs(dy)) > DRAG_TRAVEL) {
         start.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
-        if (start.axis === 'x') { this.open = false; event.currentTarget.setPointerCapture?.(event.pointerId) }
+        if (start.axis === 'x') this.open = false
+        event.currentTarget.setPointerCapture?.(event.pointerId)
       }
-      if (start.axis === 'x') { this.position = this.clamp(start.position - dx / this.stepSize); this.sample(event) }
+      if (start.axis === 'x') { this.position = start.position - dx / this.stepSize; this.sample(event) }
+      else if (start.axis === 'y' && !start.caught && !start.flicked && Math.abs(dy) > FLICK_TRAVEL) {
+        start.flicked = true
+        if (this.open !== dy < 0) this.toggle()
+      }
     },
     pointerUp(event) {
       const start = this.gesture
       if (!start || start.id !== event.pointerId) return
       const dx = event.clientX - start.x, dy = event.clientY - start.y
-      const horizontal = start.axis === 'x' || (!start.axis && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 7)
+      const horizontal = start.axis === 'x' || (!start.axis && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > DRAG_TRAVEL)
       if (horizontal) {
-        this.position = this.clamp(start.position - dx / this.stepSize)
+        this.position = start.position - dx / this.stepSize
         this.sample(event)
         const first = start.samples[0], last = start.samples.at(-1)
         const elapsed = (last.time - first.time) / 1000
         const rawVelocity = elapsed > 0 ? -(last.x - first.x) / this.stepSize / elapsed : 0
         const velocity = Math.max(-30, Math.min(30, rawVelocity))
-        this.gesture = null; this.suppressClick = true
-        if (this.reducedMotion()) { this.position = Math.round(this.position); this.commit(); return }
+        this.gesture = null
+        if (this.reducedMotion()) { this.commit(); return }
         this.velocity = velocity
         this.mode = Math.abs(velocity) >= 0.65 ? 'momentum' : 'spring'
-        this.target = Math.round(this.position)
+        this.target = this.centerSlot
         this.frameTime = null
         this.schedule()
       } else {
         this.gesture = null
-        if (start.caught) { this.suppressClick = true; this.animateTo(Math.round(this.position)) }
-        else { this.mode = 'idle'; this.position = start.position }
+        const tapped = !start.axis && Math.max(Math.abs(dx), Math.abs(dy)) <= DRAG_TRAVEL
+        if (tapped && start.zone && !start.spinning) { this.animateTo(start.target + start.zone); return }
+        if (start.caught) { this.animateTo(start.target); return }
+        this.mode = 'idle'
+        const still = Math.max(start.travel, Math.hypot(dx, dy)) <= TAP_TRAVEL
+        if (!start.zone && still && performance.now() - this.settledAt >= SETTLE_MS) this.toggle()
       }
     },
     pointerCancel() {
       const moving = this.gesture?.axis === 'x' || this.gesture?.caught
       this.gesture = null
-      if (moving) this.animateTo(Math.round(this.position))
+      if (moving) this.animateTo(this.centerSlot)
       else this.syncSelection()
     },
     listKey(event) {
@@ -195,21 +214,24 @@ export const ControlsCategorySelector = {
       if (index === null) return
       event.preventDefault()
       this.highlighted = Math.max(0, Math.min(this.categories.length - 1, index))
+      this.revealHighlighted()
+    },
+    revealHighlighted() {
       this.$nextTick(() => this.$refs.list?.querySelector('[data-highlighted="true"]')?.scrollIntoView({ block: 'nearest' }))
     },
     pick(index) { this.focusOnCommit = true; this.choose(index) },
   },
   template: `<div ref="picker" class="gx-category-picker" :class="{ 'gx-category-picker--idle': !chosen }" :inert="disabled">
     <div ref="wheel" class="gx-category-picker__wheel" role="group" aria-label="Settings categories"
-      @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerCancel" @click.capture="suppressDraggedClick">
-      <button v-for="item in neighbors" :key="item.index" type="button" class="gx-category-picker__item"
-        :style="itemStyle(item.offset)" :disabled="disabled" :data-center="item.index === centerIndex"
-        :tabindex="item.index === centerIndex ? 0 : -1" :aria-label="item.index === centerIndex && chosen ? item.category.label + ', open categories' : 'Select ' + item.category.label"
+      @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerCancel" @mousedown.prevent @click.capture="suppressPointerClick">
+      <button v-for="item in neighbors" :key="item.slot" type="button" class="gx-category-picker__item"
+        :style="itemStyle(item.offset)" :disabled="disabled" :data-center="item.slot === centerSlot"
+        :tabindex="item.slot === centerSlot ? 0 : -1" :aria-label="item.slot === centerSlot ? item.category.label + ', open categories' : 'Select ' + item.category.label"
         :aria-current="item.category.id === selected ? 'true' : null"
-        :aria-haspopup="item.index === centerIndex && chosen ? 'listbox' : null" :aria-expanded="item.index === centerIndex && chosen ? open : null"
-        :aria-controls="item.index === centerIndex && chosen ? 'gx-controls-category-list' : null"
-        @click="onCategoryTap(item)" @keydown.left.prevent="step(-1, true)" @keydown.right.prevent="step(1, true)">
-        <i class="bi" :class="item.category.icon" aria-hidden="true"></i>{{ item.category.label }}<i v-if="item.index === centerIndex && chosen" class="bi gx-category-picker__chevron" :class="open ? 'bi-chevron-up' : 'bi-chevron-down'" aria-hidden="true"></i>
+        :aria-haspopup="item.slot === centerSlot ? 'listbox' : null" :aria-expanded="item.slot === centerSlot ? open : null"
+        :aria-controls="item.slot === centerSlot ? 'gx-controls-category-list' : null"
+        @click="activate(item)" @keydown.left.prevent="step(-1, true)" @keydown.right.prevent="step(1, true)">
+        <i class="bi" :class="item.category.icon" aria-hidden="true"></i>{{ item.category.label }}<i v-if="item.slot === centerSlot" class="bi gx-category-picker__chevron" :class="open ? 'bi-chevron-up' : 'bi-chevron-down'" aria-hidden="true"></i>
       </button>
     </div>
     <div v-if="open" id="gx-controls-category-list" ref="list" class="gx-category-picker__list gx-popover" role="listbox"

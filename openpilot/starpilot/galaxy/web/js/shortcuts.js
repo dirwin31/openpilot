@@ -2,6 +2,7 @@ import { reactive } from "../vendor/vue/vue.esm-browser.js"
 
 // Home shortcuts are saved per browser, like the theme and the pinned menu.
 const PINS_KEY = "galaxy-home-pins"
+const DEFAULT_PINS = Object.freeze(["/system", "/navigation", "/recordings"])
 const USAGE_KEY = "galaxy-home-usage"
 export const HOME_SHORTCUTS = 6
 // A visit counts half as much after this long, so suggestions follow recent habits.
@@ -15,7 +16,7 @@ const SHORT_NAMES = {
   "/logs/help": "Get Help", "/logs/monitor": "Monitor", "/logs/crashes": "Crashes",
   "/cameras/events": "Sentry", "/controls/page/favorites": "Quick Select", "/controls/page/data": "Data",
   "/driving/longitudinal-curves": "Curves", "/device-preferences": "Drive State", "/settings/recovery": "Changed Settings",
-  "/navigation/setup": "Nav Setup", "/controls/page/torque": "Torque", "/controls/page/starport_options": "StarPort Options",
+  "/navigation": "Navigation", "/navigation/setup": "Nav Setup", "/controls/page/torque": "Torque", "/controls/page/starport_options": "StarPort Options",
 }
 export function shortName(item) {
   if (SHORT_NAMES[item.path]) return SHORT_NAMES[item.path]
@@ -43,7 +44,7 @@ const save = (key, value) => { try { localStorage.setItem(key, JSON.stringify(va
 const paths = (value) => Array.isArray(value) ? [...new Set(value.filter(path => typeof path === "string" && path.startsWith("/")))] : []
 
 export const shortcuts = reactive({
-  pins: paths(read(PINS_KEY, [])).slice(0, HOME_SHORTCUTS),
+  pins: paths(read(PINS_KEY, DEFAULT_PINS)).slice(0, HOME_SHORTCUTS),
   usage: read(USAGE_KEY, {}) || {},
 })
 

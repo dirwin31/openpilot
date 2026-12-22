@@ -67,8 +67,11 @@ const THEME_KEY = "galaxy-preview-theme"
 const PIN_KEY = "galaxy-preview-nav-pinned"
 const stored = (key) => { try { return localStorage.getItem(key) } catch { return null } }
 const save = (key, value) => { try { localStorage.setItem(key, value) } catch {} }
-const MOBILE_DESTINATIONS = NAV.filter(item => ["/navigation", "/system", "/recordings"].includes(item.path))
+const MOBILE_DESTINATIONS = ["/system", "/navigation", "/recordings"].map(path => NAV.find(item => item.path === path))
   .map(item => ({ id: "destination:" + item.path, label: item.name, icon: item.icon, path: item.path }))
+// Navigation's own tabs hold everything Nav Settings lists, so the bottom bar shows it once.
+const MOBILE_CATEGORIES = [...MOBILE_DESTINATIONS, ...CONTROL_CATEGORIES.filter(category => category.id !== "navigation")]
+const mobileCategoryId = id => id === "navigation" ? "destination:/navigation" : id
 
 const state = reactive({
   tools: [],
@@ -104,7 +107,7 @@ const auth = new LocalAuth({ publish: (update) => {
 
 createApp({
   components: { FavoritesPage, AppDownloadReminder, ControlsCategorySelector, CustomizeNav, Home, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, RestartNeeds, FlmPage, LocalRecordingsPage, SentryEventsPage, VasmPage, PipPage, LiveCameraPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, LongitudinalCurvesPage, OnroadLayoutPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState },
-  data: () => ({ state, authState, authForm, route, NAV, CONTROL_CATEGORIES, mobileCategories: [...CONTROL_CATEGORIES, ...MOBILE_DESTINATIONS], restingCategory: "", routeDirection: 1, updateRestart, deviceRestart, nextLayoutLeavePresentation: "inline" }),
+  data: () => ({ state, authState, authForm, route, NAV, CONTROL_CATEGORIES, MOBILE_CATEGORIES, restingCategory: "", routeDirection: 1, updateRestart, deviceRestart, nextLayoutLeavePresentation: "inline" }),
   computed: {
     visibleTools() { return state.tools.filter(tool => tool.visibility !== "authenticated" ||
       (state.monitorMode === "local" && authState.status === "authenticated")).sort((a, b) =>
@@ -162,7 +165,7 @@ createApp({
     trackVisit(path, this.destinations)
   } },
   methods: {
-    toggleHaptic,
+    toggleHaptic, mobileCategoryId,
     setPageActive(element, active) { element.inert = !active; element.setAttribute("aria-hidden", String(!active)) },
     reloadPage() { location.reload() },
     go(path) { navigate(path, () => { state.drawerOpen = false; state.searchPage = "" }) },
@@ -353,7 +356,7 @@ createApp({
       </div></Transition></div></main>
       <nav class="gx-bottom-bar" aria-label="Primary navigation">
         <button type="button" class="gx-bottom-bar__home" :class="{active: route.path === '/'}" :aria-current="route.path === '/' ? 'page' : null" aria-label="Home" @click="go('/')"><i class="bi" :class="route.path === '/' ? 'bi-house-fill' : 'bi-house'" aria-hidden="true"></i></button>
-        <ControlsCategorySelector v-if="state.monitorMode === 'local' && authState.status === 'authenticated'" :categories="mobileCategories" :selected="barCategory" :resting="restingCategory" :disabled="!!barPage?.busy" @select="selectBarCategory" />
+        <ControlsCategorySelector v-if="state.monitorMode === 'local' && authState.status === 'authenticated'" :categories="MOBILE_CATEGORIES" :selected="mobileCategoryId(barCategory)" :resting="mobileCategoryId(restingCategory)" :disabled="!!barPage?.busy" @select="selectBarCategory" />
       </nav>
       <CustomizeNav v-if="state.customize" :destinations="destinations" @close="state.customize = ''" />
       <SaveFeedback />
