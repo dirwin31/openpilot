@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import math
 import time
+from dataclasses import replace
 
+from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.starpilot.render_objects.channel import MAX_CAPTURE_AGE_S, Reader
 from openpilot.starpilot.render_objects.crossing import CrossTraffic
 from openpilot.starpilot.render_objects.display_tracks import DisplayTracks
@@ -28,6 +30,7 @@ class ObjectLayer:
     self._directions = {}
     self._offsets = {}  # track_id -> lane-centring offset (m) at the last detection
     self._streets = {}  # crossing track_id -> (street depth, ray scale, heading, matched at)
+    self._lanes = {}  # track_id -> (offset from our lane's centre (m), inside our lane since)
 
   def clear(self):
     self.cross_traffic.clear()
@@ -39,6 +42,7 @@ class ObjectLayer:
     self._directions = {}
     self._offsets = {}
     self._streets = {}
+    self._lanes = {}
 
   def update(self, speed, active, leads, x_max, length, heading, scene=None, get_streets=None):
     try:
@@ -67,11 +71,17 @@ class ObjectLayer:
       taken = [pose for _, pose in leads]
       proposals = []
       streets = None
+      beside = set()  # cars held in their lane while they pass
       for o in self.shown:
         if o.cls != VEHICLE:
           continue
         x = o.x if o.side or o.crossing else o.x + length / 2
-        if not -12. <= x <= x_max or overlaps(x, o.y, taken):
+        if not -12. <= x <= x_max:
+          continue
+        lead = overlapping(x, o.y, taken)
+        if lead is not None:
+          if scene is not None and x < LANE_WATCH_X and not (o.crossing or o.side):  # the lead's own position is the better one to pass with
+            self._lanes[o.track_id] = lead[1] - lane_centre(scene, x), None
           continue
         y = o.y
         # Interpolate a track between camera updates without re-sampling its lane on every display frame.
@@ -104,13 +114,22 @@ class ObjectLayer:
             self._directions[o.track_id] = heading(x), offset
           angle, offset = self._directions[o.track_id]
           y += offset
+          if scene is not None and x < LANE_WATCH_X:
+            held = self._hold_lane(o, x, y, lane_centre(scene, x), now)
+            if held is not None:
+              y = held
+              beside.add(o.track_id)
         # Missed crossing profiles move several meters per detector interval.
         alpha = min(o.alpha, max(0., (.45 - o.unseen) / .25)) if o.crossing else o.alpha
         proposals.append((alpha, (x, y, angle), o.track_id))
       if self._streets:
         ids = {o.track_id for o in self.shown}
         self._streets = {tid: held for tid, held in self._streets.items() if tid in ids}
-      bodies = self.display.update(proposals, self.shown, now, speed, yaw, taken, self.memory.objects)
+      if self._lanes:
+        ids = {o.track_id for o in self.shown}
+        self._lanes = {tid: held for tid, held in self._lanes.items() if tid in ids}
+      shown = [replace(o, vy=0.) if o.track_id in beside else o for o in self.shown] if beside else self.shown
+      bodies = self.display.update(proposals, shown, now, speed, yaw, taken, self.memory.objects)
       # Coasting and smoothed tracks can enter a lead's footprint after association.
       visible = distinct_cars(bodies, taken)
       self.failed = False
@@ -123,10 +142,42 @@ class ObjectLayer:
       self.failed = True
       return []
 
+  def _hold_lane(self, o, x, y, centre, now):
+    """Lateral position of a car beside us, kept where it was before the camera began to lose its outer side. None
+    leaves the measurement alone: farther ahead, in our own lane, or seen well inside our lane for LANE_ENTER_S."""
+    across = y - centre
+    held, inside = self._lanes.get(o.track_id, (across, None))
+    if x >= LANE_HOLD_X:
+      if o.unseen < LANE_SEEN_S:
+        self._lanes[o.track_id] = across, None
+      return None
+    if abs(held) < LANE_BESIDE_M:
+      self._lanes[o.track_id] = across, None
+      return None
+    if across * held > 0. and abs(across) > abs(held):  # a cut-off box only ever reads too far in
+      held = across
+    if o.unseen < LANE_SEEN_S:
+      inside = None if across * held > 0. and abs(across) >= LANE_BESIDE_M - .3 else now if inside is None else inside
+    if inside is not None and now - inside >= LANE_ENTER_S:
+      held, inside = across, None
+      self._lanes[o.track_id] = held, inside
+      return None
+    self._lanes[o.track_id] = held, inside
+    return centre + math.copysign(max(abs(held), LANE_CLEAR_M), held)
 
-def overlaps(x, y, leads):
+
+def overlapping(x, y, leads):
   # Range uncertainty increases with distance. Keep the measured/fused lead, including its label.
-  return any(abs(x - lx) < 4. + .1 * max(lx, 0.) and abs(y - ly) < 1.6 for lx, ly, _ in leads)
+  return next((lead for lead in leads if abs(x - lead[0]) < 4. + .1 * max(lead[0], 0.) and abs(y - lead[1]) < 1.6), None)
+
+
+def lane_centre(scene, x):
+  """Our lane's centre at x, or straight ahead of the car while its lines are unsure."""
+  if len(scene.lanes) != 4 or len(scene.lane_probs) < 4 or min(scene.lane_probs[1], scene.lane_probs[2]) < .3:
+    return 0.
+  x = max(x, 2.)
+  centre = .5 * (bem.lateral_at(scene.grid, scene.lanes[1], x, math.nan) + bem.lateral_at(scene.grid, scene.lanes[2], x, math.nan))
+  return centre if math.isfinite(centre) else 0.
 
 
 def lane_offset(scene, x, y):
@@ -166,6 +217,12 @@ def cross_streets(roads, shift):
   return streets
 
 
+LANE_HOLD_X = 8.     # m ahead within which a car beside us is only partly in the picture
+LANE_WATCH_X = 30.   # m ahead from which a car's lane is remembered
+LANE_CLEAR_M = 2.8   # m from our lane's centre at which a car beside us is wholly over the line
+LANE_BESIDE_M = 1.8  # m from our lane's centre: farther out is another lane
+LANE_SEEN_S = .3     # s since the last sighting for a position to count as measured
+LANE_ENTER_S = .6    # s a car must be seen inside our lane before it leaves its own
 LANE_EASE = .35      # share of a changed lane-centring offset taken up at each detection
 STREET_HOLD_S = .5   # s a crossing car keeps its street after the gate or the match last held
 STREET_KEEP_M = 3.   # m the street a car was on may move (ego motion, range noise) and still be preferred
@@ -213,7 +270,7 @@ def distinct_cars(bodies, leads):
   kept = []
   for alpha, pose, _ in sorted(bodies, key=lambda item: (-item[0], item[1][0])):
     x, y, h = pose
-    if overlaps(x, y, leads):
+    if overlapping(x, y, leads) is not None:
       continue
     c, s = math.cos(h), math.sin(h)
     for _, (px, py, ph) in kept:

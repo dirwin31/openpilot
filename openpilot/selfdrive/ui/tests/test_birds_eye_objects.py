@@ -328,3 +328,32 @@ def test_split_screen_signal_heads_fit_side_by_side_and_stale_head_is_unlit(monk
   assert [tile for _, _, _, tile in drawn] == [5, 2, 6]
   assert np.ptp([foot for _, foot, _, _ in drawn]) < .01
   assert all(a[0] + a[2] / 2 < b[0] - b[2] / 2 for a, b in zip(drawn, drawn[1:], strict=False))
+
+
+def _seen_beside(tmp_path, path_of_car, speed=20., seconds=4.):
+  """(measured x, drawn x, drawn y) per frame of one car, positions relative to us, on a road with lines 1.8 m either side."""
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  scene = _renderer_with_scene()[0].scene
+  path, now, out = str(tmp_path / 'beside'), 10., []
+  layer = ObjectLayer(Reader(path, lambda: round(now*1e9)), lambda: now)
+  for i in range(round(seconds * 10)):
+    now = 10. + i * .1
+    x, y = path_of_car(i * .1)
+    publish([Seen(VEHICLE, .95, x, y)] if x > 0. else [], frame_id=i, stamp_ns=round(now*1e9), path=path, yaw=0.)
+    out += [(x, pose[0], pose[1]) for _, pose in layer.update(speed, True, [], 95., 4., lambda x: 0., scene)]
+  assert not layer.failed
+  return out
+
+
+def test_a_car_we_pass_stays_in_its_lane_while_its_box_is_cut_off(tmp_path):
+  def passed(t):
+    x = 26. - 8. * t
+    return x, -3.6 if x > 8. else -3.6 + .16 * (8. - x)  # the picture's edge cuts off its outer side
+  drawn = _seen_beside(tmp_path, passed)
+  beside = [y for x, _, y in drawn if x < 8.]
+  assert len(beside) > 5 and max(beside) < -2.7
+
+
+def test_a_car_beside_us_that_really_moves_over_is_followed(tmp_path):
+  drawn = _seen_beside(tmp_path, lambda t: (6., min(0., -3.6 + 1.8 * max(0., t - 1.))), seconds=5.)
+  assert drawn[8][2] < -2.7 and abs(drawn[-1][2]) < 1.

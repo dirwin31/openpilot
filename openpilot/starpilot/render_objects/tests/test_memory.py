@@ -710,3 +710,11 @@ def test_merged_lateral_track_uses_newest_miss_state():
   memory.objects.extend([old,fresh])
   memory._merge()
   assert memory.objects == [old] and old.last_seen == .6 and not old.missed_lateral
+
+
+def test_a_well_seen_car_does_not_coast_into_our_lane_at_speed():
+  d = Drive()
+  for i in range(8):
+    d.step(30., [Seen(VEHICLE, .9, 24. - 2. * i, 4.4 - .1 * i)], seconds=.2)
+  ys = [o.y for _ in range(12) for o in d.step(30., [], seconds=.1)]
+  assert ys and min(ys) > 3.

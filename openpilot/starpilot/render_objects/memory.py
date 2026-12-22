@@ -167,8 +167,8 @@ class ObjectMemory:
       if (o.moving or o.crossing) and (now - o.last_seen <= EXTRAPOLATE_S or (o.cls == VEHICLE and o.x >= REAR_BUMPER_M)):
         o.x += o.vx * dt
         # A clipped oncoming box drifts inward as it leaves the camera.
-        # At rest follow measured lateral motion, but do not coast into our lane.
-        if not (self._passing(o) and o.vy * o.y < 0):
+        # Follow measured lateral motion, but do not coast into our lane.
+        if o.vy * o.y >= 0 or not (self._passing(o) or self._unseen_at_speed(o, now)):
           o.y += o.vy * dt
       x = o.x - v * dt
       o.x, o.y = c * x + s * o.y, -s * x + c * o.y
@@ -625,6 +625,9 @@ class ObjectMemory:
   def _passing(self, o: Remembered) -> bool:
     return (self._stopped_since is not None and o.cls == VEHICLE and (not o.crossing or abs(o.crossing) > 1.) and
             o.vx < -1.5 and o.rx < 10.0 and abs(o.ry) >= 2.0)
+
+  def _unseen_at_speed(self, o: Remembered, now: float) -> bool:
+    return self._v > UNSURE_STILL_V and now - o.last_seen > UNSURE_STILL_S and o.cls == VEHICLE and not o.crossing
 
   def _should_fade(self, o: Remembered, now: float) -> bool:
     if self._feed_shed or o.x < -BEHIND_M:
