@@ -37,12 +37,12 @@ export const RecordingActions = {
   template: `
     <div class="gx-recordings__actions gx-actions" :inert="busy" :aria-busy="busy || undefined">
       <template v-if="!all">
-        <button class="gx-icon-btn" :aria-label="recording.preserved ? 'Unpreserve drive' : 'Preserve drive'" :title="recording.preserved ? 'Unpreserve' : 'Preserve'" @click="save('preserve')"><i class="bi" :class="recording.preserved ? 'bi-heart-fill' : 'bi-heart'"></i></button>
+        <button type="button" class="gx-icon-btn" :aria-label="recording.preserved ? 'Unpreserve drive' : 'Preserve drive'" :title="recording.preserved ? 'Unpreserve' : 'Preserve'" @click="save('preserve')"><i class="bi" :class="recording.preserved ? 'bi-heart-fill' : 'bi-heart'" aria-hidden="true"></i></button>
         <slot></slot>
-        <button v-if="!compact && collapsed" class="gx-icon-btn" aria-label="More route actions" title="More route actions" :aria-expanded="managementOpen" @click="managementOpen=!managementOpen" @keydown.esc="managementOpen=false"><i class="bi bi-three-dots" aria-hidden="true"></i></button>
+        <button v-if="!compact && collapsed" type="button" class="gx-icon-btn" aria-label="More route actions" title="More route actions" :aria-expanded="managementOpen" @click="managementOpen=!managementOpen" @keydown.esc="managementOpen=false"><i class="bi bi-three-dots" aria-hidden="true"></i></button>
         <GxCollapse><div v-if="!compact && (!collapsed || managementOpen)" class="gx-actions">
-        <button class="gx-icon-btn" aria-label="Rename drive" title="Rename" @click="edit('rename')"><i class="bi bi-pencil"></i></button>
-        <button class="gx-icon-btn gx-recordings__danger" aria-label="Delete drive" title="Delete" @click="edit('delete')"><i class="bi bi-trash"></i></button>
+        <button type="button" class="gx-icon-btn" aria-label="Rename drive" title="Rename" @click="edit('rename')"><i class="bi bi-pencil" aria-hidden="true"></i></button>
+        <button type="button" class="gx-icon-btn gx-recordings__danger" aria-label="Delete drive" title="Delete" @click="edit('delete')"><i class="bi bi-trash" aria-hidden="true"></i></button>
         </div></GxCollapse>
       </template>
       <template v-else>

@@ -290,9 +290,9 @@ createApp({
       <aside class="gx-drawer" :class="{open:state.drawerOpen || state.navPinned}" aria-label="Galaxy navigation">
         <div class="gx-drawer__header"><span class="gx-brand" aria-hidden="true"></span><span class="gx-drawer-title">Galaxy</span><button type="button" class="gx-icon-btn gx-drawer__theme" :aria-label="isLight ? 'Switch to dark mode' : 'Switch to light mode'" @click="toggleTheme"><i class="bi" :class="isLight ? 'bi-moon-stars-fill' : 'bi-sun-fill'"></i></button><button type="button" class="gx-icon-btn gx-drawer__pin" :aria-pressed="state.navPinned" :aria-label="state.navPinned ? 'Unpin navigation' : 'Pin navigation'" @click="togglePin"><i class="bi" :class="state.navPinned ? 'bi-pin-angle-fill' : 'bi-pin-angle'"></i></button></div>
         <div class="gx-nav-section"><div class="gx-nav-section__title">Main</div>
-          <button v-for="item in menuItems" :key="item.path" type="button" class="gx-nav-item" :class="{active:isActive(item.path)}" @click="goFromMenu(item.path)"><i class="bi" :class="item.icon"></i><span>{{ item.name }}</span></button>        </div>
+          <button v-for="item in menuItems" :key="item.path" type="button" class="gx-nav-item" :class="{active:isActive(item.path)}" :aria-current="isActive(item.path) ? 'page' : null" @click="goFromMenu(item.path)"><i class="bi" :class="item.icon" aria-hidden="true"></i><span>{{ item.name }}</span></button>        </div>
         <div class="gx-nav-section gx-nav-section--controls"><div class="gx-nav-section__title">Settings</div>
-          <button v-for="category in CONTROL_CATEGORIES" :key="category.id" type="button" class="gx-nav-item" :class="{active:activeCategoryPath === '/controls/category/' + category.id}" @click="openCategoryFromMenu(category)"><i class="bi" :class="category.icon"></i><span>{{ category.label }}</span></button>
+          <button v-for="category in CONTROL_CATEGORIES" :key="category.id" type="button" class="gx-nav-item" :class="{active:activeCategoryPath === '/controls/category/' + category.id}" :aria-current="activeCategoryPath === '/controls/category/' + category.id ? 'page' : null" @click="openCategoryFromMenu(category)"><i class="bi" :class="category.icon" aria-hidden="true"></i><span>{{ category.label }}</span></button>
         </div>
         <div class="gx-nav-footer"><DevicePicker />
         </div>

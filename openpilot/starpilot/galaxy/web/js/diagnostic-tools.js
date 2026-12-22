@@ -94,7 +94,7 @@ const methods = {
     const link = document.createElement("a"); link.href = url; link.download = "starpilot-console.txt"; link.click(); URL.revokeObjectURL(url) },
 }
 export const TroubleshootPage = {
-  components: { WikiHelp, GxState, GxIconButton, GxNotice }, props, ...lifecycle,
+  components: { WikiHelp, GxState, GxNotice }, props, ...lifecycle,
   setup: props => setup(props, false), methods: { ...methods, report: troubleshootReport },
   template: `<section class="gx-settings"><header class="gx-settings__header gx-page-header"><div><h1>Troubleshoot</h1>
     <p>Read-only device, vehicle and settings snapshot. Copy it when reporting a problem.</p></div><WikiHelp /></header>

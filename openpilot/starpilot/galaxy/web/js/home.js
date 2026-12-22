@@ -250,10 +250,10 @@ export const Home = {
             <section class="gx-card" :title="driving.totals.aol + ' AOL steering only · ' + driving.totals.aolDrives + '/' + driving.totals.drives + ' drives measured'"><h2>Engaged</h2><strong :class="{ 'gx-home__good': driving.totals.engagedRate !== 'Unavailable' }">{{ driving.totals.engagedRate === 'Unavailable' ? '—' : driving.totals.engagedRate }}</strong><span>{{ driving.totals.aolRate === 'Unavailable' ? 'AOL not measured' : driving.totals.aolRate + ' AOL' }}</span></section>
           </div>
           <p v-if="driving.analysis.pending" class="gx-home__analysis" role="status">
-            <i class="bi bi-hourglass-split"></i> {{ driving.analysis.running ? 'Updating drive history' : driving.analysis.state === 'waitingParked' ? 'Drive history will update when parked' : 'Drive history queued' }}{{ driving.analysis.pending ? ' · ' + driving.analysis.pending + ' remaining' : '' }}
+            <i class="bi bi-hourglass-split" aria-hidden="true"></i> {{ driving.analysis.running ? 'Updating drive history' : driving.analysis.state === 'waitingParked' ? 'Drive history will update when parked' : 'Drive history queued' }}{{ driving.analysis.pending ? ' · ' + driving.analysis.pending + ' remaining' : '' }}
           </p>
           <div class="gx-home__pair">
-            <section class="gx-card gx-home__week gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-calendar-week"></i><h2 class="gx-section__title">This Week</h2></div>
+            <section class="gx-card gx-home__week gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-calendar-week" aria-hidden="true"></i><h2 class="gx-section__title">This Week</h2></div>
               <div class="gx-home__week-top"><div class="gx-home__donut" :style="{ '--gx-home-progress': driving.week.progress + '%' }">
                 <strong>{{ driving.week.engaged }}</strong><span>engaged</span></div>
                 <div><strong>{{ driving.week.distance }}</strong><span>across {{ counted(driving.week.drives, "drive") }}</span></div></div>
@@ -262,12 +262,12 @@ export const Home = {
               <div class="gx-home__bars"><div v-for="day in driving.week.days" :key="day.date" :aria-label="day.date + ': ' + day.distance" :title="day.date + ': ' + day.distance">
                 <div class="gx-home__bar-track"><span :style="{ height: day.height + '%' }"></span></div><small>{{ day.label }}</small><small>{{ day.value }}</small></div></div>
             </section>
-            <section class="gx-card gx-home__records gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-trophy"></i><h2 class="gx-section__title">Personal Records</h2></div>
+            <section class="gx-card gx-home__records gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-trophy" aria-hidden="true"></i><h2 class="gx-section__title">Personal Records</h2></div>
               <p v-if="!driving.records.length" class="gx-home__subtle">Records will appear as drives are saved.</p>
               <div v-for="record in driving.records" :key="record.id" class="gx-home__record"><span class="gx-home__record-art" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path v-for="(path, index) in recordArt(record.id)" :key="index" :d="path" /></svg></span><span class="gx-home__record-label">{{ record.label }}</span><strong>{{ record.display }}</strong></div>
             </section>
           </div>
-          <section class="gx-card gx-home__recent gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-clock-history"></i><h2 class="gx-section__title">Recent Drives</h2></div>
+          <section class="gx-card gx-home__recent gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-clock-history" aria-hidden="true"></i><h2 class="gx-section__title">Recent Drives</h2></div>
             <p v-if="!driving.recent.length" class="gx-home__subtle">No saved drives yet.</p>
             <div v-for="drive in driving.recent" :key="drive.routeId" class="gx-home__drive" :class="{ 'is-ignored': drive.ignored }">
               <div><strong>{{ drive.date }}</strong><small>{{ drive.model }}</small></div>
@@ -278,7 +278,7 @@ export const Home = {
             </div>
             <GxNotice tone="danger" v-if="drives.error">{{ drives.error }}</GxNotice>
           </section>
-          <section class="gx-card gx-home__models gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-cpu"></i><h2 class="gx-section__title">Recorded Models</h2></div>
+          <section class="gx-card gx-home__models gx-card--flush-header"><div class="gx-section__header"><i class="bi bi-cpu" aria-hidden="true"></i><h2 class="gx-section__title">Recorded Models</h2></div>
             <p v-if="!driving.models.length" class="gx-home__subtle">Recorded models will appear as drives are saved.</p>
             <div v-else class="gx-home__model-layout">
               <div class="gx-home__model-chart">
@@ -321,7 +321,7 @@ export const Home = {
         <LocalAccess ref="localAccess" :mode="mode" :on-unauthorized="unauthorized" />
         <div class="gx-home__grid">
           <section class="gx-card gx-home__card gx-card--flush-header">
-            <div class="gx-section__header"><i class="bi bi-activity"></i><h2 class="gx-section__title">System</h2></div>
+            <div class="gx-section__header"><i class="bi bi-activity" aria-hidden="true"></i><h2 class="gx-section__title">System</h2></div>
             <p v-if="!summary.system.available" role="status">Live system status unavailable.</p>
             <template v-else><div class="gx-home__metrics"><div><strong>{{ summary.system.cpu }}</strong><span>CPU</span></div>
               <div><strong>{{ summary.system.memory }}</strong><span>Memory</span></div></div>
@@ -329,10 +329,10 @@ export const Home = {
               <p>{{ summary.system.storageLabel }}: {{ summary.system.storage }}<span v-if="summary.system.storageFree !== null"> · {{ summary.system.storageFree }} free</span></p>
               <p v-if="summary.system.recordingStorage">Recording drive: {{ summary.system.recordingStorage.usage }} · {{ summary.system.recordingStorage.free }} free</p><small>Sampled {{ summary.system.observed }}</small></template>
             <WeatherVitals :metric="drives.data?.isMetric === true" :mode="mode" :unauthorized="unauthorized" />
-            <button type="button" class="gx-home__link" @click="go('/logs/monitor')">Open System Monitor <i class="bi bi-arrow-right"></i></button>
+            <button type="button" class="gx-home__link" @click="go('/logs/monitor')">Open System Monitor <i class="bi bi-arrow-right" aria-hidden="true"></i></button>
           </section>
           <section class="gx-card gx-home__card gx-card--flush-header">
-            <div class="gx-section__header"><i class="bi bi-cpu"></i><h2 class="gx-section__title">Driving model</h2></div>
+            <div class="gx-section__header"><i class="bi bi-cpu" aria-hidden="true"></i><h2 class="gx-section__title">Driving model</h2></div>
             <p v-if="!summary.model.available" role="status">Model identity unavailable.</p>
             <template v-else-if="summary.model.variant === 'Identity unavailable' && summary.model.health === 'unavailable'">
               <p v-if="summary.model.selected">Selected model: <strong>{{ summary.model.selected }}</strong></p>
@@ -340,15 +340,15 @@ export const Home = {
             <template v-else><p>Reported health: <strong>{{ summary.model.health }}</strong></p>
               <p>Loaded variant: <strong>{{ summary.model.variant }}</strong></p>
               <small v-if="summary.model.fallback">{{ summary.model.fallback }}</small></template>
-            <button type="button" class="gx-home__link" @click="go('/controls/category/models')">Open Driving Model <i class="bi bi-arrow-right"></i></button>
+            <button type="button" class="gx-home__link" @click="go('/controls/category/models')">Open Driving Model <i class="bi bi-arrow-right" aria-hidden="true"></i></button>
           </section>
           <section class="gx-card gx-home__card gx-card--flush-header">
-            <div class="gx-section__header"><i class="bi bi-arrow-repeat"></i><h2 class="gx-section__title">Software</h2></div>
+            <div class="gx-section__header"><i class="bi bi-arrow-repeat" aria-hidden="true"></i><h2 class="gx-section__title">Software</h2></div>
             <p v-if="!summary.software.available" role="status">Installed software report unavailable.</p>
             <template v-else><p>Installed: <strong>{{ summary.software.version }}</strong></p>
               <p>Branch: <strong>{{ summary.software.branch }}</strong></p>
               <p>Last updater report: <strong>{{ summary.software.update }}</strong></p></template>
-            <button type="button" class="gx-home__link" @click="go('/system')">Open Software &amp; Updates <i class="bi bi-arrow-right"></i></button>
+            <button type="button" class="gx-home__link" @click="go('/system')">Open Software &amp; Updates <i class="bi bi-arrow-right" aria-hidden="true"></i></button>
           </section>
         </div>
       </template>
