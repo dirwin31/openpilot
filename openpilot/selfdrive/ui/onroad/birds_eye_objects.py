@@ -26,6 +26,7 @@ class ObjectLayer:
     self.failed = False
     self._last = None
     self._directions = {}
+    self._offsets = {}  # track_id -> lane-centring offset (m) at the last detection
     self._streets = {}  # crossing track_id -> (street depth, ray scale, heading, matched at)
 
   def clear(self):
@@ -36,6 +37,7 @@ class ObjectLayer:
     self.shown = []
     self._last = None
     self._directions = {}
+    self._offsets = {}
     self._streets = {}
 
   def update(self, speed, active, leads, x_max, length, heading, scene=None, get_streets=None):
@@ -54,6 +56,7 @@ class ObjectLayer:
       yaw = frame.yaw
       self.memory.advance(now, speed, yaw)
       if frame.stamp_ns != self._last:
+        self._offsets = {tid: offset for tid, (_, offset) in self._directions.items()}
         self._directions.clear()
         self.memory.observe(now, frame.frame_id, frame.objects, age_s=frame.age_s + delay, delay=delay, yaw_rate=yaw)
         self._last = frame.stamp_ns
@@ -95,6 +98,9 @@ class ObjectLayer:
         else:
           if o.track_id not in self._directions:
             offset = lane_offset(scene, x, y) if scene is not None and abs(o.vy) < 1. else 0.
+            held = self._offsets.get(o.track_id)
+            if held is not None:  # a line dipping in and out of confidence must not hop the car sideways
+              offset = held + LANE_EASE * (offset - held)
             self._directions[o.track_id] = heading(x), offset
           angle, offset = self._directions[o.track_id]
           y += offset
@@ -160,6 +166,7 @@ def cross_streets(roads, shift):
   return streets
 
 
+LANE_EASE = .35      # share of a changed lane-centring offset taken up at each detection
 STREET_HOLD_S = .5   # s a crossing car keeps its street after the gate or the match last held
 STREET_KEEP_M = 3.   # m the street a car was on may move (ego motion, range noise) and still be preferred
 

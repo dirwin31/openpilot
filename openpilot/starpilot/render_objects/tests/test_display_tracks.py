@@ -13,11 +13,12 @@ DT = 0.05
 
 
 def _shown(tid, x, y, vx=0., vy=0., moving=False, score=0.9, unseen=0., face=0):
-  return SimpleNamespace(track_id=tid, x=x, y=y, vx=vx, vy=vy, moving=moving, score=score, unseen=unseen, face=face)
+  return SimpleNamespace(track_id=tid, x=x, y=y, vx=vx, vy=vy, moving=moving, score=score, unseen=unseen, face=face,
+                         crossing=0)
 
 
-def _track(tid, t, x, y):
-  return SimpleNamespace(track_id=tid, last_seen=t, age_s=0., rx=x, ry=y)
+def _track(tid, t, x, y, missed_frames=0, superseded=False):
+  return SimpleNamespace(track_id=tid, last_seen=t, age_s=0., rx=x, ry=y, missed_frames=missed_frames, superseded=superseded)
 
 
 def _drive(frames, v_ego=0., yaw=0.):
@@ -187,3 +188,45 @@ def test_a_hidden_car_fades_back_in_instead_of_popping():
   alphas = [display.update([(1., (12., 4., 0.), 7)], [_shown(7, 12., 4.)], 1.5 + k * .05, 0., 0., tracks=raw)[0][0]
             for k in range(1, 7)]
   assert alphas[0] < .25 and alphas == sorted(alphas) and alphas[-1] == 1.
+
+
+def test_a_noisy_range_eases_in_instead_of_jumping():
+  display = DisplayTracks()
+  xs = []
+  for i in range(40):
+    x = 40. if i < 20 else 43.
+    out = display.update([(1., (x, 3., 0.), 7)], [_shown(7, x, 3.)], i * .08, 0., 0., tracks=[_track(7, i * .08, x, 3.)])
+    xs.append(out[0][1][0] if out else math.nan)
+  steps = np.diff(xs[15:])
+  assert steps.max() < .7 and abs(xs[-1] - 43.) < .2
+
+
+def test_a_moving_car_keeps_up_with_its_track_between_sightings():
+  display = DisplayTracks()
+  for i in range(30):
+    t = i * .08
+    x = 30. + 5. * t
+    out = display.update([(1., (x, 3., 0.), 7)], [_shown(7, x, 3., vx=25., moving=True)], t, 20., 0., tracks=[_track(7, t, x, 3.)])
+  assert abs(out[0][1][0] - x) < .3
+
+
+def test_a_doubted_car_dims_while_a_replaced_one_drops():
+  for superseded in (False, True):
+    display = DisplayTracks()
+    for i in range(12):
+      now = i * .1
+      assert display.update([(1., (30., 4., 0.), 7)], [_shown(7, 30., 4.)], now, 0., 0., tracks=[_track(7, now, 30., 4.)]) or i < 6
+    hidden = [_track(7, now, 30., 4., missed_frames=3, superseded=superseded)]
+    bodies = display.update([], [], now + .08, 0., 0., tracks=hidden)
+    assert (len(bodies) == 0) if superseded else (.6 < bodies[0][0] < 1.)
+    assert not display.update([], [], now + .5, 0., 0., tracks=hidden)
+
+
+def test_a_lost_car_of_unknown_motion_paces_us_on_a_fast_road():
+  display = DisplayTracks()
+  for i in range(12):
+    now = i * .1
+    display.update([(1., (30., 4., 0.), 7)], [_shown(7, 30., 4.)], now, 25., 0., tracks=[_track(7, now, 30., 4.)])
+  before = display.update([(1., (30., 4., 0.), 7)], [_shown(7, 30., 4.)], now + .05, 25., 0., tracks=[_track(7, now, 30., 4.)])
+  after = display.update([], [], now + .25, 25., 0.)
+  assert abs(after[0][1][0] - before[0][1][0]) < .1

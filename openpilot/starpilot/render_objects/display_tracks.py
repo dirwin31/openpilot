@@ -11,7 +11,7 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 
-from openpilot.starpilot.render_objects.memory import in_view
+from openpilot.starpilot.render_objects.memory import UNSURE_STILL_V, in_view
 
 HISTORY_S = 1.0          # camera sightings kept for the motion fit
 FIT_MIN_SPAN_S = 0.45
@@ -36,16 +36,23 @@ TURN_RATE = 2.5          # rad/s the body may turn
 HANDOVER_S = 1.0         # a new track this soon after another vanished nearby is the same car
 HANDOVER_M = 2.2
 HANDOVER_PER_M = 0.07
-HOLD_S = 0.45            # a shown car missing from the proposals coasts this long while fading
-MIN_SHOWN_S = 0.5        # ... once it has been shown this long
+HOLD_S = 0.45            # a shown car missing from the proposals coasts this long ...
+HOLD_SOLID_S = 0.2       # ... at full strength for the first part, then fading
+MIN_SHOWN_S = 0.25       # ... once it has been shown this long
 SHOW_AFTER_S = 0.25      # a new car waits this long before it is drawn ...
 KNOWN_AFTER_S = 0.6      # ... and, beyond NEAR_M, until its motion is known or this long
 NEAR_M = 20.0
 CLEAR_SCORE = 0.7        # ... unless the camera is sure of it
 FADE_IN_S = 0.25
 SUPPRESSED_FADE_S = 0.2  # fade of a car still shown but not proposed
-POSITION_K = 0.55
-MAX_STEP_M = 2.5
+DIM_S = 0.4              # a car the tracker doubts dims from solid to gone no faster than this
+DOUBTED_MISSES = 3       # missed frames after which the tracker hides a car it still remembers
+POSITION_TAU_S = 0.25    # a body eases onto a new sighting ...
+CORRECT_MPS = 3.0        # ... no faster than this over its own motion ...
+CORRECT_PER_M = 0.1      # ... plus this much per meter away, as range noise grows
+VELOCITY_TAU_S = 0.35
+SNAP_M = 7.5             # farther off than this it is placed, not moved
+SNAP_PER_M = 0.25
 STALE_IN_VIEW_S = 1.0    # unseen this long right in front of the camera, and nothing in the way, it fades
 STALE_FADE_S = 0.3
 OCCLUDER_HALF_M = 1.3
@@ -82,6 +89,9 @@ class _Body:
   fast: bool = False
   sigma: float = 0.0
   recovering: bool = False  # ramp back in after being hidden
+  mx: float = 0.0          # eased tracker velocity over the ground, carrying the body between sightings
+  my: float = 0.0
+  driven: bool = False     # the tracker has measured motion of its own
 
 
 class DisplayTracks:
@@ -90,6 +100,7 @@ class DisplayTracks:
     self._by_track: dict[int, int] = {}
     self._next = 1
     self._pose = [0.0, 0.0, 0.0]  # our own x, y, heading in the ground frame
+    self._turn = 1.0, 0.0  # cosine and sine of that heading
     self._clock: float | None = None
 
   def clear(self) -> None:
@@ -97,15 +108,16 @@ class DisplayTracks:
     self._by_track.clear()
     self._clock = None
     self._pose = [0.0, 0.0, 0.0]
+    self._turn = 1.0, 0.0
 
   def _to_world(self, x: float, y: float) -> tuple[float, float]:
-    px, py, ph = self._pose
-    c, s = math.cos(ph), math.sin(ph)
+    px, py, _ = self._pose
+    c, s = self._turn
     return px + c * x - s * y, py + s * x + c * y
 
   def _to_car(self, wx: float, wy: float) -> tuple[float, float]:
-    px, py, ph = self._pose
-    c, s = math.cos(ph), math.sin(ph)
+    px, py, _ = self._pose
+    c, s = self._turn
     dx, dy = wx - px, wy - py
     return c * dx + s * dy, -s * dx + c * dy
 
@@ -118,6 +130,16 @@ class DisplayTracks:
     self._pose[0] += v * dt * math.cos(h)
     self._pose[1] += v * dt * math.sin(h)
     self._pose[2] += r * dt
+    self._turn = math.cos(self._pose[2]), math.sin(self._pose[2])
+
+  def _coast(self, b: _Body, v_ego: float | None) -> tuple[float, float]:
+    """Ground velocity of a body nothing proposes. On a fast road, holding a car of unknown motion in place would slide
+    it back through the car it was, so it keeps pace with us instead."""
+    if b.driven:
+      return b.mx, b.my
+    if v_ego is not None and v_ego > UNSURE_STILL_V:
+      return v_ego * self._turn[0], v_ego * self._turn[1]
+    return 0.0, 0.0
 
   def _fit(self, b: _Body, now: float) -> None:
     pts = [p for p in b.history if now - p[0] <= HISTORY_S]
@@ -127,19 +149,31 @@ class DisplayTracks:
       b.vx = b.vy = 0.0
       return
     n = len(pts)
-    mt = sum(p[0] for p in pts) / n
-    mx = sum(p[1] for p in pts) / n
-    my = sum(p[2] for p in pts) / n
-    stt = sum((p[0] - mt) ** 2 for p in pts)
-    vx = sum((p[0] - mt) * (p[1] - mx) for p in pts) / stt
-    vy = sum((p[0] - mt) * (p[2] - my) for p in pts) / stt
+    st = sx = sy = 0.0
+    for t, x, y in pts:
+      st += t
+      sx += x
+      sy += y
+    mt, mx, my = st / n, sx / n, sy / n
+    stt = stx = sty = sxx = sxy = syy = 0.0
+    for t, x, y in pts:
+      t, x, y = t - mt, x - mx, y - my
+      stt += t * t
+      stx += t * x
+      sty += t * y
+      sxx += x * x
+      sxy += x * y
+      syy += y * y
+    vx, vy = stx / stt, sty / stt
     b.vx, b.vy = vx, vy
     # Range from one camera is far noisier along the line of sight than across it.
     ux, uy = mx - self._pose[0], my - self._pose[1]
     dist = max(math.hypot(ux, uy), 1.0)
     ux, uy = ux / dist, uy / dist
-    rr = sum(((p[1] - mx - vx * (p[0] - mt)) * ux + (p[2] - my - vy * (p[0] - mt)) * uy) ** 2 for p in pts) / n
-    rt = sum(((p[2] - my - vy * (p[0] - mt)) * ux - (p[1] - mx - vx * (p[0] - mt)) * uy) ** 2 for p in pts) / n
+    # What the fit leaves over, along (rr) and across (rt) that line.
+    rxx, rxy, ryy = sxx - vx * stx, sxy - vx * sty, syy - vy * sty
+    rr = max(ux * ux * rxx + 2 * ux * uy * rxy + uy * uy * ryy, 0.0) / n
+    rt = max(ux * ux * ryy - 2 * ux * uy * rxy + uy * uy * rxx, 0.0) / n
     sr = max(math.sqrt(rr), RANGE_NOISE * dist) / math.sqrt(stt)
     st = max(math.sqrt(rt), BEARING_NOISE_M, BEARING_NOISE * dist) / math.sqrt(stt)
     vr, vt = vx * ux + vy * uy, vy * ux - vx * uy
@@ -226,7 +260,8 @@ class DisplayTracks:
       for key, b in self.bodies.items():
         if key in live or now - b.seen > HANDOVER_S:
           continue
-        px, py = b.wx + b.vx * (now - b.seen), b.wy + b.vy * (now - b.seen)
+        vx, vy = self._coast(b, v_ego)
+        px, py = b.wx + vx * dt, b.wy + vy * dt
         d = math.hypot(wx - px, wy - py)
         if d < best_d:
           best, best_d = key, d
@@ -238,8 +273,10 @@ class DisplayTracks:
         self._by_track[tid] = best
       live[best] = (alpha, x, y, h, tid)
 
-    blockers = [(x, y) for _, (x, y, _), _ in proposals] + [(x, y) for x, y, _ in leads]
+    blockers = None
     out = []
+    c, s = self._turn
+    ease, ease_speed = -math.expm1(-dt / POSITION_TAU_S), -math.expm1(-dt / VELOCITY_TAU_S)
     for key in list(self.bodies):
       b = self.bodies[key]
       if key in live:
@@ -256,19 +293,30 @@ class DisplayTracks:
           b.history.append((now, *self._to_world(o.x, o.y)))
         if o is not None:
           b.score = max(b.score * 0.9, o.score)
-        # The regression only changes on a new sample or when one leaves the window.
+        # Refit on a new sample, or once too few are left to call it moving.
         expired = False
         while b.history and now - b.history[0][0] > HISTORY_S:
           b.history.popleft()
-          expired = True
+          expired = len(b.history) < FIT_MIN_POINTS
         if fresh or expired or r is None:
           self._fit(b, now)
-        px, py = b.wx + b.vx * dt, b.wy + b.vy * dt
-        if b.shown_since is None or math.hypot(wx - px, wy - py) > MAX_STEP_M * 3:
+        # The proposal rides on the tracker's velocity between sightings. Move the body the same way and only ease
+        # in what a new sighting changed, so range noise never arrives as a jump.
+        driven = o is not None and (o.moving or bool(o.crossing))
+        vx, vy = (c * o.vx - s * o.vy, s * o.vx + c * o.vy) if driven else (0.0, 0.0)
+        if driven and not b.driven:
+          b.mx, b.my, b.driven = vx, vy, True
+        else:
+          b.mx += ease_speed * (vx - b.mx)
+          b.my += ease_speed * (vy - b.my)
+          b.driven = driven
+        px, py = b.wx + b.mx * dt, b.wy + b.my * dt
+        ex, ey = wx - px, wy - py
+        off, reach = math.hypot(ex, ey), max(x, 0.0)
+        if b.shown_since is None or off > SNAP_M + SNAP_PER_M * reach:
           b.wx, b.wy = wx, wy
         else:
-          ex, ey = wx - px, wy - py
-          k = POSITION_K if not b.moving else 0.8
+          k = min(ease, (CORRECT_MPS + CORRECT_PER_M * reach) * dt / off) if off > 1e-6 else 0.0
           b.wx, b.wy = px + k * ex, py + k * ey
         if fresh or (r is None and o is not None and o.unseen < 0.01):
           # The tracker's own speed counts when it is clearly fast on two updates running and they agree.
@@ -293,12 +341,19 @@ class DisplayTracks:
         if b.shown_since is None:
           continue
         fade = min(1.0, (now - b.shown_since) / FADE_IN_S) if not clear else 1.0
+        stale = False
         # Fade a body the camera should see but doesn't.
         if o is not None and o.unseen > STALE_IN_VIEW_S:
           cx, cy = self._to_car(b.wx, b.wy)
-          if in_view(cx, cy) and not self._occluded(cx, cy, blockers):
+          if blockers is None:
+            blockers = [(x, y) for _, (x, y, _), _ in proposals] + [(x, y) for x, y, _ in leads]
+          stale = in_view(cx, cy) and not self._occluded(cx, cy, blockers)
+          if stale:
             fade *= max(0.0, 1.0 - (o.unseen - STALE_IN_VIEW_S) / STALE_FADE_S)
         target = alpha * fade
+        if tid > 0 and not stale:
+          # A car the tracker briefly doubts dims slowly instead of blinking.
+          target = max(target, b.alpha - dt / DIM_S)
         if b.recovering:
           b.alpha = min(target, b.alpha + dt / FADE_IN_S)
           b.recovering = b.alpha < target
@@ -309,6 +364,9 @@ class DisplayTracks:
       else:
         gone = now - b.seen
         b.recovering = True
+        vx, vy = self._coast(b, v_ego)
+        b.wx += vx * dt
+        b.wy += vy * dt
         if b.shown_since is None or b.seen - b.shown_since < MIN_SHOWN_S or gone >= HOLD_S:
           b.alpha = 0.  # not drawn while missing: if the car comes back, it fades back in
           if gone > HANDOVER_S:
@@ -319,23 +377,24 @@ class DisplayTracks:
         if b.track_id < 0 or b.alpha <= .01:
           b.alpha = 0.
           continue
-        # Hidden or taken-over tracks drop at once; shown but unproposed ones fade in place.
-        suppressed = b.track_id in raw
-        if suppressed and (b.track_id not in info or self._by_track.get(b.track_id) != key):
-          b.alpha = 0.
-          continue
+        # Taken-over tracks drop at once and shown but unproposed ones fade fast. One hidden only for missed frames
+        # dims slowly, because the camera usually finds it again.
+        r = raw.get(b.track_id)
+        suppressed = r is not None
         if suppressed:
-          b.alpha = max(0., b.alpha - dt / SUPPRESSED_FADE_S)
+          shown_still = b.track_id in info
+          doubted = not shown_still and r.missed_frames >= DOUBTED_MISSES and not r.superseded
+          if not (shown_still or doubted) or self._by_track.get(b.track_id) != key:
+            b.alpha = 0.
+            continue
+          b.alpha = max(0., b.alpha - dt / (DIM_S if doubted else SUPPRESSED_FADE_S))
           if b.alpha <= .01:
             b.alpha = 0.
             continue
-        if b.moving:
-          b.wx += b.vx * dt
-          b.wy += b.vy * dt
         x, y = self._to_car(b.wx, b.wy)
         if x < -5.0 or any(abs(x - lx) < LEAD_CLEAR[0] and abs(y - ly) < LEAD_CLEAR[1] for lx, ly, _ in leads):
           continue
-        out.append((b.alpha if suppressed else b.alpha * (1.0 - gone / HOLD_S), (x, y, _wrap(b.heading - ph)), key))
+        out.append((b.alpha if suppressed else b.alpha * min(1.0, (HOLD_S - gone) / (HOLD_S - HOLD_SOLID_S)), (x, y, _wrap(b.heading - ph)), key))
         continue
       x, y = self._to_car(b.wx, b.wy)
       out.append((b.alpha, (x, y, _wrap(b.heading - ph)), key))
