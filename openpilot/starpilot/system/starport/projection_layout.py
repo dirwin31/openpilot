@@ -113,6 +113,7 @@ def layout_metadata_for_viewport(viewport):
   widgets[NOTIFICATION_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets[CLOCK_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets['steering_wheel']['default']['x'] += width - 1860
+  widgets['pip_right']['default']['x'] += width - 1860
   widgets[SIGNAL_WIDGET]['default']['x'] += width - 1860
   widgets['driver_monitor']['default']['y'] += height - 1080
   widgets['following_distance']['default']['y'] += height - 1080

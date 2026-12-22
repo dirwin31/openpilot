@@ -744,3 +744,10 @@ def test_resize_rejects_distortion_and_invalid_sizes():
     doc['widgets']['pip_left'].update(x=30, y=30, width=width, height=height)
     with pytest.raises(ValueError):
       validate_layout_for_viewport(doc, (1860, 1080))
+
+
+def test_right_side_camera_keeps_to_the_right_edge_at_any_width():
+  from openpilot.starpilot.system.starport.projection_layout import default_layout_for_viewport
+  for width in (930, 1860, 2160, 2880):
+    placed = default_layout_for_viewport((width, 1080))['widgets']['pip_right']
+    assert width - 60 <= placed['x'] + placed['width'] <= width - 30
