@@ -235,7 +235,7 @@ export const ControlsCategorySelector = {
         <i class="bi" :class="item.category.icon" aria-hidden="true"></i>{{ item.category.label }}<i v-if="item.slot === centerSlot" class="bi gx-category-picker__chevron" :class="open ? 'bi-chevron-up' : 'bi-chevron-down'" aria-hidden="true"></i>
       </button>
     </div>
-    <div v-if="open" id="gx-controls-category-list" ref="list" class="gx-category-picker__list gx-popover" role="listbox"
+    <div v-if="open" id="gx-controls-category-list" ref="list" class="gx-category-picker__list gx-popover" role="listbox" :style="{ '--rows': Math.ceil(categories.length / 2) }"
       aria-label="Settings category" tabindex="0" :aria-activedescendant="'gx-category-option-' + categories[highlighted].id" @keydown="listKey">
       <div v-for="(category, index) in categories" :id="'gx-category-option-' + category.id" :key="category.id"
         class="gx-category-picker__option" role="option" :aria-selected="category.id === selected"
