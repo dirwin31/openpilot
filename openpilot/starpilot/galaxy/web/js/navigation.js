@@ -587,8 +587,8 @@ export const NavigationPage = {
           <GxNotice v-if="offline" tone="warn">Your comma has no network connection. Download maps when you're back online to see them offline. New routes need internet.
             <a class="gx-btn gx-btn--tonal" href="#/navigation/maps" @click.prevent="openSection('maps')">Open offline maps</a></GxNotice>
           <GxNotice v-else-if="usingSavedLocation"><ul class="gx-navigation__saved-location">
-            <li>Routes start from your last saved location and need internet.</li>
-            <li>Live guidance starts when GPS is available.</li></ul></GxNotice>
+            <li>Uses last saved location, needs internet</li>
+            <li>Live guidance starts once GPS is acquired</li></ul></GxNotice>
           <form v-if="ready" @submit.prevent="search" class="gx-navigation__search" role="search" @focusout="onSearchFocusOut">
             <div class="gx-navigation__field gx-field--pill">
               <i class="bi bi-search" aria-hidden="true"></i>
