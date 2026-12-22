@@ -798,6 +798,28 @@ def test_highway_exit_sign_appears_early_at_the_far_edge_and_glides_in_slowly(mo
   assert not feet, 'not miles ahead'
 
 
+def test_exit_sign_does_not_sway_with_the_far_road_edge(monkeypatch):
+  from dataclasses import replace
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  view, reference = _nav_view()
+  view.scene.v_ego = 25.
+  now = [1.]
+  view.clock = lambda: now[0]
+  monkeypatch.setattr(ber.rl, 'draw_rectangle_rounded', lambda *args: None)
+  monkeypatch.setattr(ber.rl, 'draw_rectangle', lambda *args: None)
+  view.navigation = replace(_nav(700., 'slight right', 'off ramp'), exit='42')
+  sides, edges = [], []
+  for i in range(300):
+    now[0] += .05
+    edges.append(6. + 2. * math.sin(i / 20))  # the model's edge sways two meters either way every six seconds
+    view.scene.edges = [np.full_like(view.scene.grid, -6.), np.full_like(view.scene.grid, edges[-1])]
+    view._advance_maneuver()
+    view._exit_sign(view.scene, RECT, reference.view)
+    sides.append(view._exit_y[1])
+  assert np.ptp(sides[100:]) < .35 * np.ptp(edges)
+  assert min(np.subtract(sides, edges)) > 0., 'and it never stands on the road'
+
+
 def test_exit_stays_on_approach_through_route_refresh_and_edge_jumps(monkeypatch):
   from dataclasses import replace
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber

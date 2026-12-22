@@ -291,6 +291,8 @@ EXIT_SIGN = (0, 112, 74)      # the green of a highway exit sign
 MANEUVER_LOOKAHEAD_S = 8.0
 EXIT_LOOKAHEAD_S = 30.0  # s ahead an exit sign appears, within EXIT_LOOKAHEAD_M
 EXIT_LOOKAHEAD_M = (300.0, 1600.0)
+EXIT_OUT_S, EXIT_IN_S = 1.0, 10.0  # s for an exit sign to follow the road edge outward, and back in
+EXIT_SIDE_SPEED = 3.0  # m/s it moves sideways at most
 MAP_LANE_ALPHA = 0.6          # lane lines added from mapd's lane count, beside the model's: fainter, as inferred
 MAP_LANE_PROB = 0.3           # a model lane line this likely counts as a lane the model already shows
 MAP_LANE_AT = 20.0            # m ahead where the room between the model's outer lines and the road edges is measured
@@ -1562,6 +1564,7 @@ class BirdsEyeRenderer(Widget):
     self._lane_guide = LaneGuide()
     self._maneuver_pin = None
     self._exit_foot = None
+    self._exit_y = None  # (at, lateral place (m)) of the exit sign
     self._turn_position = None
     self.navigation = None        # the screen's NavigationDisplay, set by the caller each frame
     self.map_underlay = None      # starpilot.ui.birds_eye_map.MapUnderlay, from the screen that owns one
@@ -3047,7 +3050,7 @@ class BirdsEyeRenderer(Widget):
     nav = self.navigation
     raw = getattr(nav, 'distance_m', math.nan)
     if nav is None or not math.isfinite(raw) or raw < 0 or nav.arrived or not getattr(nav, 'distance_known', True):
-      self._maneuver = self._maneuver_pin = self._exit_foot = None
+      self._maneuver = self._maneuver_pin = self._exit_foot = self._exit_y = None
       return
     # The phone can replace the route or reword the same exit at every fix.
     is_exit = bool(nav.exit) or nav.maneuver_type.lower().replace('_', ' ').replace('-', ' ') == 'off ramp'
@@ -3059,7 +3062,7 @@ class BirdsEyeRenderer(Widget):
     if old is None or key != old.key or not 0 <= now - old.at < 1 or raw - old.observed > max(30., 2 * speed):
       distance = target = raw
       horizon = exit_horizon = 0.
-      self._maneuver_pin = self._exit_foot = None
+      self._maneuver_pin = self._exit_foot = self._exit_y = None
     else:
       dt = now - old.at
       horizon, exit_horizon = old.horizon, old.exit_horizon
@@ -3137,23 +3140,21 @@ class BirdsEyeRenderer(Widget):
     side = -1 if (nav_bend(nav.modifier) or 1.0) < 0 else 1
     edge = scene.edges[0 if side < 0 else 1] if len(scene.edges) == 2 else None
     y = bem.lateral_at(scene.grid, edge, x, math.nan) if edge is not None else math.nan
-    if not math.isfinite(y):
-      y = self._lateral_at(scene, x) + side * 6.0
-    y += side
+    y = self._exit_beside(y + side if math.isfinite(y) else None, side, self._lateral_at(scene, x) + side * 7.0)
     depth = max(bem.NEAR_DEPTH, m[3, 0] * x + m[3, 1] * y + m[3, 3])
     fx = float((m[0, 0] * x + m[0, 1] * y + m[0, 3]) / depth)
     fy = float((m[1, 0] * x + m[1, 1] * y + m[1, 3]) / depth)
     half = w / 2 + pad
     fx = max(rect.x + 3 + half, min(rect.x + rect.width - 3 - half, fx))
-    # Smooth only the exit, in viewport-local pixels. Keep the post attached even when the label is clamped.
+    # Its way toward us is smoothed in viewport-local pixels; sideways a jump is only limited, as the place beside the
+    # road is already steady. Keep the post attached even when the label is clamped.
     now = self._maneuver.at
     if self._exit_foot is not None:
       at, width, height, ox, oy = self._exit_foot
       dt = now - at
       if width == rect.width and height == rect.height and 0 <= dt < .5:
         limit = rect.width * .22 * dt
-        dx = (fx - rect.x - ox) * -math.expm1(-dt / .32)
-        fx = rect.x + ox + max(-limit, min(limit, dx))
+        fx = rect.x + ox + max(-limit, min(limit, fx - rect.x - ox))
         fy = rect.y + oy + (fy - rect.y - oy) * -math.expm1(-dt / .12)
     self._exit_foot = now, rect.width, rect.height, fx - rect.x, fy - rect.y
     box = rl.Rectangle(fx - half, fy - post - h - 2 * pad, w + 2 * pad, h + 2 * pad)
@@ -3165,6 +3166,22 @@ class BirdsEyeRenderer(Widget):
     rl.draw_rectangle_rounded(outer, 0.3, 6, _color((255, 255, 255), 255 * a))
     rl.draw_rectangle_rounded(box, 0.3, 6, _color(EXIT_SIGN, 255 * a))
     self.text.draw(text, size, round(box.x + pad), round(box.y + pad), _color((255, 255, 255), 255 * a))
+
+  def _exit_beside(self, measured: float | None, side: int, default: float) -> float:
+    """The exit sign's lateral place (m). The model's far road edge sways by meters and a sign that follows it wiggles, so
+    it moves over slowly: away from the road when the edge reaches it, and back even slower."""
+    now = self._maneuver.at
+    held = self._exit_y
+    if held is None or not 0 <= now - held[0] < .5:
+      y = default if measured is None else measured
+    else:
+      dt, y = now - held[0], held[1]
+      if measured is not None:
+        tau = EXIT_OUT_S if (measured - y) * side > 0 else EXIT_IN_S
+        step = (measured - y) * -math.expm1(-dt / tau)
+        y += max(-EXIT_SIDE_SPEED * dt, min(EXIT_SIDE_SPEED * dt, step))
+    self._exit_y = now, y
+    return y
 
   def _control_places(self, scene, view) -> list:
     """[(class, x)] of the map's stop signs, traffic lights and yield signs on the car's own road ahead, one per
