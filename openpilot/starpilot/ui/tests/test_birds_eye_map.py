@@ -241,6 +241,32 @@ def test_map_matching_snaps_the_car_onto_its_road():
   assert not view._map_locked, 'moving without a match for a while hides it again'
 
 
+def test_a_road_matched_for_a_moment_does_not_pull_the_map_over():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  now = [0.0]
+  view.clock = lambda: now[0]
+  view.scene.v_ego = 25.0
+  edge = np.ones_like(view.scene.grid)
+  view.scene.edges = [edge * -5.0, edge * 5.0]
+
+  def drive(road_class, y, seconds):
+    line = [(road_class, np.array([(-50.0, y), (60.0, y)]))]
+    anchor = bm.Anchor(0.0, 0.0, 1.0, tuple(line), bm.segments_of(line), seg_class=np.array([road_class], np.int8))
+    for _ in range(round(seconds / 0.05)):
+      now[0] += 0.05
+      lateral, _ = view._map_alignment(view.scene, [(anchor, (0.0, 0.0, 0.0))])
+    return lateral
+  assert drive(MOTORWAY, 0.0, 2.0) == pytest.approx(0.0)
+  for _ in range(5):  # a frontage road 12 m over is matched again and again, never for long
+    assert drive(STREET, 12.0, 0.8 * ber.MAP_JUMP_CONFIRM_S) == pytest.approx(0.0)
+    assert view._map_road[0] == MOTORWAY and view._map_locked
+    drive(MOTORWAY, 0.0, 0.2)
+  assert drive(STREET, 12.0, ber.MAP_JUMP_CONFIRM_S + 12.0) == pytest.approx(-12.0, abs=0.2), 'one that stays is our road'
+  assert view._map_road[0] == STREET
+
+
 def test_traffic_controls_show_only_on_the_cars_own_road_one_per_intersection():
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene

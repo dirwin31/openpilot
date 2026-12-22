@@ -325,6 +325,9 @@ MAP_SLIDE_RATE = 0.4           # m/s: and no faster sideways, so it glides rathe
 MAP_SLIDE_JUMP = 1.5           # m: a target this far from the last one (another road or lane) lifts that cap
 MAP_SLIDE_CATCH_UP = 3.0       # s: for this long
 MAP_SLIDE_X = 5.0              # m ahead: where the map's road is slid under the model's
+MAP_JUMP_M = 2.0               # m: a match this far from the last one is another road, followed only once it has stayed ...
+MAP_JUMP_AGREE_M = 1.5         # ... within this of itself ...
+MAP_JUMP_CONFIRM_S = 1.0       # ... for this long
 SLAB_MARGIN = 0.3              # m: the car's map-colored road reaches this far past its ego lane lines
 MAP_LANE_ROOM, MAP_LANE_KEEP_ROOM = 0.75, 0.45  # lane widths of room before the edge: to add a map lane, to keep it
 SLAB_EASE = 0.3                # its sides move this share of the way to each new model frame's
@@ -1580,6 +1583,7 @@ class BirdsEyeRenderer(Widget):
     self._map_lane_shown = (0, 0)      # extra map lane lines shown left and right (_map_lane_lines)
     self._map_slide_target = 0.0       # the lateral it last slid toward
     self._map_catch_up = -math.inf     # until when the slide's speed cap is lifted
+    self._map_jump: tuple | None = None  # (lateral, since) of a match on another road, waiting to be believed
     self._map_vis = 0.0
     self._map_clock: float | None = None
     self._map_colours: tuple = (None, {})  # (alpha, layer key -> Color) of the map tiles
@@ -3889,7 +3893,7 @@ class BirdsEyeRenderer(Widget):
     kinds = np.concatenate(kinds) if kinds else np.zeros((0, 2), np.int8)
     self._map_segments = segments
     self._map_kinds = kinds
-    target = None
+    target, held_road = None, self._map_road
     model_x = min(ALIGN_X, scene.draw_distance - 1.0)
     left = right = math.nan
     if scene.valid and len(scene.edges) == 2 and model_x >= 3.0:
@@ -3917,22 +3921,37 @@ class BirdsEyeRenderer(Widget):
         offset = 0.0 if self.gpu_render else MAP_LANE_OFFSET
         target = (-offset - y, 0.0 if self.gpu_render else -angle)  # the road's centre half a lane to the car's left (under it, on the GPU map)
     now = self.clock()
+    jumping = self._map_jumping(target, now)
+    if jumping:
+      self._map_road = held_road
     self._map_matched = target is not None and self._map_road is not None and self._map_road[0] >= 0
     if target is not None and self._map_road is not None and now - self._map_level_at >= MAP_LEVEL_EVERY:
       self._map_level, self._map_level_at = self._own_level(segments, oneway, kinds, self._map_road), now
     dt, self._map_slide_at = min(max(now - self._map_slide_at, 0.0), 0.5), now
     if target is not None:
       if not self._map_locked:
-        self._map_shift = target
+        self._map_shift, self._map_slide_target = target, target[0]
       elif self.gpu_render:  # the GPU map centres the road under the car: keep up
         self._map_shift = tuple(old + (new - old) * GPU_MAP_ALIGN_RATE for old, new in zip(self._map_shift, target, strict=True))
-      else:
+      elif not jumping:
         self._map_shift = self._slide(self._map_shift, target, dt, now)
       self._map_locked, self._map_lock_at = True, now
     moving = scene.v_ego is not None and scene.v_ego > 2.0
     if self._map_locked and moving and now - self._map_lock_at > MAP_LOCK_LOST_S:
       self._map_locked = False
     return self._map_shift
+
+  def _map_jumping(self, target, now: float) -> bool:
+    """Whether target is a match on another road that has not lasted MAP_JUMP_CONFIRM_S yet: the map stays where it is, so
+    a ramp or frontage road matched for a moment does not pull it over. The wait is natehuby76's, from Nate-testing."""
+    if (target is None or not self._map_locked or self.gpu_render or
+        abs(target[0] - self._map_slide_target) <= MAP_JUMP_M):
+      self._map_jump = None
+      return False
+    held = self._map_jump
+    since = held[1] if held is not None and abs(target[0] - held[0]) <= MAP_JUMP_AGREE_M else now
+    self._map_jump = target[0], since
+    return now - since < MAP_JUMP_CONFIRM_S
 
   def _slide(self, shift, target, dt: float, now: float) -> tuple:
     """Ease the map onto its target with a MAP_SLIDE_TAU time constant, sideways at most MAP_SLIDE_RATE m/s, so the
