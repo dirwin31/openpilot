@@ -918,18 +918,13 @@
   }
   [data-theme="light"] .gx-drawer { border-right: 1.5px solid var(--primary); }
   .gx-drawer.open { transform: translateX(0); }
-  .gx-app:not(.gx-nav-pinned) .gx-drawer.open ~ .gx-bottom-bar { opacity: 0; pointer-events: none; transform: translateX(-50%) translateY(12px) translateZ(0); }
   .gx-drawer__header { align-items: center; display: flex; gap: var(--sp-3); margin-bottom: var(--sp-3); padding: var(--sp-3) var(--sp-2); }
   .gx-drawer__header img { height: 44px; width: 44px; }
   .gx-drawer__header .gx-drawer-title { font-size: var(--fs-lg); font-weight: var(--fw-bold); letter-spacing: -0.02em; }
   .gx-drawer__pin { color: var(--text-muted); margin-left: auto; }
   .gx-drawer__theme { display: none; color: var(--text-muted); margin-left: auto; }
   .gx-drawer__theme + .gx-drawer__pin { margin-left: 0; }
-  /* The narrowest phones keep search and state apart by moving the theme switch into the menu. */
-  @media (max-width: 359px) {
-    .gx-appbar > .gx-theme-toggle { display: none; }
-    .gx-drawer__theme { display: inline-flex; }
-  }
+  .gx-mobile-device-picker { display: none; }
   .gx-drawer__pin:hover,
   .gx-drawer__pin[aria-pressed="true"] { color: var(--primary); }
   @media (min-width: 768px) {
@@ -1004,12 +999,16 @@
     .gx-appbar__home { padding: 2px 8px; margin-right: 0; }
   }
   @media (max-width: 767px) {
+    .gx-appbar .gx-appbar__menu { display: none; }
+    .gx-mobile-device-picker { display: block; }
+    .gx-drawer, .gx-underlay { display: none; }
     .gx-drawer { padding-bottom: calc(var(--sp-5) + env(safe-area-inset-bottom, 0px)); }
     .gx-content { padding-left: var(--sp-3); padding-right: var(--sp-3); }
   }
   @media (min-width: 768px) {
     .gx-back-btn { display: none; }
-    .gx-nav-pinned .gx-bottom-bar { left: calc(50% + 160px); width: min(560px, calc(100vw - 344px)); }
+    .gx-bottom-bar { display: none; }
+    .gx-content { padding-bottom: var(--sp-6); }
   }
   [data-theme="light"] .gx-appbar__home { background: rgba(120, 73, 232, 0.08); }
   .gx-search:disabled { cursor: not-allowed; opacity: .58; }

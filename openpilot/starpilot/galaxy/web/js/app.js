@@ -67,6 +67,8 @@ const THEME_KEY = "galaxy-preview-theme"
 const PIN_KEY = "galaxy-preview-nav-pinned"
 const stored = (key) => { try { return localStorage.getItem(key) } catch { return null } }
 const save = (key, value) => { try { localStorage.setItem(key, value) } catch {} }
+const MOBILE_DESTINATIONS = NAV.filter(item => ["/navigation", "/system", "/recordings"].includes(item.path))
+  .map(item => ({ id: "destination:" + item.path, label: item.name, icon: item.icon, path: item.path }))
 
 const state = reactive({
   tools: [],
@@ -102,7 +104,7 @@ const auth = new LocalAuth({ publish: (update) => {
 
 createApp({
   components: { FavoritesPage, AppDownloadReminder, ControlsCategorySelector, CustomizeNav, Home, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, RestartNeeds, FlmPage, LocalRecordingsPage, SentryEventsPage, VasmPage, PipPage, LiveCameraPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, LongitudinalCurvesPage, OnroadLayoutPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState },
-  data: () => ({ state, authState, authForm, route, NAV, CONTROL_CATEGORIES, restingCategory: "", routeDirection: 1, updateRestart, deviceRestart, nextLayoutLeavePresentation: "inline" }),
+  data: () => ({ state, authState, authForm, route, NAV, CONTROL_CATEGORIES, mobileCategories: [...CONTROL_CATEGORIES, ...MOBILE_DESTINATIONS], restingCategory: "", routeDirection: 1, updateRestart, deviceRestart, nextLayoutLeavePresentation: "inline" }),
   computed: {
     visibleTools() { return state.tools.filter(tool => tool.visibility !== "authenticated" ||
       (state.monitorMode === "local" && authState.status === "authenticated")).sort((a, b) =>
@@ -123,7 +125,7 @@ createApp({
     menuItems() { return NAV.filter(item => item.path !== "/settings") },
     // The bottom bar's category: the open Controls page's own choice, else the category that holds this page.
     barPage() { return categoryBar.page },
-    barCategory() { return this.barPage ? this.barPage.selected : categoryFor(route.path, { nav: NAV, categories: CONTROL_CATEGORIES, sections: SETTINGS_SECTIONS, destinations: this.destinations }) },
+    barCategory() { return this.barPage ? this.barPage.selected : MOBILE_DESTINATIONS.find(item => this.isActive(item.path))?.id || categoryFor(route.path, { nav: NAV, categories: CONTROL_CATEGORIES, sections: SETTINGS_SECTIONS, destinations: this.destinations }) },
     currentTool() { return state.tools.find((tool) => this.isActive(tool.path)) },
     controlsPage() { return route.path.startsWith("/controls/page/") ? route.path.slice("/controls/page/".length) : "" },
     controlsCategory() { return route.path.startsWith("/controls/category/") ? route.path.slice("/controls/category/".length) : "" },
@@ -189,7 +191,8 @@ createApp({
     ensureBackEntry,
     routeBack() { state.drawerOpen = false; navigateBack() },
     selectBarCategory(category) {
-      if (categoryBar.page) categoryBar.page.select(category)
+      if (category.path) this.go(category.path)
+      else if (categoryBar.page) categoryBar.page.select(category)
       else this.go("/controls/category/" + category.id)
     },
     toggleTheme() {
@@ -292,6 +295,7 @@ createApp({
         </div>
       </aside>
       <main class="gx-content" :style="{'--route-direction': routeDirection}">
+        <div class="gx-mobile-device-picker"><DevicePicker /></div>
         <RestartNeeds v-if="state.monitorMode === 'local' && authState.status === 'authenticated' && !state.loading" />
         <nav v-if="breadcrumbs.length > 1" class="gx-breadcrumbs" aria-label="Breadcrumb"><ol>
           <li v-for="crumb in breadcrumbs" :key="crumb.path"><span v-if="crumb.current" class="gx-breadcrumbs__current" aria-current="page">{{ crumb.name }}</span><button v-else type="button" class="gx-breadcrumbs__link" @click="go(crumb.path)">{{ crumb.name }}</button></li>
@@ -349,7 +353,7 @@ createApp({
       </div></Transition></div></main>
       <nav class="gx-bottom-bar" aria-label="Primary navigation">
         <button type="button" class="gx-bottom-bar__home" :class="{active: route.path === '/'}" :aria-current="route.path === '/' ? 'page' : null" aria-label="Home" @click="go('/')"><i class="bi" :class="route.path === '/' ? 'bi-house-fill' : 'bi-house'" aria-hidden="true"></i></button>
-        <ControlsCategorySelector v-if="state.monitorMode === 'local' && authState.status === 'authenticated'" :categories="CONTROL_CATEGORIES" :selected="barCategory" :resting="restingCategory" :disabled="!!barPage?.busy" @select="selectBarCategory" />
+        <ControlsCategorySelector v-if="state.monitorMode === 'local' && authState.status === 'authenticated'" :categories="mobileCategories" :selected="barCategory" :resting="restingCategory" :disabled="!!barPage?.busy" @select="selectBarCategory" />
       </nav>
       <CustomizeNav v-if="state.customize" :destinations="destinations" @close="state.customize = ''" />
       <SaveFeedback />
