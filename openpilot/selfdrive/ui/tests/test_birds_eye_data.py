@@ -627,23 +627,29 @@ def test_exit_progresses_between_fixes_and_eases_updated_distance():
   assert 165 < view._maneuver.distance < 172.5
 
 
-def test_lane_arrows_spread_across_the_road_before_the_maneuver():
+def test_lane_arrows_are_painted_in_the_lanes_before_the_maneuver():
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   view, reference = _nav_view()
+  now = [0.]
+  view.clock = lambda: now[0]
+  view.scene.v_ego = 10.
   edge = np.where(np.isfinite(view.scene.grid), 1.0, np.nan)
-  view.scene.edges = [edge * -5.4, edge * 5.4]
   lanes = ((False, ('left',), ''), (True, ('straight', 'right'), 'right'), (False, ('straight',), ''))
-  view.navigation = _nav(70.0, 'straight', lanes=lanes)
-  view._advance_maneuver()
-  ops = view._nav_arrows(view.scene, reference)
-  colours = [op[-1] for op in ops]
-  bright = [c for c in colours if c.a > 200]
-  assert bright and len(bright) < len(colours), 'only the lane to be in is bright'
-  xs = _fan_points(ops)[:, 0]
-  assert xs.max() < 70.0 + ber.EGO_FRONT - ber.NAV_LANES_AHEAD + ber.NAV_LANE_LENGTH, 'lanes come before the turn'
-  view.navigation = _nav(70.0, 'straight', lanes=lanes[:1])
-  view._advance_maneuver()
-  assert view._nav_arrows(view.scene, reference) == [], 'one lane is no guidance'
+
+  def ops(lanes):
+    for _ in range(50):
+      now[0] += .05
+      view.navigation = _nav(70.0, 'straight', lanes=lanes)
+      view.scene.edges = [edge * -6.6, edge * 6.6]
+      view._advance_maneuver()
+      view._guide_lanes()
+    return _draw_ops(view._nav_arrows(view.scene, reference))
+  painted = ops(lanes)
+  bright = [op for op in painted if op[-1].a > 200]
+  assert bright and len(bright) < len(painted), 'only the lane to be in is bright'
+  assert np.abs(_fan_points(bright)[:, 1]).max() < 1.85, 'and it is the middle one, the whole arrow'
+  assert _fan_points(painted)[:, 0].max() < 70.0 + ber.NAV_LANE_LENGTH, 'lanes come before the turn'
+  assert ops(lanes[:1]) == [], 'one lane is no guidance'
 
 
 def test_route_remains_visible_on_the_road_and_dashes_without_alignment():

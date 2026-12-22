@@ -37,6 +37,7 @@ from opendbc.car.honda.camera_objects import CAMERA_TRACK_ID_BASE
 from openpilot.selfdrive.ui.onroad import birds_eye_gpu as beg
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
+from openpilot.selfdrive.ui.onroad.birds_eye_lanes import LaneGuide
 from openpilot.selfdrive.ui.onroad.birds_eye_objects import ObjectLayer, cross_streets
 from openpilot.starpilot.render_objects.classes import HYDRANT, STOP_SIGN as CAMERA_STOP, TRAFFIC_LIGHT, VEHICLE
 from openpilot.selfdrive.ui.onroad.birds_eye_worker import MAP_CELL, MAP_DECK_KEY, MAP_DECK_LEVELS, MAP_EDGE_KEY, \
@@ -267,8 +268,7 @@ PLAN_TINT_FULL = 2.0          # m/s^2: braking this hard turns the path fully wa
 PLAN_SLOW = np.array((255, 176, 46))
 NAV_ARROW = (250, 251, 255)
 NAV_LANE_LENGTH = 5.5        # m, each lane-guidance arrow
-NAV_LANES_AHEAD = 30.0       # m: lane arrows sit this far before the maneuver
-NAV_LANES_RANGE = (15.0, 55.0)
+NAV_LANE_SIDE = 0.23         # of its length: how far a turning arrow's stem stands off the lane's middle
 NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2.2, 'uturn': -2.8,
              'slightleft': -0.6, 'left': -1.35, 'sharpleft': -2.2}  # rad, right-positive
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
@@ -651,31 +651,49 @@ def nav_bend(direction) -> float | None:
   return NAV_BENDS.get(''.join(c for c in direction.lower() if c.isalpha()))
 
 
-def _arrow(x: float, y: float, heading: float, bend: float, length: float, rgba) -> list:
-  """Fan ops of a painted road arrow starting at (x, y) along heading, its head turned by bend (rad, right-positive)."""
+@lru_cache(maxsize=16)
+def _arrow_shape(bend: float, length: float) -> tuple[np.ndarray, tuple]:
+  """((n, 2) points, points per fan) of a painted road arrow from (0, 0) along x, its head turned by bend (rad,
+  right-positive)."""
   w, head = 0.16 * length, 0.42 * length
-
-  def place(points):
+  if abs(bend) < 1e-3:
+    stem = 0.62 * length
+    fans = [[(0, -w / 2), (stem, -w / 2), (stem, w / 2), (0, w / 2)], [(stem, -head / 2), (length, 0), (stem, head / 2)]]
+  else:
+    stem, arm, tip = 0.5 * length, 0.26 * length, 0.3 * length
+    ux, uy = math.cos(bend), math.sin(bend)
+    ex, ey = stem + ux * arm, uy * arm
+    nx, ny = -uy, ux
+    fans = [[(0, -w / 2), (stem, -w / 2), (stem, w / 2), (0, w / 2)],
+            [(stem + w / 2 * math.cos(t), w / 2 * math.sin(t)) for t in np.linspace(0, 2 * math.pi, 9)[:-1]],
+            [(stem + nx * w / 2, ny * w / 2), (ex + nx * w / 2, ey + ny * w / 2),
+             (ex - nx * w / 2, ey - ny * w / 2), (stem - nx * w / 2, -ny * w / 2)],
+            [(ex + nx * head / 2, ey + ny * head / 2), (ex + ux * tip, ey + uy * tip),
+             (ex - nx * head / 2, ey - ny * head / 2)]]
+  shapes = []
+  for points in fans:
     local = np.asarray(points, dtype=np.float64)
     if np.sum(local[:, 0] * np.roll(local[:, 1], -1) - np.roll(local[:, 0], -1) * local[:, 1]) < 0:
       local = local[::-1]  # the winding segment_quad uses
-    return bem.rotate_offsets(local, x, y, heading)
+    shapes.append(local)
+  return np.concatenate(shapes), tuple(len(shape) for shape in shapes)
 
-  if abs(bend) < 1e-3:
-    stem = 0.62 * length
-    return [_fan(place([(0, -w / 2), (stem, -w / 2), (stem, w / 2), (0, w / 2)]), rgba),
-            _fan(place([(stem, -head / 2), (length, 0), (stem, head / 2)]), rgba)]
-  stem, arm, tip = 0.5 * length, 0.26 * length, 0.3 * length
-  ux, uy = math.cos(bend), math.sin(bend)
-  ex, ey = stem + ux * arm, uy * arm
-  nx, ny = -uy, ux
-  joint = [(stem + w / 2 * math.cos(t), w / 2 * math.sin(t)) for t in np.linspace(0, 2 * math.pi, 9)[:-1]]
-  return [_fan(place([(0, -w / 2), (stem, -w / 2), (stem, w / 2), (0, w / 2)]), rgba),
-          _fan(place(joint), rgba),
-          _fan(place([(stem + nx * w / 2, ny * w / 2), (ex + nx * w / 2, ey + ny * w / 2),
-                      (ex - nx * w / 2, ey - ny * w / 2), (stem - nx * w / 2, -ny * w / 2)]), rgba),
-          _fan(place([(ex + nx * head / 2, ey + ny * head / 2), (ex + ux * tip, ey + uy * tip),
-                      (ex - nx * head / 2, ey - ny * head / 2)]), rgba)]
+
+def _arrows(arrows, length: float) -> list:
+  """Fan ops of painted road arrows [(x, y, heading, bend, rgba)], each starting at (x, y); they share one buffer."""
+  if not arrows:
+    return []
+  shapes = [_arrow_shape(bend, length) for *_, bend, _ in arrows]
+  arr = np.concatenate([bem.rotate_offsets(shape, x, y, heading)
+                        for (shape, _), (x, y, heading, _, _) in zip(shapes, arrows, strict=True)]).astype(np.float32)
+  at, ops = arr.ctypes.data, []
+  for (_, counts), arrow in zip(shapes, arrows, strict=True):
+    color = _ccolor(arrow[-1])
+    for n in counts:
+      ops.append((_raw.DrawTriangleFan, at, n, color))
+      at += n * 2 * arr.itemsize
+  ops.append((_keep, arr))
+  return ops
 
 
 class MapCells(NamedTuple):
@@ -1541,6 +1559,7 @@ class BirdsEyeRenderer(Widget):
     self.long_control = True
     self.speed_limit_sign = True  # off when the layout's own speed-limit widget draws above the view
     self._maneuver = None
+    self._lane_guide = LaneGuide()
     self._maneuver_pin = None
     self._exit_foot = None
     self._turn_position = None
@@ -1897,6 +1916,7 @@ class BirdsEyeRenderer(Widget):
     view, reference = self._views(rect, self.view_config())
     self._turn_position = None
     self._advance_maneuver()
+    self._guide_lanes()
     # The software ground pass covers everything below the far edge with _ground_plane: the panel is filled above it only.
     background = getattr(self, 'projection_background', None)
     field = bem.far_edge_y(rect, self.config) if not self.gpu_render else None
@@ -2971,27 +2991,18 @@ class BirdsEyeRenderer(Widget):
     return ops
 
   def _nav_arrows(self, scene, reference: Reference) -> list:
-    """Paint lane-specific guidance on the approach to the maneuver."""
-    if self._maneuver is None:
-      return []
-    nav = self.navigation
-    a = self.opacity
+    """Paint lane-specific guidance on the approach to the maneuver, in rows that stay put on the road."""
+    arrows = []
     far = min(scene.draw_distance, reference.view.x_max)
-    ops = []
-    x = self._maneuver.distance + EGO_FRONT
-    lanes = list(getattr(nav, 'lanes', ()) or ())
-    lane_x = x - NAV_LANES_AHEAD
-    if 2 <= len(lanes) <= 6 and len(scene.edges) == 2 and NAV_LANES_RANGE[0] < lane_x < min(NAV_LANES_RANGE[1], far):
-      left, right = (bem.lateral_at(scene.grid, edge, lane_x, math.nan) for edge in scene.edges)
-      width = (right - left) / len(lanes) if math.isfinite(left) and math.isfinite(right) else math.nan
-      if 2.5 <= width <= 5.0:
-        heading = self._road_heading(scene, lane_x)
-        for i, (active, directions, active_direction) in enumerate(lanes):
-          names = [active_direction] if active and active_direction else list(directions)
-          lane_bend = next((b for b in map(nav_bend, names) if b is not None), 0.0)
-          ops += _arrow(lane_x - NAV_LANE_LENGTH / 2, left + (i + 0.5) * width, heading, lane_bend,
-                        min(NAV_LANE_LENGTH, 2.2 * width), _rgba(NAV_ARROW, (215 if active else 60) * a))
-    return ops
+    for x, lanes, strength in self._lane_guide.rows(scene, far, self._lateral_at):
+      heading = self._road_heading(scene, max(x, 2.0))
+      for y, (active, directions, active_direction) in lanes:
+        names = [active_direction] if active and active_direction else list(directions)
+        lane_bend = next((b for b in map(nav_bend, names) if b is not None), 0.0)
+        side = NAV_LANE_SIDE * NAV_LANE_LENGTH * math.sin(lane_bend)  # its head stays inside the lane too
+        arrows.append((x - NAV_LANE_LENGTH / 2, y - side, heading, lane_bend,
+                       _rgba(NAV_ARROW, (215 if active else 60) * strength * self.opacity)))
+    return _arrows(arrows, NAV_LANE_LENGTH)
 
   def _stop_line(self, scene, x: float, reference: Reference, rgba) -> tuple:
     """A painted stop line across the ego lane at x: between the lane lines where the model sees them."""
@@ -3024,6 +3035,12 @@ class BirdsEyeRenderer(Widget):
       tx = float(pts[:, 0].max()) + 8 + LABEL_PAD
     ty = float(pts[:, 1].mean()) - h / 2
     self._outlined(text, size, round(tx), round(ty), rgb)
+
+  def _guide_lanes(self) -> None:
+    nav, scene = self.navigation, self.scene
+    self._lane_guide.update(self.clock(), max(0.0, scene.v_ego or 0.0), nav,
+                            None if self._maneuver is None else self._maneuver.distance,
+                            nav_bend(getattr(nav, 'modifier', None)), scene, self._lateral_at)
 
   def _advance_maneuver(self):
     """Advance sparse navigation distances with odometry and ease in new observations."""
