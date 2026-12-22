@@ -10,6 +10,7 @@ const TAP_TRAVEL = 5
 const DRAG_TRAVEL = 7
 const FLICK_TRAVEL = 24
 const SETTLE_MS = 350
+const FRICTION = 9
 
 // A looping wheel. The active page changes only after the wheel settles.
 export const ControlsCategorySelector = {
@@ -89,7 +90,7 @@ export const ControlsCategorySelector = {
       this.frameTime = time
       if (this.mode === 'momentum') {
         this.position += this.velocity * dt
-        this.velocity *= Math.exp(-4.5 * dt)
+        this.velocity *= Math.exp(-FRICTION * dt)
         if (Math.abs(this.velocity) < 0.65) { this.target = this.centerSlot; this.mode = 'spring' }
       } else if (this.mode === 'spring') {
         this.velocity += (190 * (this.target - this.position) - 25 * this.velocity) * dt
