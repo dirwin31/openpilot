@@ -119,7 +119,7 @@ def test_large_screen_keeps_quick_select_the_sidebar_and_the_uniden_border():
     v.render(current)
   content = (30, 30, current.viewport_width - 60, 1020)
   v.quick_select_layer.assert_called_once_with(content, current)
-  v.alert.render.assert_called_once_with(content, current.alert)
+  v.alert.render.assert_called_once_with(content, current.alert, signal_direction=0)
   sidebar.assert_called_once()
   v.uniden.render_border.assert_called_once_with(current, current.viewport_width, 1080)
   rl.draw_rectangle_rounded_lines_ex.assert_not_called()  # no engagement border: the screen is black

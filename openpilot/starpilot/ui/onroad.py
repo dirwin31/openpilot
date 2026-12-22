@@ -164,6 +164,10 @@ class JetlinkRenderLayer(Protocol):
   def render(self, state: OnroadState) -> None: ...
 
 
+def signal_direction(signals) -> int:
+  return (-1 if signals.left_blinker else 1 if signals.right_blinker else 0) if signals else 0
+
+
 class OnroadView:
   boost_display: BoostDisplay | None = None
   rail_motion: RailMotion | None = None
@@ -291,7 +295,7 @@ class OnroadView:
       try:
         if (quick_select := getattr(self, 'quick_select_layer', None)) is not None:
           quick_select(content, state)
-        self.alert.render(content, state.alert)
+        self.alert.render(content, state.alert, signal_direction=signal_direction(state.border_signals))
       finally:
         clip.end_scissor_mode()
       if state.appearance.show_developer_sidebar:
@@ -300,8 +304,7 @@ class OnroadView:
     rl.draw_rectangle(0, 0, 536, 240, rl.BLACK)
     clip.begin_scissor_mode(0, 0, 476, 240)
     try:
-      signals = state.border_signals
-      direction = (-1 if signals.left_blinker else 1 if signals.right_blinker else 0) if signals else 0
+      direction = signal_direction(state.border_signals)
       self.alert.render(rl.Rectangle(0, 0, 476, 240), state.alert, signal_direction=direction)
     finally:
       clip.end_scissor_mode()
@@ -672,7 +675,7 @@ class OnroadView:
         render_rear_fog(state, "large")
       if not ordered and (pip_layer := self._legacy_pip_layer(state)) is not None:
         pip_layer(content, state)
-      self.alert.render(content, state.alert)
+      self.alert.render(content, state.alert, signal_direction=signal_direction(state.border_signals))
     finally:
       clip.end_scissor_mode()
     if not self.projection_viewport and state.appearance.show_developer_sidebar:
@@ -854,8 +857,7 @@ class OnroadView:
         self._weather(state)
       if not ordered and not driver_camera and manual_slc_confirmation(self.fonts.profile, state):
         self._slc_actions(state)
-      signals = state.border_signals
-      direction = (-1 if signals.left_blinker else 1 if signals.right_blinker else 0) if signals else 0
+      direction = signal_direction(state.border_signals)
       if not ordered and state.alert.size != AlertSize.FULL:
         render_rear_fog(state, "compact")
       if not ordered and not driver_camera and state.appearance.camera_view != CameraViewChoice.NONE:
