@@ -953,7 +953,7 @@ export const ModelsPage = {
       return new Promise(resolve => {
         this.dialog = dialog
         this.resolveDialog = resolve
-        this.$nextTick(() => this.$refs.confirmButton?.focus())
+        this.$nextTick(() => this.$refs[dialog.danger ? "cancelButton" : "confirmButton"]?.focus())
       })
     },
     finishDialog(value) {
@@ -1357,9 +1357,9 @@ export const ModelsPage = {
         <p>Tell us how they drive at <a href="https://polaris.firestar.link" target="_blank" rel="noopener noreferrer">polaris.firestar.link</a>.</p>
         <template #actions><button type="button" class="gx-btn" @click="polarisAbout = false">Got it</button></template>
       </GxDialog>
-      <GxDialog v-if="dialog" labelledby="gx-model-dialog-title" @close="finishDialog(false)">
+      <GxDialog v-if="dialog" labelledby="gx-model-dialog-title" :alert="!!dialog.danger" @close="finishDialog(false)">
           <h3 id="gx-model-dialog-title">{{ dialog.title }}</h3><p>{{ dialog.message }}</p>
-          <template #actions><button class="gx-btn gx-btn--text" type="button" @click="finishDialog(false)">Cancel</button><button ref="confirmButton" class="gx-btn" :class="{'gx-btn--danger': dialog.danger}" type="button" @click="finishDialog(true)">{{ dialog.confirmLabel }}</button></template>
+          <template #actions><button ref="cancelButton" class="gx-btn gx-btn--text" type="button" @click="finishDialog(false)">Cancel</button><button ref="confirmButton" class="gx-btn" :class="{'gx-btn--danger': dialog.danger}" type="button" @click="finishDialog(true)">{{ dialog.confirmLabel }}</button></template>
       </GxDialog>
     </div>
   `,

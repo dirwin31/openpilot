@@ -213,6 +213,13 @@ export const ControlsCategorySelector = {
     listKey(event) {
       if (event.key === 'Escape') { event.preventDefault(); this.open = false; this.focusCenter(); return }
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.pick(this.highlighted); return }
+      const rows = Math.ceil(this.categories.length / 2)
+      const across = event.key === 'ArrowRight' ? this.highlighted + rows : event.key === 'ArrowLeft' ? this.highlighted - rows : null
+      if (across !== null) {
+        event.preventDefault()
+        if (this.categories[across]) { this.highlighted = across; this.revealHighlighted() }
+        return
+      }
       const index = event.key === 'Home' ? 0 : event.key === 'End' ? this.categories.length - 1 :
         event.key === 'ArrowDown' ? this.highlighted + 1 : event.key === 'ArrowUp' ? this.highlighted - 1 : null
       if (index === null) return

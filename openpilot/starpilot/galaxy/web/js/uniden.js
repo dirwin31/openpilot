@@ -416,7 +416,7 @@ export const UnidenPanel = {
           <div class="gx-layout__leave-copy"><h3 id="gx-uniden-learn-title">{{ learnWarnings[confirmLearn].title }}</h3>
             <p id="gx-uniden-learn-body">{{ learnWarnings[confirmLearn].body }}</p></div>
           <div class="gx-layout__leave-actions">
-            <button type="button" class="gx-btn gx-btn--tonal" @click="confirmLearn = null">Keep it off</button>
+            <button type="button" class="gx-btn gx-btn--text" @click="confirmLearn = null">Keep it off</button>
             <button type="button" class="gx-btn" @click="confirmLearnBand">Learn {{ bands[confirmLearn] }} lockouts</button>
           </div>
         </GxDialog>
@@ -424,7 +424,7 @@ export const UnidenPanel = {
           <div class="gx-layout__leave-copy"><h3 id="gx-uniden-leave-title">Leave without saving your changes?</h3>
             <p id="gx-uniden-leave-body">Save your Uniden settings before leaving, keep editing, or discard the changes.</p></div>
           <div class="gx-layout__leave-actions">
-            <button type="button" class="gx-btn gx-btn--tonal" @click="cancelLeave">Keep editing</button>
+            <button type="button" class="gx-btn gx-btn--text" @click="cancelLeave">Keep editing</button>
             <button type="button" class="gx-btn gx-btn--danger" @click="discardAndLeave">Discard and leave</button>
             <button type="button" class="gx-btn" :disabled="!parked || busy" @click="saveAndLeave">{{ busy ? 'Saving…' : 'Save changes' }}</button>
           </div>

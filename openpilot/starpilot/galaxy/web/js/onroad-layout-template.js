@@ -543,7 +543,7 @@ export const ONROAD_LAYOUT_TEMPLATE = `
           <p id="gx-layout-leave-body">Save your {{ projection ? 'StarPort' : 'comma' }} layout before leaving, keep editing, or discard this draft.</p></div>
         <GxNotice v-if="state.error" tone="danger">{{ state.error }}</GxNotice>
         <div class="gx-layout__leave-actions">
-          <button type="button" class="gx-btn gx-btn--tonal" @click="cancelLeave">Keep editing</button>
+          <button type="button" class="gx-btn gx-btn--text" @click="cancelLeave">Keep editing</button>
           <button type="button" class="gx-btn gx-btn--danger" @click="leave(state.discard)">Discard and leave</button>
           <button type="button" class="gx-btn" :disabled="!saveAvailable" @click="saveAndLeave">{{ state.status === 'saving' ? 'Saving…' : 'Save changes' }}</button>
         </div>

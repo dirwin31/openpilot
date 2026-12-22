@@ -246,7 +246,7 @@ export const OfflineRoadMapsPanel = {
   template: `
     <div class="gx-stack" :inert="busy" :aria-busy="busy || undefined">
     <section class="gx-card gx-offline-roads gx-card--flush-header" aria-label="Offline road maps">
-      <div class="gx-section__header"><i class="bi bi-map" aria-hidden="true"></i><h3 class="gx-section__title">Saved offline road maps</h3><span class="gx-pill">Mapbox only</span></div>
+      <div class="gx-section__header"><i class="bi bi-map" aria-hidden="true"></i><h2 class="gx-section__title">Saved offline road maps</h2><span class="gx-pill">Mapbox only</span></div>
       <p v-if="mode !== 'local'" class="gx-note">Connect to your comma to manage offline road maps.</p>
       <template v-else>
         <GxNotice tone="danger" v-if="error">{{ error }}</GxNotice>
@@ -271,7 +271,7 @@ export const OfflineRoadMapsPanel = {
       </template>
     </section>
     <section v-if="mode === 'local'" class="gx-card gx-offline-roads gx-card--flush-header" aria-label="Add an offline area">
-      <div class="gx-section__header"><i class="bi bi-cloud-download" aria-hidden="true"></i><h3 class="gx-section__title">Add an offline area</h3></div>
+      <div class="gx-section__header"><i class="bi bi-cloud-download" aria-hidden="true"></i><h2 class="gx-section__title">Add an offline area</h2></div>
       <p class="gx-note">Saves Mapbox road lines on your comma so the map overlay keeps drawing roads with no cell signal. Google Maps tiles require internet and can't be saved offline, so these road lines always back them up. Downloads happen on Wi-Fi.</p>
       <div class="gx-offline-roads__stats">
         <div class="gx-offline-roads__stat"><span>Downloader</span><strong>{{ serviceLabel }}</strong></div>
@@ -299,7 +299,7 @@ export const OfflineRoadMapsPanel = {
             <input id="offline-area-radius" class="gx-slider" :style="sliderFill(radius, range.min, range.max)" type="range" :min="range.min" :max="range.max" step="1" v-model.number="radius" @change="focus(point, radiusKm)">
             <p class="gx-note" role="status">≈ {{ estimate.tiles.toLocaleString() }} tiles · {{ formatBytes(estimate.downloadBytes) }} to download · {{ formatBytes(estimate.storedBytes) }} on the comma</p>
             <p v-if="estimate.tiles > freeTilesLeft" class="gx-note">Only {{ freeTilesLeft.toLocaleString() }} tiles are left in this comma's allowance this month. The area resumes after the 1st.</p>
-            <div class="gx-settings__controls"><button type="button" class="gx-btn gx-btn--text" @click="point = null">Cancel</button>
+            <div class="gx-settings__controls gx-actions"><button type="button" class="gx-btn gx-btn--text" @click="point = null">Cancel</button>
               <button type="button" class="gx-btn" :disabled="!saveAvailable" @click="save">Save area</button></div>
           </template>
           <p v-if="notice" class="gx-note" role="status">{{ notice }}</p>

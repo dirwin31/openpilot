@@ -89,6 +89,6 @@ export const FlmBackup = {
     <GxDialog v-if="pending" labelledby="flm-restore-title" @close="!busy && (pending=null)"><h3 id="flm-restore-title">Restore this tune?</h3>
       <p>{{ pending.question }}</p><p v-if="busy" role="status">Restoring…</p><p>{{ pending.count }} {{ pending.count === 1 ? 'setting' : 'settings' }} would change.</p>
       <details><summary>Changes</summary><p v-for="(row, index) in pending.changes" :key="index">{{ row[0] }}: {{ row[1] ?? 'not saved' }} → {{ row[2] }}</p></details>
-      <template #actions><button type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="pending=null">Back</button>
+      <template #actions><button type="button" class="gx-btn gx-btn--text" :disabled="busy" @click="pending=null">Back</button>
       <button type="button" class="gx-btn" :disabled="busy || !parked" @click="restore">Restore settings</button></template></GxDialog></details>`,
 }

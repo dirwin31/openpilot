@@ -576,7 +576,7 @@ export const NavigationPage = {
       <ul v-if="view === 'setup' && sources.length" class="gx-navigation__sources" aria-label="Current sources">
         <li v-for="source in sources" :key="source.label"><a class="gx-navigation__chip" href="#/navigation/setup" @click.prevent="source.gps ? openGpsSetup() : openSection('setup')"><i class="bi" :class="source.icon" aria-hidden="true"></i><span>{{ source.label }}: {{ source.value }}</span></a></li>
       </ul>
-      <section v-if="view === 'destination'" ref="section_route" class="gx-navigation__destination"><h3>Destination</h3>
+      <section v-if="view === 'destination'" ref="section_route" class="gx-navigation__destination"><h2>Destination</h2>
         <div class="gx-navigation__workspace">
         <div class="gx-navigation__panel">
           <p v-if="mode === 'local' && !data" role="status" class="gx-note">{{ error ? 'Navigation could not be loaded.' : 'Connecting to your comma…' }}</p>
@@ -585,7 +585,7 @@ export const NavigationPage = {
           <GxNotice tone="danger" v-if="error">{{ error }}</GxNotice>
           <p v-if="stale && data" class="gx-card gx-navigation__section gx-note gx-card--flush-header">Showing the last received route. Reconnecting before accepting changes.</p>
           <GxNotice v-if="offline" tone="warn">Your comma has no network connection. Download maps when you're back online to see them offline. New routes need internet.
-            <a class="gx-btn gx-btn--tonal" href="#/navigation/maps" @click.prevent="openSection('maps')">Open offline maps</a></GxNotice>
+            <template #actions><a class="gx-btn gx-btn--tonal" href="#/navigation/maps" @click.prevent="openSection('maps')">Open offline maps</a></template></GxNotice>
           <GxNotice v-else-if="usingSavedLocation"><ul class="gx-navigation__saved-location">
             <li>Uses last saved location, needs internet</li>
             <li>Live guidance starts once GPS is acquired</li></ul></GxNotice>
@@ -746,7 +746,7 @@ export const NavigationPage = {
           <div class="gx-step__head">
             <span class="gx-step__num" aria-hidden="true"><i v-if="data?.hasKey" class="bi bi-check-lg"></i><template v-else>1</template></span>
             <div>
-              <div class="gx-navigation__step-title"><h3>Mapbox key</h3><span class="gx-starport-pill gx-pill gx-pill--dot" :class="data?.hasKey ? 'gx-starport-pill--ready' : 'gx-starport-pill--soon'" role="status">{{ !data ? 'Loading…' : data.hasKey ? 'Key saved' : 'Needs a key' }}</span></div>
+              <div class="gx-navigation__step-title"><h2>Mapbox key</h2><span class="gx-starport-pill gx-pill gx-pill--dot" :class="data?.hasKey ? 'gx-starport-pill--ready' : 'gx-starport-pill--soon'" role="status">{{ !data ? 'Loading…' : data.hasKey ? 'Key saved' : 'Needs a key' }}</span></div>
               <p>Required, with or without Google. Finds places, saves offline roads, plans routes and backs up Google.</p>
             </div>
             <button v-if="data?.hasKey" type="button" class="gx-btn gx-btn--tonal" :aria-expanded="mapboxOpen" aria-controls="navigation-mapbox" @click="mapboxOpen = !mapboxOpen">{{ mapboxOpen ? 'Hide' : 'Manage' }}</button>
@@ -777,7 +777,7 @@ export const NavigationPage = {
           <div class="gx-step__head">
             <span class="gx-step__num" aria-hidden="true"><i v-if="data?.hasGoogleKey" class="bi bi-check-lg"></i><template v-else>2</template></span>
             <div>
-              <div class="gx-navigation__step-title"><h3>Google key</h3><span class="gx-starport-pill gx-pill gx-pill--dot" :class="data?.hasGoogleKey ? 'gx-starport-pill--ready' : ''" role="status">{{ data?.hasGoogleKey ? (googleWorking ? 'Key saved · ' + googleWorking : 'Key saved') : 'Optional' }}</span></div>
+              <div class="gx-navigation__step-title"><h2>Google key</h2><span class="gx-starport-pill gx-pill gx-pill--dot" :class="data?.hasGoogleKey ? 'gx-starport-pill--ready' : ''" role="status">{{ data?.hasGoogleKey ? (googleWorking ? 'Key saved · ' + googleWorking : 'Key saved') : 'Optional' }}</span></div>
               <p>Added on top of the Mapbox key. Unlocks Google's street &amp; traffic map, live-traffic routes and place search.</p>
             </div>
             <button type="button" class="gx-btn gx-btn--tonal" :aria-expanded="googleOpen" aria-controls="navigation-google" @click="googleOpen = !googleOpen">{{ googleOpen ? 'Hide' : data?.hasGoogleKey ? 'Manage' : 'Add key' }}</button>
@@ -820,7 +820,7 @@ export const NavigationPage = {
         <section class="gx-card gx-step">
           <div class="gx-step__head">
             <span class="gx-step__num" aria-hidden="true">3</span>
-            <div><h3>Choose your sources</h3><p>Google choices need both keys. Each one falls back to Mapbox if it can't work.</p></div>
+            <div><h2>Choose your sources</h2><p>Google choices need both keys. Each one falls back to Mapbox if it can't work.</p></div>
           </div>
           <div class="gx-step__body">
             <ChoiceGroup label="Map picture" :model-value="data?.mapProvider || 'mapbox'" :options="mapChoices" :disabled="!available || !data"
@@ -867,7 +867,7 @@ export const NavigationPage = {
         <section class="gx-card gx-step">
           <div class="gx-step__head">
             <span class="gx-step__num" aria-hidden="true"><i class="bi bi-send"></i></span>
-            <div><h3>Ways to send a destination</h3><p>Start a trip from Galaxy or share a place straight from your phone.</p></div>
+            <div><h2>Ways to send a destination</h2><p>Start a trip from Galaxy or share a place straight from your phone.</p></div>
           </div>
           <div class="gx-step__body">
             <ul class="gx-starport-list gx-list" aria-label="Ways to set a destination">

@@ -43,7 +43,7 @@ export const DrivingPage = {
       <GxState v-if="mode !== 'local'">Local driving settings are unavailable in preview.</GxState>
       <template v-else>
         <section v-for="group in groups" :key="group.title" class="gx-driving__group">
-          <h3>{{ group.title }}</h3>
+          <h2>{{ group.title }}</h2>
           <div class="gx-grid">
             <MenuTile v-for="item in group.items" :key="item.page" :icon="item.icon" :title="item.title" :description="item.detail" @select="go('/driving/' + item.page)" />
           </div>

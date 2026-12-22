@@ -214,7 +214,7 @@ export const ControllersPage = {
           <GxNotice v-if="changed" tone="warn">Controller settings changed. Reload before saving.<template #actions><button class="gx-btn gx-btn--tonal" type="button" @click="reload">Reload</button></template></GxNotice>
           <div class="gx-row gx-row--borderless"><div class="gx-row__info"><span class="gx-row__label">Enable assigned controller buttons</span></div>
             <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Enable assigned controller buttons" v-model="state.draft.enabled" :disabled="!canEdit" @change="save"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
-          <h4>Attached Controllers</h4>
+          <h2>Attached Controllers</h2>
           <p v-if="!state.status.devices.length" class="gx-note">No controller is attached. Plug in a USB controller or <a class="gx-link" href="#/bluetooth">pair in Bluetooth</a>.</p>
           <div v-for="device in state.status.devices" :key="device.id" class="gx-row gx-controllers__row"><div class="gx-row__info"><span class="gx-row__label">{{ device.name }}</span><span class="gx-row__desc">{{ device.bus === 3 ? 'USB' : 'Bluetooth' }}</span></div></div>
           <div class="gx-driving__actions gx-actions"><button class="gx-btn gx-btn--tonal" type="button" :disabled="!editable" @click="test">{{ state.status.testing ? 'Stop test' : 'Test buttons (20s)' }}</button></div>

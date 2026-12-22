@@ -630,3 +630,10 @@ assert.match(ModelsPage.template, /:aria-expanded="showAllModels"/)
   void favorite
 }
 console.log('Jetson rows reach the comma')
+
+for (const danger of [true, false]) {
+  const focused = []
+  const dialogPage = { $nextTick: run => run(), $refs: { cancelButton: { focus: () => focused.push("cancel") }, confirmButton: { focus: () => focused.push("confirm") } } }
+  ModelsPage.methods.confirmAction.call(dialogPage, { title: "Delete Model", danger })
+  assert.deepEqual(focused, [danger ? "cancel" : "confirm"], "a destructive dialog starts on Cancel")
+}

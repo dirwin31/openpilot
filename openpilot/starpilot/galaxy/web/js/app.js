@@ -235,6 +235,12 @@ createApp({
     }
     window.addEventListener('scroll', this.onPageScroll, { passive: true })
     window.addEventListener('focusin', this.onPageFocus)
+    this.onDrawerKey = event => {
+      if (event.key !== 'Escape' || !state.drawerOpen || state.navPinned || document.querySelector('dialog[open]')) return
+      state.drawerOpen = false
+      this.$refs.menuButton?.focus()
+    }
+    window.addEventListener('keydown', this.onDrawerKey)
     this.stopLocalization = startLocalization()
     document.documentElement.dataset.theme = state.theme
     document.documentElement.classList.toggle("gx-ios-safari", appDownloadPlatform() === "ios" && navigator.standalone !== true)
@@ -261,6 +267,7 @@ createApp({
   beforeUnmount() {
     window.removeEventListener('scroll', this.onPageScroll)
     window.removeEventListener('focusin', this.onPageFocus)
+    window.removeEventListener('keydown', this.onDrawerKey)
     this.stopLocalization?.()
     reconnectEnabled = false
     clearTimeout(reconnectTimer)
@@ -284,11 +291,11 @@ createApp({
             <button v-if="state.monitorMode === 'local' && authState.status === 'authenticated' && !authState.localAccess && !authState.gatewayAccess" type="button" class="gx-btn gx-btn--tonal" @click="signOut">Sign out</button></div>
         </div>
         <button type="button" class="gx-icon-btn gx-theme-toggle" :aria-label="isLight ? 'Switch to dark mode' : 'Switch to light mode'" @click="toggleTheme"><i class="bi" :class="isLight ? 'bi-moon-stars-fill' : 'bi-sun-fill'"></i></button>
-        <button type="button" class="gx-icon-btn gx-appbar__menu" aria-label="Menu" @click="state.drawerOpen=true"><i class="bi bi-list"></i></button>
+        <button type="button" class="gx-icon-btn gx-appbar__menu" ref="menuButton" aria-label="Menu" @click="state.drawerOpen=true"><i class="bi bi-list"></i></button>
       </header>
       <div v-if="state.drawerOpen && !state.navPinned" class="gx-underlay" @click="state.drawerOpen=false"></div>
-      <aside class="gx-drawer" :class="{open:state.drawerOpen || state.navPinned}" aria-label="Galaxy navigation">
-        <div class="gx-drawer__header"><span class="gx-brand" aria-hidden="true"></span><span class="gx-drawer-title">Galaxy</span><button type="button" class="gx-icon-btn gx-drawer__theme" :aria-label="isLight ? 'Switch to dark mode' : 'Switch to light mode'" @click="toggleTheme"><i class="bi" :class="isLight ? 'bi-moon-stars-fill' : 'bi-sun-fill'"></i></button><button type="button" class="gx-icon-btn gx-drawer__pin" :aria-pressed="state.navPinned" :aria-label="state.navPinned ? 'Unpin navigation' : 'Pin navigation'" @click="togglePin"><i class="bi" :class="state.navPinned ? 'bi-pin-angle-fill' : 'bi-pin-angle'"></i></button></div>
+      <aside class="gx-drawer" :class="{open:state.drawerOpen || state.navPinned}" :inert="!state.drawerOpen && !state.navPinned" aria-label="Galaxy navigation">
+        <div class="gx-drawer__header"><span class="gx-brand" aria-hidden="true"></span><span class="gx-drawer-title">Galaxy</span><button type="button" class="gx-icon-btn gx-drawer__pin" :aria-pressed="state.navPinned" :aria-label="state.navPinned ? 'Unpin navigation' : 'Pin navigation'" @click="togglePin"><i class="bi" :class="state.navPinned ? 'bi-pin-angle-fill' : 'bi-pin-angle'"></i></button></div>
         <div class="gx-nav-section"><div class="gx-nav-section__title">Main</div>
           <button v-for="item in menuItems" :key="item.path" type="button" class="gx-nav-item" :class="{active:isActive(item.path)}" :aria-current="isActive(item.path) ? 'page' : null" @click="goFromMenu(item.path)"><i class="bi" :class="item.icon" aria-hidden="true"></i><span>{{ item.name }}</span></button>        </div>
         <div class="gx-nav-section gx-nav-section--controls"><div class="gx-nav-section__title">Settings</div>

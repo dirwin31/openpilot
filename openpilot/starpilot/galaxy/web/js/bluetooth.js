@@ -335,14 +335,16 @@ export const BluetoothPage = {
         <template v-if="forgetting.state === 'done'">
           <h3 id="gx-bt-forget-title">{{ forgetting.name }} forgotten</h3>
           <p id="gx-bt-forget-body">Also remove the comma from the device's Bluetooth list, or it may keep trying to reconnect or fail to pair again later.</p>
-          <div class="gx-settings__controls gx-actions"><button class="gx-btn" @click="closeForget">Done</button></div>
         </template>
         <template v-else>
           <h3 id="gx-bt-forget-title">Forget {{ forgetting.name }}?</h3>
           <p id="gx-bt-forget-body">The comma will remove it and stop connecting to it. To use it again, you'll need to pair it again.</p>
           <GxNotice v-if="forgetting.state === 'failed'" tone="danger">{{ error || 'The device could not be forgotten. Try again.' }}</GxNotice>
-          <div class="gx-settings__controls gx-actions"><button type="button" class="gx-btn gx-btn--text" :disabled="forgetting.state === 'working'" @click="closeForget">Cancel</button>
-            <button class="gx-btn gx-btn--danger" :disabled="forgetting.state === 'working'" @click="confirmForget">{{ forgetting.state === 'working' ? 'Forgetting…' : forgetting.state === 'failed' ? 'Try again' : 'Forget' }}</button></div>
+        </template>
+        <template #actions>
+          <button v-if="forgetting.state === 'done'" type="button" class="gx-btn" @click="closeForget">Done</button>
+          <template v-else><button type="button" class="gx-btn gx-btn--text" :disabled="forgetting.state === 'working'" @click="closeForget">Cancel</button>
+            <button type="button" class="gx-btn gx-btn--danger" :disabled="forgetting.state === 'working'" @click="confirmForget">{{ forgetting.state === 'working' ? 'Forgetting…' : forgetting.state === 'failed' ? 'Try again' : 'Forget' }}</button></template>
         </template>
       </GxDialog>
       <ConnectionLogs v-if="mode === 'local' && !unidenSettings" panel :on-unauthorized="unauthorized" @help="go('/logs/help/connection')" />

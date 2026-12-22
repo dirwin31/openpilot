@@ -213,9 +213,9 @@ export const Home = {
       <div class="gx-home__hero gx-page-header">
         <div><h1>Dashboard</h1><p class="gx-note">Your saved drives and current device</p></div><div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/logs/help')">Get help</button><WikiHelp /></div>
       </div>
-      <section v-if="mode === 'local'" class="gx-card gx-home__last gx-card--featured">
-        <div class="gx-home__last-head"><div class="gx-home__kicker"><span></span> Last drive</div>
-          <span v-if="driving?.last" class="gx-home__model-tag gx-pill"><i class="bi bi-cpu" aria-hidden="true"></i> {{ driving.last.model }}</span></div>
+      <section v-if="mode === 'local'" class="gx-card gx-home__last gx-card--featured gx-card--flush-header">
+        <div class="gx-section__header"><i class="bi bi-car-front" aria-hidden="true"></i><h2 class="gx-section__title">Last Drive</h2>
+          <span v-if="driving?.last" class="gx-home__model-tag gx-pill"><i class="bi bi-cpu" aria-hidden="true"></i><span>{{ driving.last.model }}</span></span></div>
         <p v-if="drives.status !== 'ready'" role="status">{{ drives.status === 'loading' ? 'Loading your drives…' : drives.error || 'Drive history is unavailable.' }}</p>
         <p v-else-if="!driving.last" class="gx-home__subtle">No saved drives yet.</p>
         <template v-else>
