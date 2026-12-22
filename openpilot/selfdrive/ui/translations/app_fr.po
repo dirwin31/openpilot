@@ -7248,7 +7248,7 @@ msgid "Long actions fire while held."
 msgstr "Les actions longues se déclenchent pendant le maintien."
 
 #: openpilot/starpilot/galaxy/web/js/record-history.js
-msgid "Longest duration"
+msgid "Longest first"
 msgstr "Durée la plus longue"
 
 #: openpilot/starpilot/galaxy/settings.py
@@ -11954,7 +11954,7 @@ msgid "Short press"
 msgstr "Appui court"
 
 #: openpilot/starpilot/galaxy/web/js/record-history.js
-msgid "Shortest duration"
+msgid "Shortest first"
 msgstr "Durée la plus courte"
 
 #: openpilot/starpilot/galaxy/web/js/galaxy.js

@@ -7244,7 +7244,7 @@ msgid "Long actions fire while held."
 msgstr "Thao tác nhấn giữ kích hoạt khi đang giữ."
 
 #: openpilot/starpilot/galaxy/web/js/record-history.js
-msgid "Longest duration"
+msgid "Longest first"
 msgstr "Thời lượng dài nhất"
 
 #: openpilot/starpilot/galaxy/settings.py
@@ -11950,7 +11950,7 @@ msgid "Short press"
 msgstr "Nhấn ngắn"
 
 #: openpilot/starpilot/galaxy/web/js/record-history.js
-msgid "Shortest duration"
+msgid "Shortest first"
 msgstr "Thời lượng ngắn nhất"
 
 #: openpilot/starpilot/galaxy/web/js/galaxy.js

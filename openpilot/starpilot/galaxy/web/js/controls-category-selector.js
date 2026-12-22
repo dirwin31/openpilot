@@ -5,7 +5,7 @@ import { haptic } from './haptics.js'
 // `title` names the settings page in view for the breadcrumb, including one opened in place.
 export const categoryBar = reactive({ page: null, title: null })
 
-const STEP_ZONE = 0.3 // Share of the wheel at each end where a tap steps instead of opening the list.
+const STEP_ZONE = 1 / 3 // Share of the wheel at each end where a tap steps instead of opening the list.
 const TAP_TRAVEL = 5
 const DRAG_TRAVEL = 7
 const FLICK_TRAVEL = 24

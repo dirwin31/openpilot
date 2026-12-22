@@ -8554,7 +8554,7 @@
       ]
     },
     {
-      "source": "Longest duration",
+      "source": "Longest first",
       "refs": [
         "openpilot/starpilot/galaxy/web/js/record-history.js"
       ]
@@ -15546,7 +15546,7 @@
       ]
     },
     {
-      "source": "Shortest duration",
+      "source": "Shortest first",
       "refs": [
         "openpilot/starpilot/galaxy/web/js/record-history.js"
       ]

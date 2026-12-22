@@ -20,6 +20,7 @@ assert.match(app, /MOBILE_CATEGORIES = \[\.\.\.MOBILE_DESTINATIONS, \.\.\.CONTRO
 assert.match(css, /@media \(max-width: 767px\)\s*\{\s*\.gx-appbar \.gx-appbar__menu \{ display: none; \}/, 'mobile uses the bottom bar')
 assert.match(css, /@media \(min-width: 768px\)\s*\{\s*\.gx-back-btn \{ display: none; \}\s*\.gx-bottom-bar \{ display: none; \}/, 'desktop uses the menu')
 assert.match(css, /\.gx-bars-hidden \.gx-bottom-bar \{/)
+assert.match(css, /\.gx-bottom-bar__home \{[^}]*margin-right: calc\(-1 \* var\(--bottomnav-height\)\)/, 'Home overlaps the wheel, which stays centered on the page')
 assert.match(app, /v-for="category in CONTROL_CATEGORIES"[^\n]*active:activeCategoryPath === '\/controls\/category\/' \+ category\.id/)
 assert.doesNotMatch(css, /\.gx-nav-section--controls\s*\{[^}]*display:\s*none/)
 console.log('Destination and settings navigation use their respective primary tabs')
