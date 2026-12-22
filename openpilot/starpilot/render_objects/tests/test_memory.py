@@ -712,6 +712,15 @@ def test_merged_lateral_track_uses_newest_miss_state():
   assert memory.objects == [old] and old.last_seen == .6 and not old.missed_lateral
 
 
+def test_a_doubtful_car_missed_at_speed_goes_and_does_not_come_back_beside_us():
+  d = Drive()
+  for x, y in ((45., 5.), (42., 4.4), (39., 3.8)):  # range noise read as a car closing in along the camera's ray
+    shown = d.step(32., [Seen(VEHICLE, .5, x, y)], seconds=.2)
+  assert shown
+  seen = [d.step(32., [], seconds=.1) for _ in range(20)]
+  assert not any(seen[6:]), 'neither ahead of us nor sliding by'
+
+
 def test_a_well_seen_car_does_not_coast_into_our_lane_at_speed():
   d = Drive()
   for i in range(8):

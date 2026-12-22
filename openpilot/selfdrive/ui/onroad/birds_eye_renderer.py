@@ -250,6 +250,7 @@ PATH_WIDTH = 1.7
 LANE_WIDTH = 0.14
 EDGE_WIDTH = 0.28
 MODEL_LEAD_PROB = 0.5
+LEAD_TWIN_RANGE = 0.25  # share of a lead's distance by which the camera's own range for the same car may differ
 SMOOTHING = 0.55     # blend toward each new model frame
 LEAD_SMOOTHING = 0.5
 OBJECT_CAR = (174, 178, 183)
@@ -570,10 +571,19 @@ def camera_path_end(lead_d_rel: float | None, draw_distance: float) -> float:
   return float(np.clip(lead_d - min(lead_d * 0.35, 10.0), 0.0, draw_distance))
 
 
+def matched_lead(lead, camera_points, lead_ids) -> bool:
+  """Whether one of the camera's cars is already this lead, by its track or by standing on it."""
+  return any(int(pt.trackId) >= CAMERA_TRACK_ID_BASE and
+             (int(pt.trackId) in lead_ids or (abs(pt.dRel - lead.d_rel) < 6.0 and abs(-pt.yRel - lead.y) < 2.0))
+             for pt in camera_points)
+
+
 def scene_leads(radar_state, model, tracks=None, camera_points=()) -> list[BirdsEyeLead]:
   """Radar leads first, then the vehicles the car's camera lists (radarTracks points from CAMERA_TRACK_ID_BASE up,
   the 2022+ Civic), then each confident model lead (leadsV3 prob >= MODEL_LEAD_PROB), each where no drawn lead is
-  within 6 m / 2 m of it (the three model entries are the lead at three probability horizons, usually one car).
+  within 6 m / 2 m of it (the three model entries are the lead at three probability horizons, usually one car). The
+  model's range drifts from the camera's far ahead, so each lead also takes the camera's nearest car in its lane within
+  LEAD_TWIN_RANGE of its distance: the same car, which would otherwise be drawn twice.
 
   A radar (radard-fused) lead's lateral position is -yRel and nothing else: it is drawn where radard puts it,
   unclamped, so a lead changing lanes moves across the lane lines."""
@@ -600,11 +610,17 @@ def scene_leads(radar_state, model, tracks=None, camera_points=()) -> list[Birds
                                   braking=braking, ahead=ahead(float(lead.dRel), y)))
   lead_ids = {int(getattr(lead, 'radarTrackId', -1)) for lead in (radar_state.leadOne, radar_state.leadTwo)
               if lead.present} if radar_state is not None else set()
+  cars = []
   for pt in camera_points:
     d, y, v_rel = float(pt.dRel), -float(pt.yRel), float(pt.vRel)
-    if (int(pt.trackId) < CAMERA_TRACK_ID_BASE or int(pt.trackId) in lead_ids or not (math.isfinite(d) and d > 0)
-        or not math.isfinite(y) or any(abs(o.d_rel - d) < 6.0 and abs(o.y - y) < 2.0 for o in leads)):
-      continue
+    if (int(pt.trackId) >= CAMERA_TRACK_ID_BASE and int(pt.trackId) not in lead_ids and math.isfinite(d) and d > 0
+        and math.isfinite(y) and not any(abs(o.d_rel - d) < 6.0 and abs(o.y - y) < 2.0 for o in leads)):
+      cars.append((d, y, v_rel))
+  for lead in list(leads):
+    twins = [car for car in cars if abs(car[1] - lead.y) < 2.0 and abs(car[0] - lead.d_rel) < LEAD_TWIN_RANGE * lead.d_rel]
+    if twins and lead.radar and not matched_lead(lead, camera_points, lead_ids):
+      cars.remove(min(twins, key=lambda car: abs(car[0] - lead.d_rel)))
+  for d, y, v_rel in cars:
     leads.append(BirdsEyeLead(d, y, v_rel if math.isfinite(v_rel) else 0.0, radar=True, ahead=ahead(d, y)))
   for xs, ys in tracks:
     d, y = float(xs[0]) - EGO_FRONT, float(ys[0])

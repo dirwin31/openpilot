@@ -13,6 +13,7 @@ SIZED = {TRAFFIC_LIGHT: 1.05, STOP_SIGN: 0.76}
 GROUND_ALSO = (HYDRANT,)
 MIN_X, MAX_X = 2.0, 120.0
 MAX_Y = 40.0
+HOOD_X, HOOD_Y, HOOD_SCORE = 4.5, 1.5, 0.6  # a faint car this close in our own lane is a reflection on the hood
 # Known road cameras by resolution; anything else scales the comma 4 lens.
 FOCALS = {(1928, 1208): 2648.0, (1344, 760): 1522.0 * 3 / 4}
 DEVICE_FROM_VIEW = np.array([[0., 0., 1.], [1., 0., 0.], [0., 1., 0.]])
@@ -113,6 +114,9 @@ class Camera:
          (speed is not None and speed > 5. and box.y0 > .25 * self.height and box.y1 > 1.025 * self.height and box.x1 - box.x0 > .97 * self.width))):
       return None, False, None
     point = self.display_point(box, candidate=True)
+    if (box.cls == VEHICLE and box.score < HOOD_SCORE and point is not None and
+        point[0] < HOOD_X and abs(point[1]) < HOOD_Y):
+      return None, False, None
     if box.cls == PERSON and point is not None:
       # Near the horizon, foot contact can put a standing person tens of
       # meters beyond their crossing. Bound that estimate by visible height.

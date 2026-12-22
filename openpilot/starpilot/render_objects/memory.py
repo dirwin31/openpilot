@@ -53,6 +53,8 @@ UNSURE_STILL_V = 8.0       # m/s: while we drive this fast ...
 UNSURE_STILL_X = 10.0      # ... a car this far ahead with no motion of its own established ...
 UNSURE_STILL_S = 0.3       # ... and unseen this long is not held in place: it would slide back at our speed
 UNSURE_STILL_FADE_S = 0.3
+DOUBT_SCORE = 0.6          # below this score, or with fewer sightings, a speed is mostly range noise and gets the same treatment
+DOUBT_SIGHTINGS = 6
 CAR_COAST_S = 3.0
 REAR_BUMPER_M = -4.0
 MAX_PREDICTION_S = 0.75
@@ -93,6 +95,7 @@ class Remembered:
   lamp: int = 0
   missed_lateral: bool = False
   face: int = 0  # lit headlights count up, lit taillights down
+  lost: bool = False  # a doubtful car missed ahead of us at speed: hidden until it is seen again
 
   @property
   def moving(self) -> bool:
@@ -473,6 +476,7 @@ class ObjectMemory:
       o.short_coast = False
       o.fade_on_miss = False
       o.missed_lateral = False
+      o.lost = False
       o.sightings = 1 if stale_first else o.sightings + 1
       if o.cls != item.cls and item.cls == CYCLIST:
         o.cls = CYCLIST
@@ -699,10 +703,10 @@ class ObjectMemory:
           and abs(o.y - p.y * o.x / p.x) < 1.6 for p in self.objects):
           o.superseded = True
           continue
-      unseen = now - o.last_seen
-      if (unseen > UNSURE_STILL_S and self._v > UNSURE_STILL_V and o.x > UNSURE_STILL_X and o.cls == VEHICLE
-          and not o.moving and not o.crossing and in_view(o.x, o.y)):
-        alpha = min(alpha, 1. - (unseen - UNSURE_STILL_S) / UNSURE_STILL_FADE_S)
+      if self._unseen_at_speed(o, now) and (o.lost or (o.x > UNSURE_STILL_X and in_view(o.x, o.y) and (
+          not o.moving or o.score < DOUBT_SCORE or o.sightings < DOUBT_SIGHTINGS))):
+        o.lost = True  # it must not come back once its guessed motion has carried it beside us
+        alpha = min(alpha, 1. - (now - o.last_seen - UNSURE_STILL_S) / UNSURE_STILL_FADE_S)
         if alpha <= 0.0:
           continue
       if o.short_coast or o.fade_on_miss:

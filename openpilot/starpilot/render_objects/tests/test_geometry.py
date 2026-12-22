@@ -194,3 +194,10 @@ def test_hood_return_spanning_lower_corners_does_not_create_another_car(monkeypa
                 hood._replace(y1=700.), hood._replace(score=.92), hood._replace(cls=PERSON)):
     cam.locate(other, 14.)
     assert observed[-1] is other
+
+
+def test_a_faint_car_on_our_own_hood_is_a_reflection():
+  cam = geometry.Camera(1344, 760)
+  hood = 600., 640., 744., 380. + cam.f * 1.22 / 4.
+  assert cam.locate(Box(VEHICLE, .4, *hood), 20.)[0] is None
+  assert cam.locate(Box(VEHICLE, .9, *hood), 0.)[0] is not None, 'a car we stopped behind'

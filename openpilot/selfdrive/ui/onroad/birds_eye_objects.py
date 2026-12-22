@@ -168,7 +168,7 @@ class ObjectLayer:
 
 def overlapping(x, y, leads):
   # Range uncertainty increases with distance. Keep the measured/fused lead, including its label.
-  return next((lead for lead in leads if abs(x - lead[0]) < 4. + .1 * max(lead[0], 0.) and abs(y - lead[1]) < 1.6), None)
+  return next((lead for lead in leads if abs(x - lead[0]) < 4. + .2 * max(lead[0], 0.) and abs(y - lead[1]) < 1.6), None)
 
 
 def lane_centre(scene, x):
