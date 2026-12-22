@@ -334,15 +334,17 @@ def test_honda_descriptor_uses_next_turn_image_without_dimensions():
   assert stream.image_size is None  # no invented size; semantic guidance is still sent
 
 
-def phone_feed(monkeypatch, *, observed_age_s, speed, distance=200., known=True, totals=None):
+def phone_feed(monkeypatch, *, observed_age_s, speed, distance=200., known=True, totals=None, frame_age_s=None,
+               control=False):
   import time
   from types import SimpleNamespace as NS
   now = time.monotonic_ns()
   instruction = NS(text='Turn right onto Main St', maneuverType='turn', maneuverModifier='right', distanceMeters=distance,
                    remainingDistanceMeters=totals[0] if totals else 0., remainingDurationSeconds=totals[1] if totals else 0.)
   nav = NS(version=2, status='guiding', source='phone:googleMaps', distanceKnown=known, totalsKnown=totals is not None,
-           instruction=instruction,
-           observationMonoTime=now - int(observed_age_s * 1e9))
+           instruction=instruction, controlValid=control, observationMonoTime=now - int(observed_age_s * 1e9),
+           locationMonoTime=now - int(observed_age_s * 1e9) if control else 0,
+           frameMonoTime=now - int((observed_age_s if frame_age_s is None else frame_age_s) * 1e9))
 
   class SM(dict):
     valid = {'starpilotNavigation': True, 'carState': True}
@@ -362,6 +364,45 @@ def test_phone_guidance_reaches_the_car_display_and_counts_down(monkeypatch):
   snapshot = phone_feed(monkeypatch, observed_age_s=4., speed=10.)._read_cereal()
   assert snapshot['road'] == 'Turn right onto Main St' and snapshot['type'] == 'turn'
   assert 155 < snapshot['distance'] < 165
+
+
+def test_phone_distance_is_counted_down_once(monkeypatch):
+  # navigationd already took off the distance driven since the phone's update when it published this frame.
+  snapshot = phone_feed(monkeypatch, observed_age_s=11., frame_age_s=0., speed=30., distance=12.)._read_cereal()
+  assert snapshot is not None and 11. < snapshot['distance'] <= 12.
+  confirmed = phone_feed(monkeypatch, observed_age_s=2., frame_age_s=0., speed=10., distance=100., control=True)._read_cereal()
+  assert 75. < confirmed['distance'] < 85.
+
+
+def test_the_last_direction_is_held_between_phone_steps_and_never_becomes_straight(monkeypatch):
+  feed = phone_feed(monkeypatch, observed_age_s=0., speed=0.)
+  clock = [100.]
+  monkeypatch.setattr(ns.time, 'monotonic', lambda: clock[0])
+  nav = feed._sm['starpilotNavigation'].navigation
+  assert feed._read_cereal()['distance'] == 200.
+
+  def shown():
+    snapshot = feed._read_cereal()
+    return snapshot and (snapshot['state'], snapshot['type'], snapshot['modifier'], snapshot['distance'])
+  held = ('guiding', 'turn', 'right', None)
+  nav.status = 'waitingForPhone'
+  for clock[0] in (101., 160.):
+    assert shown() == held, 'as long as the phone is between steps'
+  nav.status = 'noDestination'
+  clock[0] += 3.3
+  assert shown() == held, 'a dropout mid-route'
+  nav.status, nav.instruction.maneuverType = 'guiding', ''
+  assert shown() == held, 'a step without a readable turn'
+  nav.instruction.maneuverType, nav.instruction.maneuverModifier = 'continue', 'straight'
+  assert shown() == ('guiding', 'continue', 'straight', 200.), 'the phone itself says straight'
+  nav.status = 'noDestination'
+  clock[0] += ns.HOLD_STEP_S + .1
+  assert shown() is None, 'the route ended'
+  nav.status = 'guiding'
+  nav.instruction.maneuverType = 'arrive'
+  assert shown()[1] == 'arrive'
+  nav.status = 'noDestination'
+  assert shown() is None, 'nothing to hold after arriving'
 
 
 def test_phone_guidance_past_the_turn_is_not_shown(monkeypatch):

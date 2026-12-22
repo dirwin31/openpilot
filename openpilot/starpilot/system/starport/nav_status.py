@@ -42,6 +42,7 @@ START_GRACE = 2.0  # some head units never send the start request
 CHECK_EVERY = 0.25
 MIN_INTERVAL = 1.0
 STALE_AFTER = 3.0
+HOLD_STEP_S = 6.0  # phone guidance drops out this long mid-route, as at an exit, without having ended
 FALLBACK_SPEED = 13.4  # m/s, for the time to the turn when the route gives no pace
 
 
@@ -182,6 +183,9 @@ def current_position_message(meters: float, seconds: float, metric: bool) -> byt
 
 class NavFeed:
   """Guidance from the Mapbox route owner, read off the Android Auto loop."""
+  _held: dict | None = None  # the phone's last step with a direction, without its distance
+  _held_at = 0.0
+
   def __init__(self, read: Callable[[], dict | None] | None = None):
     self.read = read or self._read_cereal
     self._lock = threading.Lock()
@@ -192,6 +196,25 @@ class NavFeed:
     self._thread.start()
 
   def _read_cereal(self) -> dict | None:
+    """Current guidance. Between the phone's steps the car keeps the last direction it was given, without a distance:
+    neither an arrow the phone never sent nor the car's own screen."""
+    waiting, snapshot = self._read_state()
+    now = time.monotonic()
+    phone = snapshot is not None and snapshot.pop('phone')
+    if snapshot is not None and (not phone or snapshot['type']):
+      hold = phone and _normal(snapshot['type']) != 'arrive'
+      self._held = {**snapshot, 'distance': None, 'remaining': 0., 'duration': 0.} if hold else None
+      self._held_at = now
+      return snapshot
+    if snapshot is not None or waiting:
+      self._held_at = now
+    if self._held is not None and now - self._held_at <= HOLD_STEP_S:
+      return self._held
+    self._held = None
+    return snapshot
+
+  def _read_state(self) -> tuple[bool, dict | None]:
+    """(whether the phone is between two steps of a route, guidance)"""
     from openpilot.starpilot.navigation.wire import is_phone_navigation, navigation_state
     if self._sm is None:
       from openpilot.cereal import messaging
@@ -199,15 +222,15 @@ class NavFeed:
     self._sm.update(0)
     stamp = self._sm.logMonoTime['starpilotNavigation']
     if not self._sm.valid['starpilotNavigation'] or not 0 < stamp <= time.monotonic_ns() <= stamp + int(STALE_AFTER * 1e9):
-      return None
+      return False, None
     state = navigation_state(self._sm['starpilotNavigation'])
-    if state is None or state.status not in ('guiding', 'routing'):
-      return None
+    if state is None:
+      return False, None
     phone = is_phone_navigation(state)
-    if phone and state.status != 'guiding':
-      return None
+    if state.status not in (('guiding',) if phone else ('guiding', 'routing')):
+      return phone and state.status == 'waitingForPhone', None
     from openpilot.common.params import Params
-    snapshot = {'state': state.status, 'metric': Params().get_bool('IsMetric')}
+    snapshot = {'state': state.status, 'metric': Params().get_bool('IsMetric'), 'phone': phone}
     if state.status == 'guiding':
       instruction = state.instruction
       snapshot.update(road=instruction.text, type=instruction.maneuverType, modifier=instruction.maneuverModifier,
@@ -220,12 +243,14 @@ class NavFeed:
       elif phone:
         # Phone distances only change when the notification does, so count down between updates.
         speed = float(self._sm['carState'].vEgo) if self._sm.alive['carState'] else 0.
-        age = max(0., (time.monotonic_ns() - state.observationMonoTime) * 1e-9)
+        # navigationd counts unconfirmed steps down to its own frame; confirmed ones are measured at the map fix.
+        since = state.locationMonoTime if state.controlValid else state.frameMonoTime
+        age = max(0., (time.monotonic_ns() - since) * 1e-9)
         driven = max(0., speed) * age
         if driven > snapshot['distance'] + 50.:
-          return None
+          return False, None
         snapshot['distance'] = max(0., snapshot['distance'] - driven)
-    return snapshot
+    return False, snapshot
 
   def _run(self) -> None:
     while not self._stop.is_set():
