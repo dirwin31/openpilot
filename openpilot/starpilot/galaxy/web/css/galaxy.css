@@ -1222,8 +1222,6 @@
   }
   .gx-home__link:hover { text-decoration: underline; }
   .gx-home__last { --card-header-gap: 0px; padding: var(--panel-padding); display: grid; gap: var(--sp-3); }
-  .gx-home__last > .gx-section__header { flex-wrap: nowrap; }
-  .gx-home__last .gx-section__title { flex: 1 0 auto; }
   .gx-home__last p { margin: 0; }
   .gx-home__section-title { display: flex; align-items: center; gap: var(--sp-2); font-weight: 700; color: var(--primary); }
   .gx-home__section-title span { width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
@@ -1279,8 +1277,6 @@
   .gx-home__four span, .gx-home__totals span { color: var(--text-muted); font-size: var(--fs-sm); }
   .gx-home__attention { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); color: var(--text-muted); font-size: var(--fs-xs); }
   .gx-home__totals .gx-home__good { color: var(--success); }
-  .gx-home__last .gx-home__model-tag { border: 0; border-radius: var(--radius-sm); background: var(--primary-container); color: var(--on-primary-container); text-wrap: balance; }
-  .gx-home__last .gx-home__model-tag i { color: inherit; font-size: inherit; }
   .gx-home__attention i { margin-right: var(--sp-1); }
   .gx-home__analysis {
     width: fit-content;
@@ -1414,7 +1410,6 @@
     .gx-home__four span, .gx-home__totals span, .gx-home__totals h2 { font-size: var(--fs-xs); }
   }
   @media (max-width: 359px) {
-    .gx-home__last > .gx-section__header { flex-wrap: wrap; }
     .gx-home__four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   .gx-driving { width: 100%; margin: 0 auto; min-width: 0; }
@@ -1877,7 +1872,7 @@
   .gx-install-benefits { display: grid; gap: var(--sp-3); color: var(--text-muted); }
   .gx-install-benefits li { display: flex; align-items: center; gap: var(--sp-3); }
   .gx-install-benefits i { color: var(--primary); }
-  .gx-home__model-tag { min-width: 0; overflow-wrap: anywhere; }
+  .gx-home__model-tag { flex: 1 0 100%; min-width: 0; overflow-wrap: anywhere; text-wrap: balance; }
   .gx-camera-status, .gx-tool-footer { font-size: var(--fs-xs); color: var(--text-muted); }
   .gx-boot {
     position: fixed;

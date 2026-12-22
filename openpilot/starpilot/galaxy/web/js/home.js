@@ -214,8 +214,7 @@ export const Home = {
         <div><h1>Dashboard</h1><p class="gx-note">Your saved drives and current device</p></div><div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/logs/help')">Get help</button><WikiHelp /></div>
       </div>
       <section v-if="mode === 'local'" class="gx-card gx-home__last gx-card--featured gx-card--flush-header">
-        <div class="gx-section__header"><i class="bi bi-car-front" aria-hidden="true"></i><h2 class="gx-section__title">Last Drive</h2>
-          <span v-if="driving?.last" class="gx-home__model-tag gx-pill"><i class="bi bi-cpu" aria-hidden="true"></i><span>{{ driving.last.model }}</span></span></div>
+        <div class="gx-section__header"><i class="bi bi-car-front" aria-hidden="true"></i><h2 class="gx-section__title">Last Drive</h2></div>
         <p v-if="drives.status !== 'ready'" role="status">{{ drives.status === 'loading' ? 'Loading your drives…' : drives.error || 'Drive history is unavailable.' }}</p>
         <p v-else-if="!driving.last" class="gx-home__subtle">No saved drives yet.</p>
         <template v-else>
@@ -227,7 +226,8 @@ export const Home = {
           <div class="gx-home__attention"><span>{{ driving.last.date }}</span>
             <span :title="driving.last.aol === 'Unavailable' ? 'AOL steering only · Not measured' : driving.last.aol + ' AOL steering only · ' + driving.last.aolDuration">{{ driving.last.aol === 'Unavailable' ? 'AOL not measured' : driving.last.aol + ' AOL' }}</span>
             <span><i class="bi bi-eye" aria-hidden="true"></i> {{ driving.last.distracted === "Unavailable" ? "Attention data unavailable" : driving.last.distracted + " distracted" }}</span>
-            <span><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> {{ driving.last.unresponsive === "Unavailable" ? "Unresponsive data unavailable" : driving.last.unresponsive + " unresponsive" }}</span></div>
+            <span><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> {{ driving.last.unresponsive === "Unavailable" ? "Unresponsive data unavailable" : driving.last.unresponsive + " unresponsive" }}</span>
+            <span class="gx-home__model-tag"><i class="bi bi-cpu" aria-hidden="true"></i> {{ driving.last.model }}</span></div>
         </template>
       </section>
       <section v-if="quick.items.length" class="gx-home__shortcuts" aria-labelledby="gx-home-shortcuts-title">
