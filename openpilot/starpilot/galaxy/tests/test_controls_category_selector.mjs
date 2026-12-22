@@ -127,6 +127,31 @@ tap(150)
 assert.equal(picker.open, true)
 picker.open = false
 
+// Away from its page, the centered name goes there and only its chevron opens the list.
+const chevronTap = x => { picker.pointerDown({ ...pointer(x, 40, time), target: { closest: () => ({}) } }); picker.pointerUp(pointer(x, 40, time)); consumeClick() }
+const current = picker.selected, beforeCenter = changes.length
+picker.selected = ''
+time += 400
+chevronTap(196)
+assert.equal(picker.open, true, 'the chevron opens the list, even near a neighbor')
+tap(150)
+assert.equal(picker.open, false, 'a tap on the center closes an open list')
+assert.equal(changes.length, beforeCenter)
+tap(150)
+assert.equal(picker.open, false)
+assert.deepEqual(changes.slice(beforeCenter), [current])
+assert.equal(picker.selected, current)
+
+// A wide wheel goes straight to any name it shows.
+const wide = x => ({ ...pointer(x, 40, time), currentTarget: { setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, width: 600 }) } })
+const beforeWide = picker.centerSlot
+for (const [x, move] of [[472, 2], [128, -2]]) {
+  picker.pointerDown(wide(x)); picker.pointerUp(wide(x)); consumeClick()
+  assert.equal(picker.target, picker.centerSlot + move)
+  settle()
+}
+assert.equal(picker.centerSlot, beforeWide)
+
 // Flicking up opens the list and flicking down closes it, from anywhere on the wheel.
 const flick = (x, dy) => { picker.pointerDown(pointer(x, 40, time)); picker.pointerMove(pointer(x, 40 + dy / 2, time)); picker.pointerMove(pointer(x, 40 + dy, time)); picker.pointerUp(pointer(x, 40 + dy, time)); consumeClick() }
 flick(20, -40)

@@ -148,7 +148,7 @@ export const ControlsCategorySelector = {
       const chevron = !!event.target?.closest?.('.gx-category-picker__chevron')
       const offset = chevron ? 0 : Math.round((event.clientX - left - width / 2) / this.stepSize)
       this.gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, position: this.position, target,
-        zone: at < STEP_ZONE ? -1 : at > 1 - STEP_ZONE ? 1 : 0,
+        chevron, offset: Math.max(-reach, Math.min(reach, offset)),
         axis: '', travel: 0, flicked: false, spinning, caught, samples: [{ x: event.clientX, time: event.timeStamp }] }
       this.mode = 'drag'
     },
@@ -195,11 +195,13 @@ export const ControlsCategorySelector = {
       } else {
         this.gesture = null
         const tapped = !start.axis && Math.max(Math.abs(dx), Math.abs(dy)) <= DRAG_TRAVEL
-        if (tapped && start.zone && !start.spinning) { this.animateTo(start.target + start.zone); return }
+        if (tapped && start.offset && !start.spinning) { this.animateTo(start.target + start.offset); return }
         if (start.caught) { this.animateTo(start.target); return }
         this.mode = 'idle'
+        const elsewhere = this.categories[this.centerIndex].id !== this.selected
+        if (tapped && !start.offset && !start.chevron && !this.open && elsewhere) { this.commit(); return }
         const still = Math.max(start.travel, Math.hypot(dx, dy)) <= TAP_TRAVEL
-        if (!start.zone && still && performance.now() - this.settledAt >= SETTLE_MS) this.toggle()
+        if (!start.offset && still && performance.now() - this.settledAt >= SETTLE_MS) this.toggle()
       }
     },
     pointerCancel() {
