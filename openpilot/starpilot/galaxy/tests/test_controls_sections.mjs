@@ -7,14 +7,14 @@ const category = id => CONTROL_CATEGORIES.find(item => item.id === id)
 const stored = {}
 globalThis.localStorage = { getItem: key => stored[key] ?? null, setItem: (key, value) => { stored[key] = value } }
 const catalog = JSON.parse(readFileSync(new URL('../web/data/catalog.json', import.meta.url))).tools
-const state = { collapsedSections: ['camera-snapshot'], pageLevels: { starport_options: ['advanced'] }, data: { page: 'hub', rows: [
+const state = { openControlSection: null, pageLevels: { starport_options: ['advanced'] }, data: { page: 'hub', rows: [
   { page: 'aol', label: 'Always On Lateral', levels: ['simple'] },
   { page: 'torque', label: 'Steering tuning', levels: ['advanced'] },
   { page: 'curve', label: 'Curves', levels: ['advanced'] },
   { page: 'wheel', label: 'Wheel Controls', levels: ['simple'], available: false, reason: 'Not supported' },
 ] } }
 const context = { state, tools: catalog, controlCategory: category('driving'), advancedMode: false, controlIcon: (_page, icon) => icon }
-for (const name of ['controlGroups', 'controlTools', 'controlCards']) {
+for (const name of ['controlGroups', 'controlTools', 'controlCards', 'controlSectionIds', 'expandedControlSection']) {
   Object.defineProperty(context, name, { get: () => SettingsPage.computed[name].call(context) })
 }
 const card = id => context.controlCards.find(item => item.id === id)
@@ -50,14 +50,15 @@ for (const item of CONTROL_CATEGORIES) {
 
 const open = id => SettingsPage.methods.sectionOpen.call(context, id)
 const toggle = id => SettingsPage.methods.toggleControlSection.call(context, id)
-assert(open('lateral') && open('longitudinal') && open('logs'), 'cards start open')
-assert.equal(open('camera-snapshot'), false, 'the embedded snapshot tool starts closed')
-toggle('lateral')
-assert.equal(open('lateral'), false)
-assert(open('longitudinal'), 'cards collapse independently')
-assert.deepEqual(JSON.parse(stored['gx-controls-collapsed']), ['camera-snapshot', 'lateral'], 'collapsed cards are remembered')
-toggle('lateral')
-assert(open('lateral'))
+context.controlCategory = category('driving')
+assert(open('longitudinal') && !open('wheel'), 'the first visible section starts open')
+toggle('wheel')
+assert(open('wheel') && !open('longitudinal'), 'opening a section closes the previous one')
+toggle('wheel')
+assert(!open('wheel') && !open('longitudinal'), 'the active section can be closed')
+state.openControlSection = null
+context.controlCategory = category('cameras')
+assert(open('camera-snapshot'), 'the first expandable section opens after switching category')
 assert.doesNotMatch(SettingsPage.template, /title="Tools"/, 'no page hides behind a generic Tools section')
 assert.match(SettingsPage.template, /<WikiHelp v-if="initialPage !== 'hub'"/, 'the Controls header has no category wiki link')
 assert.match(SettingsPage.template, /<ModelsPage v-if=/, 'Models renders directly in its category')
@@ -66,7 +67,7 @@ assert.match(ControlsSection.template, /:inert="!open"/)
 for (const component of [SettingsPage, ControlsRows, ControlsSection]) compile(component.template, {
   onError: error => { throw error }, decodeEntities: text => text.replaceAll('&amp;', '&'),
 })
-console.log('Controls cards list every page and tool, preserve Simple/Advanced and remember collapsed cards')
+console.log('Controls cards list every page and tool, preserve Simple/Advanced and open one section at a time')
 
 // Exercise the disclosure with Vue's real renderer, including its accessibility state.
 const { createRenderer, nextTick } = await import('../web/vendor/vue/vue.esm-browser.js')

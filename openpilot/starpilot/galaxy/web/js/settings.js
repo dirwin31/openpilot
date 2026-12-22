@@ -98,8 +98,6 @@ export function controlToolsForCategory(category, tools, pageLevels = {}, advanc
 
 const readControlPreference = (key, fallback) => { try { return localStorage.getItem(key) || fallback } catch { return fallback } }
 const saveControlPreference = (key, value) => { try { localStorage.setItem(key, value) } catch {} }
-const COLLAPSED_KEY = "gx-controls-collapsed"
-const readCollapsed = () => { try { const saved = JSON.parse(readControlPreference(COLLAPSED_KEY, "null")); return Array.isArray(saved) ? saved : ["camera-snapshot"] } catch { return ["camera-snapshot"] } }
 
 // Crop numeric rows and the inline editor row are controlled from the dedicated
 // Adj Spot Camera page; they stay writable through the settings API for the
@@ -498,7 +496,7 @@ export const SettingsPage = {
     const navigation = route.view
     const navigationKey = `${props.initialPage}:${props.initialSection || ""}`
     const saved = navigation.settings?.key === navigationKey ? navigation.settings : null
-    const state = reactive({ status: "idle", data: null, pending: null, error: "", modeError: "", showLoading: false, section: props.initialSection || "lateral", category: props.initialSection || readControlPreference("gx-controls-category", "driving"), layoutOpen: false, layoutPanel: "widgets", favoritesOpen: false, soundChoicesDirty: false, testingSound: false, openCards: [], collapsedSections: readCollapsed(), jerkOpen: false, parents: [], panelDirection: 1, settingsPreference, pageLevels: {} })
+    const state = reactive({ status: "idle", data: null, pending: null, error: "", modeError: "", showLoading: false, section: props.initialSection || "lateral", category: props.initialSection || readControlPreference("gx-controls-category", "driving"), layoutOpen: false, layoutPanel: "widgets", favoritesOpen: false, soundChoicesDirty: false, testingSound: false, openCards: null, openControlSection: null, jerkOpen: false, parents: [], panelDirection: 1, settingsPreference, pageLevels: {} })
     const initialCategory = CONTROL_CATEGORIES.find(item => item.id === state.category)
     if (initialCategory) state.section = initialCategory.id === "vehicle" ? "vehicle" : (initialCategory.groups[0] || "lateral")
     if (saved) Object.assign(state, { section: saved.section, category: saved.category || state.category, parents: saved.parents.slice() })
@@ -552,6 +550,15 @@ export const SettingsPage = {
         })]
         return { id: card.id, plain: !!card.plain, label: card.label || group?.label, icon, rows, visible: rows.some(row => row.visible) }
       }).filter(card => card.rows.length)
+    },
+    controlSectionIds() {
+      const ids = this.controlCards.filter(card => !card.plain && card.visible).map(card => card.id)
+      if (this.controlCategory.id === "cameras") ids.push("camera-snapshot")
+      return ids
+    },
+    expandedControlSection() {
+      const selected = this.state.openControlSection
+      return selected === null ? this.controlSectionIds[0] : this.controlSectionIds.includes(selected) ? selected : null
     },
     visibleSections() {
       return this.sections.filter(section => {
@@ -624,8 +631,9 @@ export const SettingsPage = {
       const cards = [{ title: "", key: "main", entries: [], collapsible: false, open: true }, ...groups ||
         heads.map(({ title, key, collapsible, desc }) => ({ title, key, desc, entries: [], collapsible, open: !collapsible }))]
       if (!groups) for (const entry of this.visibleRows) if (!entry.row.heading) cards[owner[entry.index] || 0].entries.push(entry)
+      const firstCollapsible = cards.find(card => card.collapsible && card.entries.some(entry => entry.visible))
       for (const card of cards) if (card.collapsible) {
-        card.open = this.state.openCards.includes(card.key)
+        card.open = this.state.openCards == null ? card === firstCollapsible : this.state.openCards.includes(card.key)
         card.on = card.entries.filter(({ row, visible }) => visible && row.value === "On").length
       }
       if (["aggressive", "standard", "relaxed"].includes(page)) {
@@ -666,13 +674,13 @@ export const SettingsPage = {
         else if (categoryBar.page?.owner === this.barToken) categoryBar.page = null
       },
     },
-    "state.data.page"() { this.state.jerkOpen = false; closeAlphaWhy(false) },
+    "state.data.page"() { this.state.jerkOpen = false; this.state.openCards = null; closeAlphaWhy(false) },
     requestedCard: {
       immediate: true,
       handler(key) {
         if (!key) return
-        if (!this.state.openCards.includes(key)) this.state.openCards.push(key)
-        this.state.collapsedSections = this.state.collapsedSections.filter(id => id !== key)
+        this.state.openCards = [key]
+        this.state.openControlSection = key
         settingRequest.id = ""
       },
     },
@@ -728,17 +736,16 @@ export const SettingsPage = {
       const from = CONTROL_CATEGORIES.findIndex(item => item.id === this.state.category)
       const to = CONTROL_CATEGORIES.findIndex(item => item.id === category.id)
       this.state.panelDirection = to < from ? -1 : 1
+      if (this.state.category !== category.id) this.state.openControlSection = null
       this.state.category = category.id
       saveControlPreference("gx-controls-category", category.id)
       this.state.section = category.id === "vehicle" ? "vehicle" : (category.groups[0] || "lateral")
       this.state.parents = []
       if (this.state.data?.page !== "hub") this.feed.load("hub")
     },
-    sectionOpen(id) { return !this.state.collapsedSections.includes(id) },
+    sectionOpen(id) { return this.expandedControlSection === id },
     toggleControlSection(id) {
-      const collapsed = this.state.collapsedSections
-      this.state.collapsedSections = collapsed.includes(id) ? collapsed.filter(item => item !== id) : [...collapsed, id]
-      saveControlPreference(COLLAPSED_KEY, JSON.stringify(this.state.collapsedSections))
+      this.state.openControlSection = this.expandedControlSection === id ? false : id
     },
     async openRow(row) {
       if (row.path) (await import("./router.js")).navigate(row.path)
@@ -811,10 +818,7 @@ export const SettingsPage = {
     // Indent a setting under the switch it belongs to when both are in the same card.
     nested(card, entry) { return !!entry.parent && card.entries.some(({ row }) => row.id === entry.parent) },
     toggleCard(title) {
-      const open = this.state.openCards
-      const at = open.indexOf(title)
-      if (at < 0) open.push(title)
-      else open.splice(at, 1)
+      this.state.openCards = this.rowCards.some(card => card.key === title && card.open) ? [] : [title]
     },
     // The embedded editor switches targets through the routed editor, which keeps the leave guard.
     async openLayoutTarget(target) { (await import("./router.js")).navigate(target === "projection" ? "/theme_maker/starport" : "/theme_maker") },

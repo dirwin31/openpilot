@@ -231,9 +231,10 @@ const experimentCards = (state) => {
   view.visibleRows = SettingsPage.computed.visibleRows.call(view)
   return SettingsPage.computed.rowCards.call(view).map(({ title, open }) => [title, open])
 }
-assert.deepEqual(experimentCards({ openCards: [] }), [["", true], ["Specific car experiments", false]], "a collapsible group starts closed")
+assert.deepEqual(experimentCards({ openCards: null }), [["", true], ["Specific car experiments", true]], "the first collapsible group starts open")
+assert.deepEqual(experimentCards({ openCards: [] }), [["", true], ["Specific car experiments", false]])
 assert.deepEqual(experimentCards({ openCards: ["heading:experiments"] }), [["", true], ["Specific car experiments", true]])
-const toggled = { state: { openCards: [] } }
+const toggled = { state: { openCards: [] }, get rowCards() { return [{ key: 'heading:experiments', open: this.state.openCards.includes('heading:experiments') }] } }
 SettingsPage.methods.toggleCard.call(toggled, "heading:experiments")
 assert.deepEqual(toggled.state.openCards, ["heading:experiments"])
 SettingsPage.methods.toggleCard.call(toggled, "heading:experiments")
