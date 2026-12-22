@@ -432,7 +432,7 @@ export const ONROAD_LAYOUT_TEMPLATE = `
                   <span>Show as</span>
                   <div class="gx-segment gx-segmented" role="group" :aria-label="selectedWidget.label + ' display'">
                     <button v-for="mode in selectedWidget.displayModes" :key="mode" class="gx-btn" type="button"
-                      :class="selectedPosition.display === mode ? 'gx-btn--primary' : 'gx-btn--tonal'"
+                      :class="{ 'gx-btn--tonal': !(selectedPosition.display === mode) }"
                       :aria-pressed="selectedPosition.display === mode" :disabled="!editAvailable || !!state.drag || !!state.layerDrag"
                       @click="setDisplayMode(mode)">{{ ({ full: 'Full screen', overlay: 'Panel', camera: 'Camera', birds_eye: 'Birds-eye view' })[mode] }}</button>
                   </div>
