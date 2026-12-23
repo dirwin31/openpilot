@@ -169,6 +169,10 @@ class GuidanceLog:
     for image in _images(payload):
       self._image(message_id, image)
 
+  def picture(self, png: bytes) -> None:
+    """A turn arrow off the screen that was not recognised, to learn it later."""
+    self._image(0, png)
+
   def _image(self, message_id: int, image: bytes) -> None:
     with self.lock:
       if self.closed or self.path is None or image in self.images or len(self.images) >= IMAGE_LIMIT:

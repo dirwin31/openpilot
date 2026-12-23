@@ -279,9 +279,12 @@ class HeadUnitGuidance:
 
   def _foreign(self, now: int) -> bool:
     from openpilot.starpilot.navigation.phone import OBSERVATION_NS, _read
+    from openpilot.starpilot.navigation.wire import DISPLAY_ONLY_SOURCES
     old = _read(self.publisher.path)
     # Our own source is never foreign: after the phone reconnects, the last connection's session is replaced at once.
-    return bool(old is not None and old['session'] != self.session and old.get('source') != self.source and
+    # Nor is one read off the screen: the phone's own guidance always takes its place.
+    return bool(old is not None and old['session'] != self.session and
+                old.get('source') not in (self.source, *DISPLAY_ONLY_SOURCES) and
                 0 <= now - old['received'] <= OBSERVATION_NS)
 
   def _publish(self) -> None:

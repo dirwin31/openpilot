@@ -25,7 +25,7 @@ from openpilot.starpilot.system.carplay.mfi import MfiIdentity
 from openpilot.starpilot.system.phone_projection.audio import is_guidance
 from openpilot.starpilot.system.phone_projection.bluez import IAP2_UUID, pick_iphone
 from openpilot.starpilot.system.phone_projection.guidance import LANE_GUIDANCE, ROUTE_GUIDANCE_MANEUVER_UPDATE, ROUTE_GUIDANCE_UPDATE, CarPlayGuidance
-from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog
+from openpilot.starpilot.system.phone_projection.guidance_log import GuidanceLog, nav_app
 from openpilot.starpilot.system.phone_projection.ipc import Touch
 from openpilot.starpilot.system.phone_projection.layout import carplay_size, carplay_width_mm
 from openpilot.starpilot.system.phone_projection.microphone import MicrophoneFeed
@@ -121,6 +121,8 @@ def speech_stream(name: str, speaking: bool) -> str:
 
 class CarPlayRunner:
   kind = "carplay"
+  waze = None  # WazeReader while Waze is the iPhone's navigation app
+  waze_lock = threading.Lock()
 
   def __init__(self, ctx: Context, *, mfi_loader=MfiIdentity.load, connect=iap2_socket, hotspot_source=hotspot,
                server_factory=AirPlayServer, local_address=None, guidance_factory=None):
@@ -355,6 +357,23 @@ class CarPlayRunner:
         self.guidance.trace = self.trace
       guidance = self.guidance
     guidance.handle_frame(frame.message_id, frame.payload)
+    self._follow_app(nav_app(guidance.app))
+
+  def _follow_app(self, app: str) -> None:
+    """Waze sends no route guidance, so its steps are read off its picture until another app takes over."""
+    with self.waze_lock:   # an old and a new tunnel can both be delivering for a moment
+      if not app or (app == "waze") == (self.waze is not None):
+        return
+      reader, self.waze = self.waze, None
+      if reader is not None:
+        reader.close()
+        return
+      try:
+        from openpilot.starpilot.system.phone_projection.waze_screen import WazeGuidance, WazeReader
+        self.waze = WazeReader(WazeGuidance(log=self.ctx.log, trace=self.trace), log=self.ctx.log).start()
+        self.ctx.log("waze: reading its turns from the CarPlay picture")
+      except Exception as error:
+        self.ctx.log(f"waze: not reading: {type(error).__name__}: {error}")
 
   def now_playing(self) -> dict | None:
     """The iPhone's song for the now-playing card while it is the music source."""
@@ -373,6 +392,10 @@ class CarPlayRunner:
       trace, self.trace = self.trace, None
     if tunnel is not None:
       tunnel.close()
+    with self.waze_lock:   # after the tunnel, whose last message could still start one
+      waze, self.waze = self.waze, None
+    if waze is not None:
+      waze.close()
     if guidance is not None:
       guidance.close()
     if trace is not None:
