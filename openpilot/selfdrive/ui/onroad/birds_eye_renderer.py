@@ -316,6 +316,7 @@ LIGHT_HOUSING = (34, 36, 40)
 LIGHT_LAMPS = ((255, 52, 40), (255, 182, 30), (40, 220, 110))
 MAP_MATCH_Y = 25.0            # m: the car is snapped onto a map road at most this far to either side (GPS error)
 MAP_MATCH_ANGLE = math.radians(30.0)  # and only onto one heading within this of the car's
+MAP_TURN_SPEED = 0.3          # m/s: slower than this the car is not turning, whatever the model's yaw rate says
 MAP_RIBBON_MARGIN = 0.3       # m: the car's lane lines stay at least this far inside its map road's edges
 MAP_LEVEL_EVERY = 1.0          # s: how often the car's own road is checked for bridges ahead (three road lookups)
 MAP_LEVEL_AHEAD = (0.0, 30.0, 60.0)  # m ahead where the car's own road is checked for rising onto a bridge
@@ -458,6 +459,7 @@ class BirdsEyeScene:
   edge_ystds: list = field(default_factory=list)
   leads: list[BirdsEyeLead] = field(default_factory=list)
   model_leads: list = field(default_factory=list)  # bem.model_lead_tracks: (x, y) at t = 0, 2 .. 10 s
+  yaw_rate: float | None = None   # rad/s, right-positive: how fast the model sees the car turning now
   steering_deg: float = 0.0
   left_blinker: bool = False
   right_blinker: bool = False
@@ -1694,6 +1696,7 @@ class BirdsEyeRenderer(Widget):
       if not np.array_equal(extras.lane_stds, scene.lane_stds):
         scene.lane_stds = extras.lane_stds
       scene.path_curvature = extras.curvature
+      scene.yaw_rate = bem.yaw_rate(model)
       scene.lane_ystds, scene.edge_ystds = extras.lane_ystds, extras.edge_ystds
       scene.model_leads = tracks = extras.tracks
       scene.lane_change_state, scene.lane_change_direction = extras.lane_change_state, extras.lane_change_direction
@@ -3587,13 +3590,20 @@ class BirdsEyeRenderer(Widget):
       size = self._font_size(rect) * SUBLABEL_SCALE
       self._outlined("Approximate GPS route", size, rect.x + 12, rect.y + rect.height - size - 12, (245, 185, 91))
 
+  @staticmethod
+  def _yaw_rate(scene) -> float | None:
+    """The car's yaw rate for the map's heading: 0 while stopped, so it cannot drift; None without a live model."""
+    if not scene.valid or scene.yaw_rate is None or scene.v_ego is None:
+      return None
+    return scene.yaw_rate if scene.v_ego > MAP_TURN_SPEED else 0.0
+
   def _navigation_route(self, scene, x_max: float, tiles: bool = False, ground: bem.ViewParams | None = None) -> list:
     underlay = self.map_underlay
     if underlay is None:
       return []
     if tiles and getattr(underlay, 'decorate', None) is None:
       underlay.decorate = _map_cells_off_thread  # each tile's draw data, built once, in the geometry helper process
-    placed = underlay.update()
+    placed = underlay.update(self._yaw_rate(scene))
     self._map_placed = placed or []
     if placed is None:
       self._map_road = None

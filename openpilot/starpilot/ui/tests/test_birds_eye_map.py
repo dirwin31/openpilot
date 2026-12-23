@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from openpilot.starpilot.navigation.road_tiles import EXTENT, MAJOR, MOTORWAY, STREET, RoadTile, TileKey, world_xy
+from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.starpilot.ui import birds_eye_map as bm
 
 LAT, LON = 36.1, -115.15
@@ -55,8 +56,22 @@ class _Clock:
     return self.t
 
 
-def _fix(lat=LAT, lon=LON, bearing=0.0, speed=10.0, at=100.0):
-  return SimpleNamespace(latitude=lat, longitude=lon, bearing=bearing, speed=speed, monotonic=at)
+def _fix(lat=LAT, lon=LON, bearing=0.0, speed=10.0, at=100.0, accuracy=None):
+  return SimpleNamespace(latitude=lat, longitude=lon, bearing=bearing, speed=speed, monotonic=at, bearing_accuracy=accuracy)
+
+
+def _drive(steps, yaw_rate=0.0):
+  """The heading (degrees) after each (seconds, speed, GPS bearing, accuracy[, yaw rate in deg/s]) step at 10 Hz."""
+  clock, feed = _Clock(), _Feed(None)
+  underlay = bm.MapUnderlay(reader=_Reader([]), feed=feed, clock=clock)
+  headings = []
+  for seconds, speed, bearing, accuracy, *turning in steps:
+    for _ in range(round(seconds * 10)):
+      clock.t += 0.1001
+      feed.fix = _fix(bearing=bearing, speed=speed, at=clock.t, accuracy=accuracy)
+      underlay.update(math.radians(turning[0]) if turning else yaw_rate)
+    headings.append(math.degrees(underlay._bearing) % 360)
+  return headings
 
 
 def test_to_car_turns_north_and_east_into_forward_and_right():
@@ -589,6 +604,48 @@ def test_heading_eases_across_north():
   clock.t = 100.2
   bearing = underlay.update()[0][1][2]
   assert 359.0 < math.degrees(bearing) < 360.0
+
+
+# GPS as the car stopped at a light on a straight road (00000165--f3d7c86d37, 1499-1506 s): (s, m/s, bearing, accuracy)
+STRAIGHT_STOP = [(5.0, 14.0, 270.5, 1.5), (1.0, 9.6, 270.9, 2.4), (1.0, 7.8, 271.7, 2.9), (1.0, 5.9, 272.6, 3.9), (1.0, 4.3, 274.3, 5.3),
+                 (1.0, 2.8, 276.8, 8.0), (0.5, 1.6, 281.1, 17.3), (1.0, 0.3, 286.6, 44.5), (60.0, 0.0, 131.0, 44.0)]
+
+
+def test_the_map_stays_straight_when_the_car_stops_on_a_straight_road():
+  headings = _drive(STRAIGHT_STOP)
+  assert all(abs(heading - 270.5) < 3.0 for heading in headings)
+  assert headings[-1] == headings[-2], 'and does not turn while the car waits'
+  assert _drive(STRAIGHT_STOP, yaw_rate=None)[-1] > 275.0, 'the GPS bearing alone would leave it turned'
+
+
+def test_a_slow_turn_is_followed_through_poor_gps_bearings():
+  headings = _drive([(5.0, 10.0, 0.0, 1.5), (6.0, 1.8, 45.0, 16.0, 15.0), (2.0, 0.0, 45.0, 44.0)])
+  assert headings[1] == pytest.approx(90.0, abs=12.0) and headings[2] == headings[1]
+
+
+def test_one_wild_bearing_near_a_stop_does_not_turn_the_map():
+  assert _drive([(5.0, 10.0, 268.0, 1.5), (1.0, 1.6, 292.7, 19.8)])[-1] == pytest.approx(268.0, abs=1.0)
+
+
+def test_a_poor_first_heading_is_replaced_by_the_first_good_one():
+  assert _drive([(2.0, 0.0, 200.0, 45.0), (0.2, 3.0, 90.0, 6.0)]) == pytest.approx([200.0, 90.0], abs=0.1)
+
+
+def test_a_heading_taken_while_backing_up_is_dropped_once_the_car_drives_forward():
+  assert math.remainder(_drive([(1.0, 3.0, 180.0, 9.0), (1.5, 4.0, 0.0, 6.0)])[-1], 360.0) == pytest.approx(0.0, abs=5.0)
+
+
+def test_the_renderer_hands_the_map_the_models_yaw_rate():
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  scene = ber.BirdsEyeScene()
+  scene.yaw_rate = bem.yaw_rate(SimpleNamespace(orientationRate=SimpleNamespace(z=[0.2, 0.3])))
+  scene.v_ego, scene.valid = 5.0, True
+  seen = []
+  view = SimpleNamespace(map_underlay=SimpleNamespace(update=lambda rate: seen.append(rate)), _yaw_rate=ber.BirdsEyeRenderer._yaw_rate)
+  for scene.v_ego, scene.valid in ((5.0, True), (0.1, True), (5.0, False)):
+    ber.BirdsEyeRenderer._navigation_route(view, scene, 100.0)
+  assert seen == [pytest.approx(0.2), 0.0, None]
+  assert bem.yaw_rate(SimpleNamespace(orientationRate=SimpleNamespace(z=[]))) is None
 
 
 def test_turn_dead_reckons_along_the_new_course_while_the_view_rotates():

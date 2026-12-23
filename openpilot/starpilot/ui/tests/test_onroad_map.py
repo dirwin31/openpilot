@@ -395,6 +395,9 @@ def test_map_feed_uses_navigation_gps_choice_with_car_fallback(monkeypatch):
   sm.put("gpsLocationExternal", now - 100_000_000, latitude=36.3, bearingAccuracyDeg=200.0)
   fix = feed.read().fix
   assert require_value(fix).latitude == 36.3 and require_value(fix).bearing is None, "a receiver wins; an unusable heading is dropped"
+  for stated, passed_on in ((4.0, 4.0), (0.0, None)):
+    sm.put("gpsLocationExternal", now - 100_000_000, latitude=36.3, bearingAccuracyDeg=stated)
+    assert require_value(feed.read().fix).bearing_accuracy == passed_on
   nav = sm.ns(version=2, enabled=True, status="guiding", frameMonoTime=now, destinationName="Home",
               instruction=sm.ns(distanceMeters=120.0), route=[sm.ns(latitude=36.1, longitude=-115.1)])
   published = {"starpilotNavigation": sm.ns(navigation=nav)}

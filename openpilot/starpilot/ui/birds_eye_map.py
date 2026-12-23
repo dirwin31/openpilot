@@ -28,6 +28,12 @@ KEYS_PERIOD_S = 0.5
 BLEND_TAU_S = 0.25        # a new fix's disagreement with the shown position eases out this fast instead of jumping
 BLEND_MAX_M = 15.0        # a bigger disagreement is a real relocation: shown at once
 MIN_BEARING_SPEED = 1.5   # m/s: slower than this the GPS bearing is noise, so the last good one is kept
+BEARING_TAU_S = 0.55      # the heading eases to the GPS bearing with this time constant ...
+BEARING_FAST_TAU_S = 0.18  # ... or this one when they are over 15 degrees apart
+BEARING_TRUST_DEG = 2.0   # with the car's own yaw rate, a bearing less accurate than this is followed more slowly
+BEARING_START_DEG = 10.0  # a heading first taken from a worse bearing than this is replaced by the first better one
+BEARING_LOST_S = 2.0      # so is one held through a GPS gap this long ...
+BEARING_WRONG_DEG = 45.0  # ... or this far from the GPS, such as one taken while backing up
 TILE_CACHE = 12           # decoded tiles kept: the ring around the car plus a few just left behind
 WIDTHS = {MOTORWAY: 11.0, MAJOR: 8.0, STREET: 6.5, LINK: 5.0, MINOR: 4.0}  # m
 ALIGN_X = 12.0            # m ahead: where the map's road is matched to the model's
@@ -409,6 +415,7 @@ class MapUnderlay:
     self.geometry: dict = {}
     self._bearing_at = -math.inf
     self._bearing: float | None = None
+    self._bearing_sure = False   # whether the heading has started from a bearing worth holding on to
     self._fix = None
     self._read_at = -math.inf
     self._keys: tuple = ()
@@ -440,8 +447,37 @@ class MapUnderlay:
       pose = self.place(anchor)
     return (anchor, pose) if anchor.lines else None
 
-  def update(self):
-    """[(anchor, (north, east, bearing))] for the built tiles near the car, or None without a usable fix."""
+  def _turn(self, fix, speed: float, yaw_rate: float | None, now: float) -> None:
+    """Advance the heading to now. The GPS bearing wanders by several degrees as the car slows to a stop, so with a
+    yaw rate the car's own turning carries the heading and the GPS only corrects it, by how accurate it says it is."""
+    dt = max(0.0, now - self._bearing_at)
+    self._bearing_at = now
+    if self._bearing is not None:
+      self._bearing_sure = self._bearing_sure and dt <= BEARING_LOST_S
+      if yaw_rate is not None:
+        self._bearing += yaw_rate * min(dt, 0.5)
+    if fix.bearing is None or not math.isfinite(fix.bearing):
+      return
+    target, accuracy = math.radians(fix.bearing), getattr(fix, 'bearing_accuracy', None)
+    moving = speed >= MIN_BEARING_SPEED
+    good = moving and (accuracy is None or accuracy <= BEARING_START_DEG)
+    if moving and accuracy is not None and self._bearing is not None:
+      off = abs(math.degrees(math.remainder(target - self._bearing, math.tau)))
+      self._bearing_sure = self._bearing_sure and off <= max(BEARING_WRONG_DEG, 3.0 * accuracy)
+    if self._bearing is None or (good and not self._bearing_sure):
+      self._bearing, self._bearing_sure = target, good
+    elif moving:
+      delta = math.remainder(target - self._bearing, math.tau)
+      if yaw_rate is None or accuracy is None or not self._bearing_sure:
+        tau = BEARING_FAST_TAU_S if abs(delta) > math.radians(15) else BEARING_TAU_S
+      else:
+        tau = BEARING_TAU_S * max(1.0, accuracy / BEARING_TRUST_DEG) ** 2
+      self._bearing += delta * -math.expm1(-dt / tau)
+
+  def update(self, yaw_rate: float | None = None):
+    """[(anchor, (north, east, bearing))] for the built tiles near the car, or None without a usable fix.
+
+    yaw_rate is the car's own, in rad/s and right-positive (0 while stopped), None when unknown."""
     if self._reader is None:
       from openpilot.starpilot.ui.onroad_map import TileReader
       self._reader = TileReader(cache=TILE_CACHE)
@@ -456,12 +492,7 @@ class MapUnderlay:
       self._car = self._blend_key = self._blend_from = None
       return None
     speed = fix.speed if math.isfinite(fix.speed) else 0.0
-    if fix.bearing is not None and math.isfinite(fix.bearing) and (speed >= MIN_BEARING_SPEED or self._bearing is None):
-      target = math.radians(fix.bearing)
-      delta = math.remainder(target - (self._bearing or 0.0), math.tau)
-      dt = max(0.0, now - self._bearing_at)
-      self._bearing = target if self._bearing is None else self._bearing + delta * -math.expm1(-dt / (0.18 if abs(delta) > math.radians(15) else 0.55))
-    self._bearing_at = now
+    self._turn(fix, speed, yaw_rate, now)
     if self._bearing is None:
       self._car = None
       return None
