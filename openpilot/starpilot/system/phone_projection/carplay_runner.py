@@ -484,6 +484,9 @@ class CarPlayRunner:
       session.send_touch(contacts + [(slot, touch.x * width, touch.y * height, down)])
 
   def show_picture(self, shown: bool) -> None:
+    waze = self.waze
+    if waze is not None:
+      waze.paused = not shown  # nothing is decoded while hidden, so there are no turns to read
     pipe = self.pipe
     if pipe is not None:
       pipe.show(shown)

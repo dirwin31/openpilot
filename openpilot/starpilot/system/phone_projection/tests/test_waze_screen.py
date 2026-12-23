@@ -351,3 +351,46 @@ def test_runner_reads_the_screen_only_while_waze_navigates(monkeypatch):
   runner._follow_app('waze')
   runner._end_tunnel()
   assert events == ['start', 'close', 'start', 'close'] and runner.waze is None
+
+
+def test_hiding_the_picture_stops_decoding_and_pauses_the_waze_reader():
+  from unittest.mock import Mock
+  from openpilot.starpilot.system.phone_projection.carplay_runner import CarPlayRunner
+  runner = CarPlayRunner.__new__(CarPlayRunner)
+  runner.pipe, runner.waze = Mock(), Mock()
+  for shown in (False, True):
+    runner.show_picture(shown)
+    runner.pipe.show.assert_called_with(shown)
+    assert runner.waze.paused is not shown
+
+
+def test_a_hidden_picture_never_leaves_an_old_turn_showing(monkeypatch):
+  from unittest.mock import Mock
+  import openpilot.starpilot.system.phone_projection.waze_screen as waze
+  monkeypatch.setattr(waze, 'READ_EVERY_S', .01)
+  shown = waze.Screen(waze.Turn('left', 100., 'Maple Hollow Dr'))
+  monkeypatch.setattr(waze, 'read_screen', lambda luma: shown)
+  seen = []
+  frame = Mock(data=bytes(8), stride=4, width=4, height=2)
+  client = Mock(recv=Mock(return_value=frame))
+  reader = waze.WazeReader(Mock(update=seen.append), log=lambda m: None, client_factory=lambda: client).start()
+
+  def wait(expected):
+    deadline = time.monotonic() + 2
+    while (not seen or seen[-1] != expected) and time.monotonic() < deadline:
+      time.sleep(.01)
+    return seen[-1] == expected
+  try:
+    assert wait(shown)
+    reader.paused = True
+    assert wait(waze.Screen())
+    reader.paused = False
+    assert wait(shown)
+  finally:
+    reader.close()
+    reader.thread.join(2)
+
+
+def test_the_reader_opens_projectiond_s_real_picture_stream():
+  from openpilot.starpilot.system.phone_projection.waze_screen import carplay_frames
+  assert not carplay_frames().is_connected()

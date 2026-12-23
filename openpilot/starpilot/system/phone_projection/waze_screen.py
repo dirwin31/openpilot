@@ -486,7 +486,8 @@ class WazeGuidance(HeadUnitGuidance):
 
 def carplay_frames():
   from msgq.visionipc import VisionIpcClient
-  from openpilot.starpilot.system.phone_projection.ipc import CARPLAY_STREAM, VIPC_NAME
+  from openpilot.starpilot.system.phone_projection.ipc import VIPC_NAME
+  from openpilot.starpilot.system.phone_projection.video import CARPLAY_STREAM
   return VisionIpcClient(VIPC_NAME, CARPLAY_STREAM, True)
 
 
@@ -495,6 +496,7 @@ class WazeReader:
   def __init__(self, guidance: WazeGuidance, log: Callable[[str], None] = print, client_factory=carplay_frames):
     self.guidance, self.log, self.client_factory = guidance, log, client_factory
     self.stop = threading.Event()
+    self.paused = False   # the phone's picture is hidden and not decoded
     self.reads, self.spent = 0, 0.
     self.thread = threading.Thread(target=self._run, name='projection-waze', daemon=True)
 
@@ -514,7 +516,11 @@ class WazeReader:
       client, screen = self.client_factory(), None
       while not self.stop.wait(READ_EVERY_S):
         try:
-          screen = self._read(client) or screen
+          if self.paused:
+            self._frame(client)   # an old picture left waiting must not be read when it shows again
+            screen = Screen() if screen is not None else None   # ends the step instead of holding an old one
+          else:
+            screen = self._read(client) or screen
           if screen is not None:
             self.guidance.update(screen)
           failed = 0
@@ -531,10 +537,14 @@ class WazeReader:
       if self.reads:
         self.log(f"waze: {self.reads} pictures, {1000 * self.spent / self.reads:.0f} ms each")
 
+  @staticmethod
+  def _frame(client):
+    # Never wait for a frame here: the wait could hold up the thread carrying the phone's sound and picture.
+    return client.recv(timeout_ms=0) if client.is_connected() or client.connect(False) else None
+
   def _read(self, client) -> Screen | None:
     started = time.thread_time()
-    # Never wait for a frame here: the wait could hold up the thread carrying the phone's sound and picture.
-    frame = client.recv(timeout_ms=0) if client.is_connected() or client.connect(False) else None
+    frame = self._frame(client)
     if frame is None:
       return None
     luma = np.frombuffer(frame.data, np.uint8, frame.stride * frame.height).reshape(frame.height, frame.stride)[:, :frame.width]
