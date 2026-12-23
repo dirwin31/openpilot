@@ -104,8 +104,15 @@ def starport_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def spotify_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
   from openpilot.starpilot.soloist.paths import enabled
+  from openpilot.starpilot.system.phone_projection.audio import REQUEST_PATH
 
-  return COMMA_HARDWARE and platform.system() == "Linux" and enabled()
+  return COMMA_HARDWARE and platform.system() == "Linux" and (enabled() or REQUEST_PATH.exists())
+
+
+def phone_projection_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
+  from openpilot.starpilot.system.phone_projection.settings import enabled, load, session_paused
+
+  return COMMA_HARDWARE and platform.system() == "Linux" and enabled() and not session_paused() and (started or load().projection_allowed(started))
 
 
 def jetlink_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
@@ -126,6 +133,11 @@ def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def sentry_motion(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and sentry_enabled(params)
+
+
+def render_objects(started: bool, params: Params, CP: car.CarParams) -> bool:
+  from openpilot.starpilot.ui.render_objects import saved
+  return started and saved(params)
 
 
 def vasm_monitor(started: bool, params: Params, CP: car.CarParams) -> bool:
@@ -172,6 +184,7 @@ procs = [
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("sensord", "openpilot.system.sensord.sensord", sensord_run, enabled=not PC, restart_on_exit=True),
   PythonProcess("sentry_motion", "openpilot.starpilot.sentry_mode.runtime", sentry_motion, enabled=not PC),
+  PythonProcess("render_objectsd", "openpilot.starpilot.render_objects.daemon", render_objects, enabled=COMMA_HARDWARE),
   PythonProcess("vasm_monitor", "openpilot.starpilot.spot_monitor.runtime", vasm_monitor, enabled=not PC),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_on_exit=True),
   PythonProcess("navigationd", "openpilot.starpilot.navigation.runtime", always_run),
@@ -206,6 +219,8 @@ procs = [
     "starportd", "openpilot.starpilot.system.starport.daemon", starport_enabled, enabled=COMMA_HARDWARE, restart_on_exit=True
   ),  # boot can race bluetoothd (NoSuchUnit)
   PythonProcess("spotifyd", "openpilot.starpilot.soloist.supervisor", spotify_enabled, enabled=COMMA_HARDWARE, restart_on_exit=True),
+  PythonProcess("projectiond", "openpilot.starpilot.system.phone_projection.daemon", phone_projection_enabled, enabled=COMMA_HARDWARE,
+                restart_on_exit=True),
   # Boot can race the audio device; selfdrived blocks engagement while soundd is down.
   PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview, restart_on_exit=True),
   PythonProcess("locationd", "openpilot.selfdrive.locationd.locationd", only_onroad),
@@ -233,6 +248,7 @@ procs = [
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("modem", "openpilot.common.hardware.comma.modem", always_run, enabled=COMMA_HARDWARE),
+  NativeProcess("zram_candidate_logger", "openpilot/starpilot/analytics", ["/usr/bin/python3", "log_zram_candidates.py"], always_run, enabled=COMMA_HARDWARE),
   PythonProcess("usage_stats", "openpilot.starpilot.analytics.runtime", always_run, enabled=COMMA_HARDWARE),
   PythonProcess("tombstoned", "openpilot.system.tombstoned", always_run, enabled=not PC),
   PythonProcess("updated", "openpilot.system.updated.updated", only_offroad, enabled=not PC),

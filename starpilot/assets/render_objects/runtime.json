@@ -1,0 +1,17 @@
+{
+  "source": "https://huggingface.co/Natehuby76/starpilot-render-detector/blob/24cbe59dce0dcebef7b0ba582b0ab14a58f7fa79/int8/light1215q_qdq.onnx",
+  "onnx_sha256": "fe0145b6997e0167fbde8a1d7ebdcff4a1234bb0f3e3f928517d5fb13fb3b8fe",
+  "license": "Apache-2.0",
+  "encoder_source": "starpilothq/Nate-testing 661840886b7bbce",
+  "runtime": {
+    "render_objects/lq_qq_t.dlc": "04a462c7dc4ee40a5446f3f1e48d9c17bd2f863601f36b0ad016e742cf7fe033",
+    "render_objects/nv12_area.so": "9aae817e4841b61fb4c5d3ab7d4eded26617f3c6fc9949ef6ca995fb1c475383",
+    "vision_models/libSNPE.so": "161a5d0bf7347465b53ae49690a38fbacf03d606ef204147b3b148a5f59188da",
+    "vision_models/libcdsp_default_listener.so": "9388de84cd804e3c74de51b911e52f5533c313c8b40502caf99a82759f7a5be2",
+    "vision_models/libcdsprpc.so": "0b8494d6dc3423c0af53377b902c927e52a924f23e64e8ff21baee63c4a335a9",
+    "vision_models/libhta.so": "784f2e80fa3534cf7934c5ecbbda37db633104380f2b41d896b4721ad6006eb2",
+    "vision_models/libsnpe_dsp_domains_v2.so": "33afe465e74bbe2c409350d2ca8e86cfadf050ceb8feac75a86adc19ff1f9c48",
+    "vision_models/libsnpe_dsp_v65_domains_v2_skel.so": "4e040c87072aa915c47859c8c7f74076b98c6919b83ddd5dc4bb555870d586a7",
+    "vision_models/vision_runner_u8": "16c18122aee5c807c786edffccd498a32ddb8e92c5ad923002f729883bc8d7c1"
+  }
+}

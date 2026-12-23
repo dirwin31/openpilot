@@ -308,6 +308,7 @@ def test_galaxy_card_pixels_align_without_reading_font_textures():
     default_layout_for_viewport, projection_customization, validate_layout_for_viewport)
 
   from openpilot.starpilot.ui import layout_preview_renderer
+  from openpilot.starpilot.ui.render_target import software_renderer
   original_readback = layout_preview_renderer.load_native_target
 
   def mobile_readback(texture):
@@ -353,7 +354,8 @@ def test_galaxy_card_pixels_align_without_reading_font_textures():
           # edit triggering another render after the font metrics are warm.
           assert png == canvas.render_widget_art(state, document['layouts']['large'])
           # Only the completed preview is read; measuring glyphs must never change its framebuffer.
-          assert readback.call_count == 4
+          # The software renderer draws each sprite twice, the second time over white, to measure its coverage.
+          assert readback.call_count == 4 * (2 if software_renderer() else 1)
           assert all(call.args[0] is target for call in readback.call_args_list)
         with Image.open(io.BytesIO(png)) as image:
           pixels = np.asarray(image.convert('RGBA'))
@@ -364,7 +366,9 @@ def test_galaxy_card_pixels_align_without_reading_font_textures():
           sprite = pixels[y:y + h, x:x + w]
           assert slot['visible'] and (sprite[..., 3] > 200).any(), key
           if key == 'cruise_limits':
-            background = (sprite[..., 3] == round(255 * .5)) & (sprite[..., :3] == 0).all(axis=2)
+            # The software renderer's blending rounds, so its measured coverage can differ by one.
+            tolerance = 1 if software_renderer() else 0
+            background = (np.abs(sprite[..., 3].astype(int) - round(255 * .5)) <= tolerance) & (sprite[..., :3] == 0).all(axis=2)
             assert (np.count_nonzero(background) > 1000) == projection
 
   finally:

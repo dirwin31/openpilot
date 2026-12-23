@@ -9,9 +9,13 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from prepare_probe import SNPE, SNPE_REV, git
-
 ASSETS = Path("starpilot/assets/vision_models")
+SNPE_REV = "420d6f0d5e^"  # the SNPE 1.x headers matching the bundled libSNPE.so
+SNPE = "third_party/snpe"
+
+
+def git(*args: str) -> bytes:
+  return subprocess.check_output(["git", *args])
 
 
 def main() -> None:

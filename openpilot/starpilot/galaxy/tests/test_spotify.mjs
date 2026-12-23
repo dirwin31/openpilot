@@ -195,3 +195,6 @@ assert.match(SpotifyPage.template, /<div class="gx-row gx-row--stack">[\s\S]*?ar
 assert.match(SpotifyPage.template, /<div v-if="setup\.preferences\.duckAlerts" class="gx-row gx-row--stack">[\s\S]*?aria-label="Music level during alerts"/)
 assert.match(SpotifyPage.template, /class="gx-btn gx-btn--tonal"[\s\S]*?Play test alert/)
 assert.ok(SpotifyPage.template.includes("gx-starport-pill--ready") && !SpotifyPage.template.includes("gx-starport-pill--ok"), "a saved key uses the styled ready pill")
+
+assert.equal(SpotifyPage.computed.guidanceLevelValue.call({ guidanceLevelDraft: null, setup: { preferences: { guidanceLevel: 0 } } }), 0)
+assert.match(SpotifyPage.template, /commitAlertPercent\('guidanceLevel', \$event\)/)

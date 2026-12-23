@@ -68,7 +68,7 @@ for (const label of ['Reduce border animations', 'Turn off border animations']) 
   assert(borderPanel.includes(label))
   assert.equal(OnroadLayoutPage.template.split(label).length, 2)
 }
-assert.match(OnroadLayoutPage.template, /v-if="selectedWidget\.kind === 'current_speed'" class="gx-layout__favorite-display"/)
+assert.match(OnroadLayoutPage.template, /v-if="!split && selectedWidget\.kind === 'current_speed'" class="gx-layout__favorite-display"/)
 const layoutsBeforeHide = JSON.parse(JSON.stringify(vm.layout))
 vm.state.selected = 'current_speed'
 const oldSpeed = { horizon: true, visible: true, displayMode: 'both', offsetX: 4, offsetY: 7, width: 400, height: 190, ink: [0, 0, 400, 190] }

@@ -230,6 +230,8 @@ def test_large_wheel_art_is_drawn_inside_its_crop_with_or_without_sidebar(monkey
   pixels = np.zeros(192 * 192 * 4, dtype=np.uint8)
   monkeypatch.setattr(renderer, 'software_readback', lambda: False)
   monkeypatch.setattr(renderer, 'load_native_target', Mock(return_value=NS(data=pixels)))
+  # Fake readbacks: read once, as on a GPU; the software renderer's second, coverage pass needs real pixels.
+  monkeypatch.setattr('openpilot.starpilot.ui.render_target.software_renderer', lambda: False)
   monkeypatch.setattr(renderer, '_png_rgba', Mock(return_value=b'png'))
   state = renderer.sample_state('braking', document)
   canvas.render_widget_art(replace(state, appearance=replace(state.appearance, show_developer_sidebar=sidebar)), positions)
@@ -269,6 +271,8 @@ def test_starport_widgets_get_sprites_and_empty_ones_keep_the_sketch(monkeypatch
   # Only the nav card draws anything; every other StarPort widget comes back transparent.
   monkeypatch.setattr(renderer, 'software_readback', lambda: False)
   monkeypatch.setattr(renderer, 'load_native_target', lambda texture: NS(data=np.full(1920 * 1080 * 4, 255 if drawn[-1] == 'nav_card' else 0, np.uint8)))
+  # Fake readbacks: read once, as on a GPU; the software renderer's second, coverage pass needs real pixels.
+  monkeypatch.setattr('openpilot.starpilot.ui.render_target.software_renderer', lambda: False)
   png = Mock(return_value=b'png')
   monkeypatch.setattr(renderer, '_png_rgba', png)
   canvas.render_widget_art(renderer.sample_state('general', document), layout['widgets'], general=True)
@@ -381,6 +385,9 @@ def test_widget_edits_reuse_unchanged_sprites(monkeypatch, profile, widget, opti
   render = renderer.LayoutPreviewRenderer()
   read = Mock(wraps=renderer.load_native_target)
   monkeypatch.setattr(renderer, 'load_native_target', read)
+  # The software renderer reads each sprite twice to measure its coverage.
+  from openpilot.starpilot.ui.render_target import software_renderer
+  reads = 2 if software_renderer() else 1
   try:
     document = default_document()
     request = {'document': document, 'profile': profile, 'scene': 'engaged', 'art': True}
@@ -388,16 +395,16 @@ def test_widget_edits_reuse_unchanged_sprites(monkeypatch, profile, widget, opti
     read.reset_mock()
     document['layouts'][profile][widget].update(options)
     edited = render(request)
-    assert read.call_count == count
+    assert read.call_count == count * reads
     assert render._canvas is not None
     render._sheets.clear()
     render._canvas._sprites.clear()
     read.reset_mock()
     assert render(request) == edited
-    assert read.call_count == len(RUNTIME_PREVIEW_WIDGETS[profile])
+    assert read.call_count == len(RUNTIME_PREVIEW_WIDGETS[profile]) * reads
     read.reset_mock()
     render({**request, 'scene': 'braking'})
-    assert read.call_count == len(RUNTIME_PREVIEW_WIDGETS[profile])
+    assert read.call_count == len(RUNTIME_PREVIEW_WIDGETS[profile]) * reads
   finally:
     render.close()
     if owns_window:

@@ -20,13 +20,15 @@ def _intersection(a: rl.Rectangle, b: rl.Rectangle) -> rl.Rectangle:
 
 
 @contextmanager
-def placed_at(rect: rl.Rectangle, parent_clip: rl.Rectangle | None = None) -> Generator[None]:
+def placed_at(rect: rl.Rectangle, parent_clip: rl.Rectangle | None = None, *, viewport: rl.Rectangle | None = None) -> Generator[None]:
   """Translate view geometry and its explicit scissors together.
 
   The compact scroller already has a screen-space scissor. Child scissors replace
   it in raylib, so each child clip is intersected with that parent and restored.
+  viewport, when given, is the screen area child scissors may reach instead of rect.
   """
-  viewport = _intersection(rect, parent_clip) if parent_clip is not None else rect
+  if viewport is None:
+    viewport = _intersection(rect, parent_clip) if parent_clip is not None else rect
   token = _placement.set((rect.x, rect.y, viewport, parent_clip))
   rl.rl_push_matrix()
   rl.rl_translatef(rect.x, rect.y, 0)

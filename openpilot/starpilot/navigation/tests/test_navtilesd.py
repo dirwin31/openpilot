@@ -6,7 +6,7 @@ import requests
 from openpilot.starpilot.navigation import navtilesd
 from openpilot.starpilot.navigation.navtilesd import Environment, Fetcher, TileDaemon, ahead_tiles
 from openpilot.starpilot.navigation.offline_roads import OfflineState, TileStore, Usage, estimate, validate_area, area_tiles
-from openpilot.starpilot.navigation.road_tiles import DATA_ZOOM, TileKey, decode_road_tile, world_xy
+from openpilot.starpilot.navigation.road_tiles import DATA_ZOOM, VERSION, TileKey, decode_road_tile, encode_road_tile, tile_version, world_xy
 from openpilot.starpilot.navigation.tests.test_road_tiles import mvt
 
 TILE = mvt([("primary", 2, [[(0, 0), (4096, 4096)]])])
@@ -104,6 +104,25 @@ def test_near_car_tiles_are_saved_as_you_drive(tmp_path):
   env.position = (36.30, -115.1728)
   run(d, env)
   assert any(d.store.has("cache", key) for key in ahead_tiles(36.30, -115.1728, 0.0))
+
+
+def test_near_car_tiles_in_an_older_format_are_fetched_again_once_where_they_are(tmp_path):
+  d = daemon(tmp_path)
+  env = Environment(token="pk.test", network="cellular", onroad=True, map_enabled=True,
+                    position=(36.1147, -115.1728), bearing=0.0)
+  keys = ahead_tiles(36.1147, -115.1728, 0.0)
+  old = encode_road_tile({}, version=1)
+  d.store.write("saved", keys[0], old)       # an offline area's tile
+  d.store.write("cache", keys[1], old)
+  d.store.write("driven", keys[2], encode_road_tile({}))  # already current
+  run(d, env)
+  assert tile_version(d.store.path("saved", keys[0]).read_bytes()) == VERSION, "upgraded in its own directory"
+  assert tile_version(d.store.read(keys[1])) == VERSION
+  fetched = len(d.fetcher.session.urls)
+  assert fetched == len(keys) - 1, "the current tile is not fetched again"
+  d.near_key = None  # plan the ring again: nothing left to upgrade
+  run(d, env)
+  assert len(d.fetcher.session.urls) == fetched
 
 
 def test_map_off_or_offroad_fetches_nothing_near_the_car(tmp_path):
@@ -410,3 +429,52 @@ def test_write_status_skips_fsync_while_durable_state_writes_still_sync(tmp_path
     usage.add(1)
     usage.flush()
     assert fsync.call_count == 9
+
+
+def test_building_tiles_are_fetched_near_the_car_only_while_the_3d_view_is_on(tmp_path, monkeypatch):
+  from openpilot.starpilot.navigation import building_tiles
+  from openpilot.starpilot.navigation.tests.test_building_tiles import HOUSE, building_mvt
+  d = daemon(tmp_path, Session(body=building_mvt([([HOUSE], {"height": 9.0})])))
+  d.buildings_root = tmp_path / "buildings"
+  d.urgent.clear()
+  monkeypatch.setattr(d, "_urgent_job", lambda: None)
+  monkeypatch.setattr(d, "_route_job", lambda: None)
+  env = Environment(token="pk.test", network="cellular", onroad=True, position=(36.1147, -115.1728), bearing=0.0)
+  assert d.step(env) is None, "3D view off: no building requests"
+  env.buildings = True
+  run(d, env)
+  keys = building_tiles.wanted_tiles(36.1147, -115.1728)
+  assert keys and all(building_tiles.tile_path(d.buildings_root, key).is_file() for key in keys)
+  tile = building_tiles.decode_building_tile(keys[0], building_tiles.tile_path(d.buildings_root, keys[0]).read_bytes())
+  assert tile.heights.tolist() == [9.0]
+  before = len(d.fetcher.session.urls)
+  run(d, env)
+  assert len(d.fetcher.session.urls) == before, "stored tiles are not fetched again"
+
+
+@pytest.mark.parametrize("widgets, expected", [
+  ({"nav_map": {"enabled": True}}, True),
+  ({"road_camera": {"display": "birds_eye"}}, True),
+  ({"road_camera": {"display": "camera"}, "nav_map": {"enabled": False}}, False),
+  ([], False),
+])
+def test_map_enabled_follows_projection_map_and_birds_eye_camera(tmp_path, monkeypatch, widgets, expected):
+  from openpilot.starpilot.system.starport import projection_layout
+  document, split = tmp_path / "layout.json", tmp_path / "split.json"
+  document.write_text(json.dumps({"widgets": widgets}))
+  monkeypatch.setattr(projection_layout, "DOCUMENT_PATH", str(document))
+  monkeypatch.setattr(projection_layout, "SPLIT_DOCUMENT_PATH", str(split))
+  monkeypatch.setattr(navtilesd, "_drive_render_enabled", lambda: False)
+  assert navtilesd._map_enabled() is expected
+
+
+def test_drive_render_follows_comma_road_camera(tmp_path, monkeypatch):
+  from openpilot.common import params as params_module
+  from openpilot.starpilot.ui import onroad_customization
+  document = onroad_customization.default_document()
+  document["layouts"]["large"]["road_camera"]["display"] = "birds_eye"
+  monkeypatch.setattr(params_module, "Params", lambda: object())
+  monkeypatch.setattr(onroad_customization, "read_customization", lambda _params: document)
+  assert navtilesd._drive_render_enabled() is True
+  document["layouts"]["large"]["road_camera"]["display"] = "camera"
+  assert navtilesd._drive_render_enabled() is False

@@ -232,7 +232,7 @@ class TestDriverMonitor(unittest.TestCase):
     view.status_edge = Mock()
     order = []
     view.driver_monitor_layer = lambda rect, state: order.append('dm')
-    self.enterContext(patch.object(view.alert, 'render', lambda rect, alert: order.append('alert'), create=True))
+    self.enterContext(patch.object(view.alert, 'render', lambda rect, alert, **kwargs: order.append('alert'), create=True))
     scene = replace(road(), camera_available=False, alert=OnroadAlert(size=AlertSize.FULL), customization=_without_current_speed())
     with ExitStack() as stack:
       for name in ('draw_rectangle_rec', 'draw_rectangle_gradient_v', 'draw_rectangle_lines_ex', 'draw_rectangle_rounded_lines_ex'):

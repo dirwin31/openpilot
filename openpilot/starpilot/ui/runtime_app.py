@@ -193,6 +193,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       self.view = ShellView(self.fonts, Path(__file__).parents[2] / "selfdrive/assets",
                             camera_layer=camera_layer,
                             pip_layer=self._render_pip)
+      # "Black screen while StarPort streams": the lease StarPort keeps fresh while its drive view reaches the car.
+      from openpilot.starpilot.system.starport.projection_stream_lease import StreamLeaseReader
+      self.view.onroad.streaming_blackout = StreamLeaseReader()
       self.view.onroad.driver_monitor_layer = self._render_driver_monitor
       self._driver_monitor_layer = None
       if profile == Profile.COMPACT:
@@ -211,6 +214,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
           finally:
             rl.rl_pop_matrix()
         self.view.onroad.extra_overlays = gpu_layer
+        # The road camera's birds-eye display; nothing is built until a frame needs it.
+        from openpilot.starpilot.ui.onroad_drive_render import DriveRenderLayer
+        self.view.onroad.drive_render = DriveRenderLayer(self.fonts, ui_state)
     except Exception:
       self.fonts.close()
       raise
@@ -281,6 +287,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       from openpilot.starpilot.ui.onroad_compact_widgets import RailMotion
       self.view.onroad.rail_motion = RailMotion()
       self.input.onroad.rail_target = self.view.onroad.rail_motion.personality_target
+    # The black streaming screen draws no layout widgets, so the wheel's and the follow distance's places take no taps.
+    self.input.onroad.widgets_hidden = self._widgets_hidden
     self.selected = Destination.STAR
     self.sidebar_expanded = True
     self._onroad_page_width = 2160.0
@@ -401,6 +409,14 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
                                       fresh=monitor is not None and driver is not None,
                                       onroad=ui_state.is_onroad(), top_icons=top_icons)
 
+  def _streaming_blackout(self, state) -> bool:
+    """The onroad view is black with alerts only this frame: StarPort is streaming and the owner chose that."""
+    active = getattr(getattr(self.view, "onroad", None), "streaming_blackout_active", None)
+    return active is not None and active(state) is True
+
+  def _widgets_hidden(self, state) -> bool:
+    return self._streaming_blackout(state)
+
   def _favorite_actions(self):
     return self._resolve_favorite_actions()
 
@@ -482,7 +498,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
 
     from openpilot.starpilot.controllers.selfie import SelfieCapture, authority as selfie_authority
     from openpilot.starpilot.controllers.wheel_actions import cp_fingerprint, eligible
-    from openpilot.starpilot.favorites.actions import SELFIE
+    from openpilot.starpilot.favorites.actions import PHONE_PICTURE, PHONE_SCREEN, SELFIE
+    from openpilot.starpilot.system.phone_projection import settings as phone_settings
     if not hasattr(self, 'selfie_capture'):
       self.selfie_capture = SelfieCapture()
     selfie_drive = int(getattr(ui_state.sm['deviceState'], 'startedMonoTime', 0))
@@ -497,6 +514,25 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       invoke=lambda: self._favorite_authority() and self.selfie_capture.submit(selfie_permitted))
 
     from openpilot.selfdrive.ui.ui_state import device
+    phone_enabled = phone_settings.enabled()
+    paused = phone_settings.session_paused()
+    def toggle_phone_screen():
+      return guarded(lambda: phone_settings.enabled() and phone_settings.set_session_paused(not paused))
+    actions[PHONE_SCREEN] = FavoriteAction(PHONE_SCREEN, "Phone Screen", kind="toggle", state_label="Off" if paused or not phone_enabled else "On",
+      available=available and phone_enabled, reason="Enable Phone Screen in Galaxy first" if not phone_enabled else "",
+      token=repr((drive, phone_enabled, paused)), invoke=toggle_phone_screen)
+    picture = phone_enabled and phone_settings.load().show_screen
+    def toggle_phone_picture():
+      def save():
+        try:
+          return phone_settings.enabled() and bool(phone_settings.update(show_screen=not picture))
+        except OSError:
+          return False
+      return guarded(save)
+    connected = phone_enabled and not paused
+    actions[PHONE_PICTURE] = FavoriteAction(PHONE_PICTURE, "Show Phone Picture", kind="toggle", state_label="On" if connected and picture else "Off",
+      available=available and connected, reason="" if connected else "Turn on Phone Screen first",
+      token=repr((drive, connected, picture)), invoke=toggle_phone_picture)
     actions[SCREEN_OFF] = FavoriteAction(SCREEN_OFF, "Toggle Screen Off", kind="toggle",
       state_label="Off" if device.awake else "On", available=available,
       reason="Onroad only" if not available else "", token=repr((drive, available, device.awake)),
@@ -1292,8 +1328,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     return current_message(ui.sm, "slcState", now_ns, after_frame=ui.started_frame)
 
   def snapshot(self, mode: ShellMode) -> ShellSnapshot:
+    phone_split = mode == ShellMode.ONROAD and self.profile == Profile.LARGE and getattr(self, 'phone_split', None)
     key = (self.adapter.ui_state.sm.frame, mode, self.selected,
-           self.compact_y, self.compact_scroll_x, self.sidebar_expanded)
+           self.compact_y, self.compact_scroll_x, self.sidebar_expanded, phone_split)
     if self._snapshot_cache is not None and self._snapshot_cache[0] == key:
       return self._snapshot_cache[1]
     snapshot = self.adapter.build(mode, self.selected, compact_y=self.compact_y,
@@ -1303,6 +1340,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     from openpilot.starpilot.ui.onroad_rear_fog import update_rear_fog
     snapshot = update_rear_fog(self, snapshot, onroad=mode == ShellMode.ONROAD)
     if mode == ShellMode.ONROAD and self.profile == Profile.LARGE:
+      if phone_split:
+        snapshot = self._phone_split_snapshot(snapshot)
       width = getattr(self, '_onroad_page_width', 2160.0) - (SIDEBAR_WIDTH if snapshot.onroad.appearance.show_developer_sidebar else 0)
       snapshot = fit_road_snapshot(snapshot, width)
       snapshot = replace(snapshot, onroad=replace(snapshot.onroad, horizon_layout=True))
@@ -1387,7 +1426,19 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self._snapshot_cache = (key, snapshot)
     return snapshot
 
+  def _phone_split_snapshot(self, snapshot):
+    """Beside a phone screen the Big layout uses its own saved split arrangement, without the developer sidebar."""
+    from openpilot.starpilot.system.phone_projection import comma_layout
+    if getattr(self, '_phone_layout', None) is None:
+      self._phone_layout = comma_layout.LayoutCache()
+    state = snapshot.onroad
+    layout, order = self._phone_layout.get(state.customization, self.phone_split)
+    return replace(snapshot, onroad=replace(state, customization=comma_layout.customization(state.customization, layout, order, self.phone_split),
+                                            appearance=replace(state.appearance, show_developer_sidebar=False)))
+
   def render(self, mode: ShellMode, rect: rl.Rectangle, parent_clip: rl.Rectangle | None = None) -> None:
+    if mode != ShellMode.ONROAD and (uniden := getattr(self.view.onroad, 'uniden', None)):
+      uniden.feed.set_enabled(False)
     self._poll_aol_save()
     if self.profile == Profile.LARGE:
       self._poll_model_download(mode)
@@ -1414,7 +1465,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
         snapshot = replace(snapshot, onroad=self.favorites.present(snapshot.onroad))
     else:
       self.favorites.cancel()
-    if mode != ShellMode.ONROAD or not snapshot.onroad.camera_available:
+    # The black streaming screen draws no camera and no borders, so the PiP cameras and their warnings close with it.
+    if mode != ShellMode.ONROAD or not snapshot.onroad.camera_available or self._streaming_blackout(snapshot.onroad):
       self.pip_warning.close()
       self._pip_signals_cache = None
       self._pip_saved = None
@@ -1428,7 +1480,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       if onroad is not snapshot.onroad:
         snapshot = replace(snapshot, onroad=onroad)
     # Scroller and NavWidget place compact pages at changing screen positions.
-    with placed_at(rect, parent_clip):
+    with placed_at(rect, parent_clip, viewport=getattr(self, 'split_viewport', None) if mode == ShellMode.ONROAD else None):
       external = (self.profile == Profile.LARGE and mode == ShellMode.SETTINGS and
                   snapshot.selected in NATIVE_SETTINGS_PANELS and self.settings_layer is not None)
       pane = _FEATURE_SETTINGS_PANES.get(snapshot.selected)
@@ -1687,7 +1739,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     self.input.press(x, y, now, self._input_snapshot(mode))
     self._onroad_claimed = mode == ShellMode.ONROAD and self.input.onroad.claimed
     if mode == ShellMode.ONROAD and not self.input.onroad.claimed:
-      if self.view.onroad.navigation.press(x, y, snapshot.onroad):
+      # The black streaming screen draws no navigation card, so its place takes no taps.
+      if not self._widgets_hidden(snapshot.onroad) and self.view.onroad.navigation.press(x, y, snapshot.onroad):
         self._navigation_claimed = True
         self.input.cancel()
         return
@@ -1809,6 +1862,8 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       self.bluetooth_source.close()
     self.pip_warning.close()
     self.pip_renderer.close()
+    if (layer := getattr(getattr(self.view, "onroad", None), "drive_render", None)) is not None:
+      layer.close()
     if self.model_source is not None:
       self.model_source.close()
       self.model_source = None
@@ -1857,6 +1912,7 @@ class StarMainLayout(MainLayout):
     from openpilot.common.hardware import HARDWARE
     if cooling_available():
       self._add_aggressive_cooling(self._large_panels[Destination.DEVICE])
+    self._add_phone_screen(self._large_panels[Destination.DEVICE])
     from openpilot.starpilot.ui.starpilot_settings_adapter_large import StarPilotSettingsAdapterLarge
     for destination, owner in self._large_panels.items():
       if destination == Destination.DEVELOPER and HARDWARE.get_device_type() in ('mici', 'tici', 'tizi'):
@@ -1895,6 +1951,39 @@ class StarMainLayout(MainLayout):
 
     def show_event():
       item.action_item.set_state(saved())
+      native_show()
+    device_panel.show_event = show_event
+
+  @staticmethod
+  def _add_phone_screen(device_panel) -> None:
+    from openpilot.starpilot.system.phone_projection import settings as projection
+    from openpilot.system.ui.widgets.list_view import multiple_button_item
+
+    def save(**changes) -> None:
+      try:
+        projection.update(**changes)
+      except OSError:
+        pass
+
+    description = "Show your phone's screen (CarPlay or Android Auto) beside the driving view. Set it up in Galaxy: StarPort, then Phone Screen."
+    enabled = toggle_item("Phone Screen", description, initial_state=projection.load().enabled,
+                          callback=lambda state: save(enabled=state))
+    picture = toggle_item("Show Phone Picture", "Off keeps your phone connected and gives StarPilot the full screen. " +
+                          "For the phone's directions, set Directions to Phone in Galaxy's Navigation page.",
+                          initial_state=projection.load().show_screen, callback=lambda state: save(show_screen=state))
+    side = multiple_button_item("Phone Screen Side", "Which half of the screen the phone uses.", ["Left", "Right"],
+                                projection.SIDES.index(projection.load().side),
+                                callback=lambda index: save(side=projection.SIDES[index]))
+    device_panel._scroller.add_widget(enabled)
+    device_panel._scroller.add_widget(picture)
+    device_panel._scroller.add_widget(side)
+    native_show = device_panel.show_event
+
+    def show_event():
+      current = projection.load()
+      enabled.action_item.set_state(current.enabled)
+      picture.action_item.set_state(current.show_screen)
+      side.action_item.set_selected_button(projection.SIDES.index(current.side))
       native_show()
     device_panel.show_event = show_event
 
@@ -2030,19 +2119,42 @@ class StarMainLayout(MainLayout):
     if self._current_mode == MainState.ARABESQUE or on_home and (
         ui_state.is_body or self._home_layout.current_state != HomeLayoutState.HOME):
       self._update_layout_rects()  # onroad may have left a sidebar-less content rect
+      self._phone_frame_rate(False)
       super()._render_main_content()  # body home, or upstream's offroad alerts / update screen
       return
     rect = self._rect
+    phone_rect = None
     if self._current_mode == MainState.ONROAD:
       self._update_layout_rects()
+      rect, phone_rect = self._phone_split(rect)
+      if phone_rect is not None:
+        # The phone keeps its exact half; the sidebar comes out of the comma half
+        self._sidebar_rect = rl.Rectangle(rect.x, rect.y, SIDEBAR_WIDTH, rect.height)
+        if self._sidebar.is_visible:
+          self._content_rect = rl.Rectangle(rect.x + SIDEBAR_WIDTH, rect.y, rect.width - SIDEBAR_WIDTH, rect.height)
       if self._sidebar.is_visible:
         self._sidebar.render(self._sidebar_rect)
         if self._current_mode != MainState.ONROAD or not self._sidebar.is_visible:
+          self._phone_frame_rate(False)
           return
         rect = self._content_rect
+    self._phone_frame_rate(phone_rect is not None)
+    star = getattr(self, "star", None)
+    side = None if phone_rect is None else 'left' if phone_rect.x < rect.x else 'right'
+    if star is not None:
+      from openpilot.starpilot.ui.onroad import PhoneSplit
+      star.phone_split = side
+      star.split_viewport = self._rect if side else None
+      star.view.onroad.split = PhoneSplit(rect.x - self._rect.x, self._rect.width, self._rect.height) if side else None
+    self.page.touch_area = self._rect if side else None
+    self.page.accepts = (lambda x, y: self._comma_touch(rect, x, y)) if side else None
     mode = {MainState.HOME: ShellMode.HOME, MainState.SETTINGS: ShellMode.SETTINGS,
             MainState.ONROAD: ShellMode.ONROAD}[self._current_mode]
     self.page.mode = mode
+    if phone_rect is not None:
+      from openpilot.starpilot.ui.onroad_customization import border_stroke
+      stroke = border_stroke(star.snapshot(ShellMode.ONROAD).onroad.customization) if star is not None else 30
+      self._phone.render(phone_rect.inside_border(stroke, side == 'left'))  # the backmost layer
     self.page.render(rect)
     if on_home:
       # StarPilot draws its own home: keep upstream's alert refresh, header pills and pill taps
@@ -2051,6 +2163,49 @@ class StarMainLayout(MainLayout):
       home._update_state()
       home._render_notifs()
       home._process_mouse_events()
+    if phone_rect is not None:
+      self._phone_touches(rect)
+
+  def _comma_touch(self, comma: rl.Rectangle, x: float, y: float) -> bool:
+    """A press beside a phone belongs to the comma view in its own part, or on a gesture widget over the phone."""
+    if rl.check_collision_point_rec(rl.Vector2(x, y), comma):
+      return True
+    if self._sidebar.is_visible and rl.check_collision_point_rec(rl.Vector2(x, y), self._sidebar_rect):
+      return False
+    cache = getattr(getattr(self, "star", None), "_phone_layout", None)
+    if cache is None or cache.layout is None:
+      return False
+    from openpilot.starpilot.system.phone_projection.comma_layout import gesture_at
+    return gesture_at(cache.layout, x - self._rect.x, y - self._rect.y)
+
+  def _phone_split(self, rect):
+    """Phone projection takes one half of the onroad screen while it is turned on."""
+    from openpilot.starpilot.system.phone_projection.layout import Rect
+    if getattr(self, "_phone", None) is None:
+      from openpilot.starpilot.system.phone_projection.view import PhoneView
+      self._phone = PhoneView(font=gui_app.font())
+    halves = self._phone.split(Rect(rect.x, rect.y, rect.width, rect.height))
+    if halves is None:
+      return rect, None
+    comma, phone = halves
+    return rl.Rectangle(comma.x, comma.y, comma.width, comma.height), phone
+
+  def _phone_frame_rate(self, showing: bool) -> None:
+    """A phone picture needs at least 30 fps; screens that normally run slower speed up only while it shows."""
+    from openpilot.starpilot.system.phone_projection.layout import PHONE_UI_FPS
+    self._phone_showing = showing  # stream_pacing keeps this screen at full rate while it shows
+    if showing == getattr(self, "_phone_fast", False) or gui_app.target_fps >= PHONE_UI_FPS:
+      return
+    self._phone_fast = showing
+    rl.set_target_fps(PHONE_UI_FPS if showing else gui_app.target_fps)
+
+  def _phone_touches(self, comma: rl.Rectangle) -> None:
+    for event in gui_app.mouse_events:
+      kind = "down" if event.left_pressed else "up" if event.left_released else "move" if event.left_down else None
+      if kind == "down" and self._comma_touch(comma, event.pos.x, event.pos.y):
+        continue  # the phone tracks only the touches it was given at down
+      if kind is not None:
+        self._phone.touch(kind, event.slot, event.pos.x, event.pos.y)
 
   def _on_background_tap(self) -> None:
     if self._current_mode == MainState.ONROAD:
@@ -2100,3 +2255,5 @@ class StarMainLayout(MainLayout):
     self._network_bridge.leave()
     self.star.close()
     self._native_onroad.close()
+    if getattr(self, "_phone", None) is not None:
+      self._phone.close()

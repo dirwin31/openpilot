@@ -68,7 +68,9 @@ export const CONTROL_CATEGORIES = Object.freeze([
     { id: "navigation", plain: true, items: ["/navigation", "/navigation/maps", "/navigation/setup"] },
   ] },
   { id: "vehicle", label: "Vehicle", icon: "bi-car-front", groups: ["vehicle"] },
-  { id: "phone", label: "Phone", icon: "bi-phone", groups: ["phone"] },
+  { id: "phone", label: "Phone", icon: "bi-phone", cards: [
+    { id: "phone", plain: true, group: "phone", items: ["/starport/phone"] },
+  ] },
   { id: "connections", label: "Connections", icon: "bi-wifi", cards: [
     { id: "connections", plain: true, group: "connections", items: ["/networks", "/bluetooth", "/bluetooth/uniden", "/starport", "starport_options", "/galaxy", "/controls/page/data"] },
   ] },
@@ -910,7 +912,7 @@ export const SettingsPage = {
         <GxNotice tone="danger" v-else-if="state.status === 'unavailable' && !state.error">The device could not read these preferences. Reconnecting automatically…</GxNotice>
         <GxNotice tone="danger" v-if="state.error || state.modeError">{{ state.error || state.modeError }}
           </GxNotice>
-        <div v-if="!phoneOpen" class="gx-panel-stage" :style="{'--panel-direction': state.panelDirection}">
+        <div v-if="!phoneOpen || controlCards.length" class="gx-panel-stage" :style="{'--panel-direction': state.panelDirection}">
           <Transition name="gx-panel" @before-enter="$event.inert = false" @before-leave="$event.inert = true">
           <div v-if="state.data || vehicleSection" :key="vehicleSection ? 'vehicle' : state.data.page + (initialPage === 'hub' ? controlCategory.id : activeSection.id)" class="gx-settings__body">
             <div v-if="initialPage === 'hub' && state.data?.page === 'hub' && controlCards.length" class="gx-controls-hub">

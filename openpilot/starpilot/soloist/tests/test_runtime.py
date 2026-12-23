@@ -103,6 +103,10 @@ def test_starport_output_is_a_real_time_pipe(layout):
   sink = next(arg for arg in launch.argv if arg.startswith('module-pipe-sink'))
   assert f'file={backend.starport_pipe(layout)}' in sink
   assert 'rate=48000' in sink and 'channels=2' in sink and 'use_system_clock_for_timing=yes' in sink
+  guidance = next(arg for arg in launch.argv if 'sink_name=guidance' in arg)
+  assert f'file={backend.guidance_pipe(layout)}' in guidance and 'channels=1' in guidance
+  silent = backend.server_launch(layout, preferences.Preferences(output='starport'), silent=True)
+  assert not any('sink_name=guidance' in arg for arg in silent.argv)
   assert launch.env['LD_LIBRARY_PATH'] == str(backend.SERVER_ROOT / 'lib')
 
 

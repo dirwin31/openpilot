@@ -15,10 +15,11 @@ import numpy as np
 from dataclasses import replace
 
 from openpilot.starpilot.ui.raylib import rl
-from openpilot.starpilot.ui.render_target import load_native_target, load_render_target, software_readback
+from openpilot.starpilot.ui.render_target import load_native_target, load_render_target, load_transparent_render, software_readback
 
 from openpilot.starpilot.ui.layout_preview_transport import SCENES, validate_preview_document
 from openpilot.starpilot.ui.pip_shaders import COMPACT_CORNER_FRACTION
+from openpilot.starpilot.system.phone_projection import comma_layout
 from openpilot.starpilot.ui.developer_preview import OnroadVisualPreview
 from openpilot.starpilot.ui.onroad_customization import (camera_widgets, PROFILES, ROAD_BASE_WIDTH, RUNTIME_PREVIEW_WIDGETS, fit_to_road, placement,
                                                          validate_document, widget_anchor_shift, widget_size)
@@ -269,6 +270,7 @@ class _Canvas:
       if profile == Profile.LARGE:
         from openpilot.starpilot.ui.onroad_map import MapOverlay, SampleTileReader
         self.map = MapOverlay(reader=SampleTileReader(), fonts=self.fonts)
+        self.map.canvas_budget_s = math.inf   # a still picture: its canvas is drawn whole
         self.view.map_layer = self._render_map
         from openpilot.starpilot.models.jetlink_status import JetlinkStatus
         from openpilot.starpilot.ui.onroad_jetlink import JetlinkStatusWidget
@@ -335,7 +337,7 @@ class _Canvas:
     if self.monitor is not None:
       self.monitor.render(rect, state, top_icons=top_icons, y_offset=self.viewport[1] - 1080 if self.viewport else 0)
 
-  def render(self, state: OnroadState, scene: str) -> bytes:
+  def render(self, state: OnroadState, scene: str, crop_width: int | None = None) -> bytes:
     if self.view is None or self.fonts is None or self.target is None:
       raise RuntimeError("Layout preview resources are closed")
     if self.profile == Profile.LARGE and self.viewport is None:
@@ -361,13 +363,17 @@ class _Canvas:
         # ProjectionOnroad adds this permanent brand after the shared onroad view.
         self.fonts.draw('StarPilot', FontRole.BRAND, 30, width - 210, height - 90)
       if self.profile == Profile.LARGE and self.viewport is None and state.appearance.show_developer_sidebar:
-        render_sidebar(self.fonts, rl.Rectangle(width - SIDEBAR_WIDTH, 0, SIDEBAR_WIDTH, height))
+        render_sidebar(self.fonts, rl.Rectangle((crop_width or width) - SIDEBAR_WIDTH, 0, SIDEBAR_WIDTH, height))
     finally:
       rl.end_texture_mode()
     image = load_render_target(self.target)
     try:
       rl.image_format(image, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8)
       rl.image_flip_vertical(image)
+      if crop_width is not None:
+        # Beside a phone screen only the comma half is drawn; the editor shows the phone itself.
+        rl.image_crop(image, rl.Rectangle(0, 0, crop_width, height))
+        width = crop_width
       scale = min(1.0, 2560 / width, 1440 / height)
       if scale < 1.0:
         width, height = round(width * scale), round(height * scale)
@@ -452,32 +458,25 @@ class _Canvas:
         if key in extra:
           continue
         raise ValueError("Widget art crop lies outside the canvas")
-      rl.begin_texture_mode(self.target)
-      try:
-        rl.clear_background(rl.BLANK)
-        # Match the runtime's transparent cache coverage before exporting straight-alpha PNG.
-        rl.rl_set_blend_factors_separate(0x0302, 0x0303, 1, 0x0303, 0x8006, 0x8006)
-        rl.begin_blend_mode(rl.BlendMode.BLEND_CUSTOM_SEPARATE)
-        try:
-          if general and key == 'driver_monitor':
-            self._render_driver_monitor(content, state, general=True)
-          else:
-            # General edit shows a representative CEM sample even though its backdrop
-            # remains engaged. Driving scenes always use their unmodified state.
-            sample = 'cem_curve' if general and key == 'cem_gauge' else None
-            widget_state = sample_state(sample, state.customization) if sample is not None else state
-            if key == "rear_fog":
-              from openpilot.starpilot.car.ford.rear_fog import boot_time_ns
-              widget_state = replace(widget_state, ford_rear_fog_on=True, ford_rear_fog_source_ns=boot_time_ns())
-            self._settle(widget_state)
-            if key == 'following_distance' and self.profile == Profile.LARGE and self.viewport is None:
-              self.view.dock.update(widget_state, rl.WHITE, 0.)
-            self.view._ordered_widgets(content, widget_state, only_widget=key)
-        finally:
-          rl.end_blend_mode()
-      finally:
-        rl.end_texture_mode()
-      image = load_native_target(self.target)
+      if general and key == 'driver_monitor':
+        def draw(key=key, state=state):
+          self._render_driver_monitor(content, state, general=True)
+      else:
+        # General edit shows a representative CEM sample even though its backdrop
+        # remains engaged. Driving scenes always use their unmodified state.
+        sample = 'cem_curve' if general and key == 'cem_gauge' else None
+        widget_state = sample_state(sample, state.customization) if sample is not None else state
+        if key == "rear_fog":
+          from openpilot.starpilot.car.ford.rear_fog import boot_time_ns
+          widget_state = replace(widget_state, ford_rear_fog_on=True, ford_rear_fog_source_ns=boot_time_ns())
+        self._settle(widget_state)
+        if key == 'following_distance' and self.profile == Profile.LARGE and self.viewport is None:
+          self.view.dock.update(widget_state, rl.WHITE, 0.)
+
+        def draw(key=key, widget_state=widget_state):
+          self.view._ordered_widgets(content, widget_state, only_widget=key)
+      # Match the runtime's transparent cache coverage before exporting straight-alpha PNG.
+      image = load_transparent_render(self.target, draw, read=load_native_target)
       try:
         img_w, img_h = getattr(image, 'width', canvas_width), getattr(image, 'height', canvas_height)
         if horizon_art:
@@ -644,8 +643,13 @@ class LayoutPreviewRenderer:
     profile = Profile.LARGE if viewport else Profile(payload["profile"])
     scene = payload["scene"]
     sidebar = document.pop('developerSidebar', False)
+    split = document.pop('phoneSplit', False) is True and profile == Profile.LARGE and viewport is None
+    if split:
+      # The device hides the developer sidebar while the phone screen shows.
+      sidebar = False
+      document = comma_layout.customization(document, document['layouts']['large'], document.get('widgetOrder', {}).get('large'))
     if profile == Profile.LARGE and viewport is None:
-      width = profile.size[0] - (SIDEBAR_WIDTH if sidebar else 0)
+      width = (comma_layout.WIDTH if split else profile.size[0]) - (SIDEBAR_WIDTH if sidebar else 0)
       # Widget art is cropped from the saved 1860px road, as the editor places each sprite itself.
       document = fit_to_road(document, width)
     state = sample_state(scene, document)

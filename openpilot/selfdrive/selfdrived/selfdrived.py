@@ -84,6 +84,7 @@ REPLAY = "REPLAY" in os.environ
 SUBARU_2025_ALERT_CARS = FROGGER_ANGLE_SIBLINGS | {SUBARU_CAR.SUBARU_LEGACY_2025}
 SIMULATION = "SIMULATION" in os.environ
 TESTING_CLOSET = "TESTING_CLOSET" in os.environ
+CIVIC_2022_OPTIONAL_PROCESSES = frozenset({'projectiond'})
 
 LONGITUDINAL_PERSONALITY_MAP = {v: k for k, v in log.LongitudinalPersonality.schema.enumerants.items()}
 
@@ -365,7 +366,12 @@ class SelfdriveD:
     cached = getattr(self, '_manager_process_health', None)
     # SubMaster replaces the reader on every received manager snapshot.
     if cached is None or cached[0] is not state:
-      cached = self._manager_process_health = (state, frozenset(driving_process_failures(state.processes)))
+      failures = frozenset(driving_process_failures(state.processes))
+      if getattr(getattr(self, 'CP', None), 'carFingerprint', '') == 'HONDA_CIVIC_2022':
+        # Phone projection restarts itself when its screen size changes or a phone drops; on the Civic that must not
+        # pause Always On Lateral with processNotRunning. Its lifecycle stays visible in managerState.
+        failures -= CIVIC_2022_OPTIONAL_PROCESSES
+      cached = self._manager_process_health = (state, failures)
     return cached[1]
 
   def update_process_health(self) -> bool:

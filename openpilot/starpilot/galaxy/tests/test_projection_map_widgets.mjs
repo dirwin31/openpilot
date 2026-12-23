@@ -107,6 +107,7 @@ Object.defineProperties(vm, {
   canRedo: { get: () => vm.state.history.redo.length > 0 },
   profile: { get: () => profile },
   limitProfile: { get: () => profile },
+  phoneScreen: { get: () => null },
   layout: { get: () => vm.state.draft.layouts.large },
   selectedWidget: { get: () => profile.widgets[vm.state.selected] },
   selectedPosition: { get: () => vm.state.draft.layouts.large[vm.state.selected] },

@@ -7,7 +7,7 @@ from pathlib import Path
 from openpilot.starpilot.system.starport.identity import DATA_DIR
 from openpilot.starpilot.system.starport.display_profile import screen_geometry
 from openpilot.starpilot.ui.onroad_customization import (CEM_GAUGE_WIDGET, CLOCK_WIDGET, NOTIFICATION_WIDGET, JETLINK_WIDGET, MODE_WIDGET,
-                                                         SIGNAL_OPACITY, SIGNAL_WIDGET,
+                                                         PROJECTION_TOUCH_WIDGETS, SIGNAL_OPACITY, SIGNAL_WIDGET,
                                                          SIGNAL_SCALE_RANGE, SIGNAL_SIZES, UNIDEN_WIDGET, UNIDEN_DISPLAY_FIELDS, scaled_size, uniden_display,
                                                          STOPPED_TIMER_WIDGET, WEATHER_WIDGET, CEM_GAUGE_FRAME, CEM_GAUGE_INSET, MAP_MIN_SIZE, NAV_CARD_SIZE,
                                                          SPEED_ALIGNMENTS, customization_metadata, signal_size, valid_signal_scale, valid_uniden_display,
@@ -18,10 +18,14 @@ from openpilot.starpilot.ui.onroad_customization import (SPEED_LAYOUT_V7, migrat
                                                         migrate_confirmation_layout)
 from openpilot.starpilot.ui.large_speed_geometry import (CRUISE_OPACITY_RANGE, CRUISE_SCALE_RANGE, SPEED_CARD_WIDGETS, SPEED_DISPLAY_RECTS,
                                                          cruise_size, migrate_legacy_cruise, sources_extent, speed_size, valid_cruise_scale)
+from openpilot.starpilot.ui.narrow_layout import arrange_narrow
 
 MAX_BYTES = 16384
 DOCUMENT_KEY = 'projection'
 DOCUMENT_PATH = DATA_DIR / 'layouts/document.json'
+# The car half beside a phone screen has its own arrangement.
+SPLIT_DOCUMENT_PATH = DATA_DIR / 'layouts/split.json'
+MIN_WIDTH = 900
 
 # Layouts saved before these widgets existed gain them with their defaults.
 NAV_CARD, NAV_MAP = 'nav_card', 'nav_map'
@@ -29,7 +33,8 @@ SCALED_WIDGETS = (NAV_CARD, 'pip_left', 'pip_right')
 NAV_HOME, NAV_WORK = 'nav_home', 'nav_work'
 FAVORITE_WIDGETS = (NAV_HOME, NAV_WORK)
 BOOKMARK_WIDGET = 'bookmark'
-DISPLAY_WIDGETS = (*FAVORITE_WIDGETS, BOOKMARK_WIDGET)
+SETTINGS_WIDGET = 'settings'
+DISPLAY_WIDGETS = (*FAVORITE_WIDGETS, BOOKMARK_WIDGET, SETTINGS_WIDGET)
 CAR_EXIT = 'car_exit'
 ACTION_WIDGETS = (*DISPLAY_WIDGETS, CAR_EXIT)
 FAVORITE_SIZE = (320, 110)
@@ -43,11 +48,18 @@ NOW_PLAYING_OPACITY = (0, 100, 85)
 JETLINK_SIZE = (420, 100)
 JETLINK_OPACITY = (0, 100, 85)
 CARD_WIDGETS = {NOW_PLAYING_WIDGET: NOW_PLAYING_OPACITY, JETLINK_WIDGET: JETLINK_OPACITY, SIGNAL_WIDGET: SIGNAL_OPACITY}
-# StarPort widgets the comma also draws as real editor sprites; the map stays a sketch.
+# StarPort widgets the comma also draws as real editor sprites; the map and the birds-eye view stay a sketch.
 SPRITE_WIDGETS = (NAV_CARD, *DISPLAY_WIDGETS, STOPPED_TIMER_WIDGET, NOW_PLAYING_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, CAR_EXIT)
+# Birds-eye (top-down) view: a panel over the camera, or the whole frame with the camera hidden.
+BIRDS_EYE = 'birds_eye'
+BIRDS_EYE_SIZE = (520, 600)
+BIRDS_EYE_MIN_SIZE = (240, 240)
+BIRDS_EYE_OPACITY = (20, 100, 90)
+BIRDS_EYE_DISPLAYS = ('overlay', 'full')
+BOX_WIDGETS = (NAV_MAP, BIRDS_EYE)
 PROJECTION_WIDGETS = (NOTIFICATION_WIDGET, NAV_CARD, NAV_MAP, *DISPLAY_WIDGETS, STOPPED_TIMER_WIDGET,
                       NOW_PLAYING_WIDGET, JETLINK_WIDGET, SIGNAL_WIDGET, UNIDEN_WIDGET, CAR_EXIT,
-                      'following_distance')
+                      'following_distance', 'road_camera', BIRDS_EYE)
 
 
 class ProjectionLayoutSource:
@@ -69,9 +81,17 @@ def layout_metadata(screen):
   return layout_metadata_for_viewport((geometry.logical_width, geometry.logical_height))
 
 
+def split_viewport(canvas, split):
+  """The whole car canvas beside a phone: (width, height, road x, road width), the road being the comma part."""
+  return (*canvas, round(split.comma.x), split.viewport[0])
+
+
 def layout_metadata_for_viewport(viewport):
-  width, height = viewport
-  if any(type(n) is not int for n in viewport) or not 1860 <= width <= 4096 or not 1080 <= height <= 2160:
+  """viewport is (width, height), or a split_viewport: the same canvas with the road-sized widgets fit to its road."""
+  width, height = viewport[:2]
+  road_x, road_width = viewport[2:] if len(viewport) == 4 else (0, width)
+  if (len(viewport) not in (2, 4) or any(type(n) is not int for n in viewport) or not MIN_WIDTH <= width <= 4096 or
+      not 1080 <= height <= 2160 or not 0 <= road_x < road_x + road_width <= width):
     raise ValueError('Invalid projection canvas')
   profile = copy.deepcopy(customization_metadata()['profiles']['large'])
   profile.update(label='Android Auto', width=width, height=height,
@@ -93,13 +113,14 @@ def layout_metadata_for_viewport(viewport):
   widgets[NOTIFICATION_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets[CLOCK_WIDGET]['default']['x'] += (width - 1860) / 2
   widgets['steering_wheel']['default']['x'] += width - 1860
+  widgets['pip_right']['default']['x'] += width - 1860
   widgets[SIGNAL_WIDGET]['default']['x'] += width - 1860
   widgets['driver_monitor']['default']['y'] += height - 1080
   widgets['following_distance']['default']['y'] += height - 1080
-  x, y, w, h = maximum_footprint(30, 30, width - 60, height - 60, width)
+  x, y, w, h = maximum_footprint(30, 30, road_width - 60, height - 60, road_width)
   widgets['torque_bar'].update(width=w, height=h)
   widgets['torque_bar'].pop('confirmationObstacle', None)
-  widgets['torque_bar']['default'].update(x=x, y=y)
+  widgets['torque_bar']['default'].update(x=x + road_x, y=y)
   timer_w, _ = timer_size('large')
   widgets[STOPPED_TIMER_WIDGET]['default'].update(x=(width - timer_w) / 2, y=520)
   card_w, card_h = NAV_CARD_SIZE
@@ -132,6 +153,11 @@ def layout_metadata_for_viewport(viewport):
                               'iconSize': FAVORITE_ICON_SIZE,
                               'note': 'Save a bookmark in the current drive recording.',
                               'default': {'x': width - 30 - FAVORITE_SIZE[0], 'y': 155, 'enabled': False, 'display': 'words'}}
+  widgets[SETTINGS_WIDGET] = {'label': 'Settings', 'kind': SETTINGS_WIDGET,
+                              'width': FAVORITE_SIZE[0], 'height': FAVORITE_SIZE[1], 'colors': {},
+                              'iconSize': FAVORITE_ICON_SIZE,
+                              'note': 'Open Galaxy settings. Onroad it opens only while the car is stopped.',
+                              'default': {'x': width - 45 - 2 * FAVORITE_SIZE[0], 'y': 155, 'enabled': False, 'display': 'words'}}
   widgets[NOW_PLAYING_WIDGET] = {'label': 'Now playing', 'kind': NOW_PLAYING_WIDGET,
                                  'width': NOW_PLAYING_SIZE[0], 'height': NOW_PLAYING_SIZE[1], 'colors': {},
                                  'note': 'Music from Spotify or your phone. Big adds the seek bar, skip, shuffle and repeat. Opacity sets the card background.',
@@ -144,6 +170,17 @@ def layout_metadata_for_viewport(viewport):
                              'note': "Big or small model driving, and Jetlink's or the Chestnut's state (else Disconnected). Opacity sets the card background.",
                              'opacity': {'min': JETLINK_OPACITY[0], 'max': JETLINK_OPACITY[1], 'default': JETLINK_OPACITY[2]},
                              'default': {'x': 30, 'y': 650, 'enabled': False, 'opacity': JETLINK_OPACITY[2]}}
+  # Right side, below the steering wheel and above Now playing; drawn under every other widget.
+  eye_w, eye_h = BIRDS_EYE_SIZE
+  widgets[BIRDS_EYE] = {'label': 'Birds-eye view', 'kind': BIRDS_EYE, 'width': eye_w, 'height': eye_h, 'colors': {},
+                        'layer': 'underlay',
+                        'note': 'Top-down lanes, path and lead cars. Full replaces the camera; tap it in the car to switch.',
+                        'box': {'minWidth': BIRDS_EYE_MIN_SIZE[0], 'maxWidth': width - 60,
+                                'minHeight': BIRDS_EYE_MIN_SIZE[1], 'maxHeight': height - 60},
+                        'opacity': {'min': BIRDS_EYE_OPACITY[0], 'max': BIRDS_EYE_OPACITY[1], 'default': BIRDS_EYE_OPACITY[2]},
+                        'displayModes': list(BIRDS_EYE_DISPLAYS),
+                        'default': {'x': width - 30 - eye_w, 'y': 290, 'width': eye_w, 'height': eye_h, 'enabled': False,
+                                    'opacity': BIRDS_EYE_OPACITY[2], 'display': 'overlay'}}
   exit_w, exit_h = CAR_EXIT_SIZE
   widgets[CAR_EXIT] = {'label': 'Exit to car', 'kind': CAR_EXIT, 'width': exit_w, 'height': exit_h, 'colors': {},
                        'required': True, 'frontmost': True,
@@ -154,9 +191,16 @@ def layout_metadata_for_viewport(viewport):
     widgets[key].update(opacity={'min': CAR_EXIT_MIN_OPACITY if key == CAR_EXIT else 0, 'max': 100, 'default': opacity}, backgroundToggle=True)
     widgets[key]['default'].update(opacity=opacity, background=key != CAR_EXIT)
   cameras = ('pip_left', 'pip_right')
-  profile["widgetOrder"] = [NAV_MAP, *[key for key in profile["widgetOrder"] if key not in (NAV_MAP, NAV_CARD, STOPPED_TIMER_WIDGET, *cameras)],
+  profile["widgetOrder"] = ['road_camera', BIRDS_EYE, NAV_MAP,
+                            *[key for key in profile["widgetOrder"] if key not in ('road_camera', NAV_MAP, NAV_CARD, STOPPED_TIMER_WIDGET, *cameras)],
                             STOPPED_TIMER_WIDGET, NAV_CARD, *DISPLAY_WIDGETS, NOW_PLAYING_WIDGET, JETLINK_WIDGET, *cameras, CAR_EXIT]
   profile["runtimePreviewWidgets"].extend(key for key in SPRITE_WIDGETS if key in widgets and key not in profile["runtimePreviewWidgets"])
+  if width < 1860:
+    def boxed(key):
+      box = widgets[key].get('box')
+      return box and {**box, 'aspect': widgets[key].get('aspectRatio', 4 / 3)}
+    arrange_narrow({key: widget['default'] for key, widget in widgets.items()},
+                   lambda key, placed: placement_size(key, widgets[key], placed), width, height, boxed)
   return profile
 
 
@@ -281,7 +325,10 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
   if 'widgetOrder' in value:
     order = value['widgetOrder']
     if type(order) is list:
-      order = [*order, *(key for key in (CEM_GAUGE_WIDGET, MODE_WIDGET, CLOCK_WIDGET, WEATHER_WIDGET, *PROJECTION_WIDGETS) if key not in order)]
+      # The birds-eye view is a backdrop: a layout saved before it existed gains it underneath, not on top.
+      order = [*(['road_camera'] if 'road_camera' not in order else []), *([BIRDS_EYE] if BIRDS_EYE not in order else []), *order,
+               *(key for key in (CEM_GAUGE_WIDGET, MODE_WIDGET, CLOCK_WIDGET, WEATHER_WIDGET, *PROJECTION_WIDGETS)
+                 if key not in order and key not in (BIRDS_EYE, 'road_camera'))]
     order = validate_widget_order(order, metadata['widgets'])
     # Older or hand-edited documents may put the escape control underneath
     # another widget. Preserve their order while restoring this safety layer.
@@ -315,6 +362,8 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
       placement.setdefault('scale', SIGNAL_SCALE_RANGE[2])
       placement.setdefault('bluetooth', True)
       placement.setdefault('wifiName', False)
+    if key == BIRDS_EYE and type(placement) is dict:
+      placement.setdefault('display', 'overlay')
     if key == 'driver_monitor' and type(placement) is dict and 'size' not in placement:
       for axis in ('x', 'y'):
         if type(placement.get(axis)) in (int, float):
@@ -335,7 +384,10 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
               ({'size', 'scale', 'bluetooth', 'wifiName'} if key == SIGNAL_WIDGET else set()) |
               (UNIDEN_DISPLAY_FIELDS if key == UNIDEN_WIDGET else set()) |
               ({'width', 'height'} if widget.get('box') else set()) |
-              ({'opacity'} if key == NAV_MAP else set()))
+              ({'opacity'} if key in BOX_WIDGETS else set()) |
+              ({'display'} if key in (BIRDS_EYE, 'road_camera') else set()))
+    if key == 'road_camera' and (not isinstance(placement, dict) or placement.get('display') not in ('camera', 'birds_eye')):
+      raise ValueError('Invalid road camera display')
     if type(placement) is not dict or set(placement) != fields or type(placement['enabled']) is not bool:
       raise ValueError('Invalid projection widget')
     if key == UNIDEN_WIDGET and not valid_uniden_display(placement):
@@ -379,8 +431,10 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
         raise ValueError('Invalid projection widget size')
       if abs(placement['height'] - placement['width'] / widget['aspectRatio']) > 1:
         raise ValueError('Invalid projection widget aspect ratio')
-    if key == NAV_MAP:
+    if key in BOX_WIDGETS:
       validate_map_box(placement, widget)
+    if key == BIRDS_EYE and placement['display'] not in BIRDS_EYE_DISPLAYS:
+      raise ValueError('Invalid birds-eye display')
     dimensions = placement_size(key, widget, placement, value)
     if value['version'] < 4 and key in SPEED_LAYOUT_V7['large']:
       v7 = SPEED_LAYOUT_V7['large'][key][:2]
@@ -423,12 +477,76 @@ def validate_layout_for_viewport(value, viewport, *, _legacy_geometry=False):
   return result
 
 
+def split_layout(document, viewport, dx):
+  """A layout moved dx (or dx(x, width)) across the whole car canvas (a split_viewport), each widget kept inside the screen; not validated."""
+  result = copy.deepcopy(document)
+  result['canvas'] = {'width': viewport[0], 'height': viewport[1]}
+  metadata = layout_metadata_for_viewport(viewport)
+  for key, placement in result['widgets'].items():
+    widget = metadata['widgets'][key]
+    bounds = widget.get('bounds') or metadata['bounds']
+    placement['x'] += dx(placement['x'], placement_size(key, widget, placement)[0]) if callable(dx) else dx
+    # Some widgets size to the canvas, so a spot from a smaller one can overhang; pull it back in.
+    for (axis, extent), size in zip((('x', 'width'), ('y', 'height')), placement_size(key, widget, placement), strict=True):
+      placement[axis] = min(max(placement[axis], bounds[axis]), bounds[axis] + bounds[extent] - size)
+  return result
+
+
+def default_split_layout(canvas, split, display=None):
+  """A first car layout beside a phone (split: a CarSplit): the comma part's defaults placed in it on the whole car canvas."""
+  viewport = split_viewport(canvas, split)
+  return validate_layout_for_viewport(split_layout(default_layout_for_viewport(split.viewport, display), viewport, round(split.comma.x)),
+                                      viewport)
+
+
+def decode_split_layout(raw, canvas, split, legacy_birds_eye=False):
+  """The saved car layout beside a phone; one saved for the comma part alone moves into it."""
+  viewport = split_viewport(canvas, split)
+  try:
+    return decode_layout_for_viewport(raw, viewport, legacy_birds_eye)
+  except ValueError:
+    old = decode_layout_for_viewport(raw, split.viewport, legacy_birds_eye)
+    return validate_layout_for_viewport(split_layout(old, viewport, round(split.comma.x)), viewport)
+
+
+def swapped_layout(document, viewport, old, new):
+  """The layout for the phone moving from split old to new: each widget stays over the part its center was on."""
+  def logical(split):
+    return (split.phone.x - split.left) / split.scale
+
+  def dx(x, width):
+    over_comma = old.comma.x <= x + width / 2 < old.comma.x + old.comma.width
+    return round(new.comma.x) - round(old.comma.x) if over_comma else round(logical(new) - logical(old))
+  return split_layout(document, viewport, dx)
+
+
+def local_layout(document, split):
+  """The whole-canvas layout in the coordinates of the comma view drawn in its part."""
+  result = copy.deepcopy(document)
+  result['canvas'] = dict(zip(('width', 'height'), split.viewport, strict=True))
+  for placement in result['widgets'].values():
+    placement['x'] -= round(split.comma.x)
+  return result
+
+
+def touch_widget_at(document, x, y):
+  """An enabled widget with a touch handler covers (x, y) in the document's canvas units."""
+  metadata = layout_metadata_for_viewport((document['canvas']['width'], document['canvas']['height']))['widgets']
+  for key in PROJECTION_TOUCH_WIDGETS:
+    placement = document['widgets'].get(key)
+    if key in metadata and placement is not None and placement.get('enabled'):
+      width, height = placement_size(key, metadata[key], placement)
+      if placement['x'] <= x < placement['x'] + width and placement['y'] <= y < placement['y'] + height:
+        return True
+  return False
+
+
 def decode_layout(raw, screen):
   geometry = screen_geometry(screen)
   return decode_layout_for_viewport(raw, (geometry.logical_width, geometry.logical_height))
 
 
-def decode_layout_for_viewport(raw, viewport):
+def decode_layout_for_viewport(raw, viewport, legacy_birds_eye=False):
   def unique(pairs):
     result = {}
     for key, value in pairs:
@@ -441,6 +559,8 @@ def decode_layout_for_viewport(raw, viewport):
   value = json.loads(raw, object_pairs_hook=unique)
   # Lift older saved escape controls to the new minimum without losing the layout.
   widgets = value.get('widgets') if type(value) is dict else None
+  if isinstance(widgets, dict) and 'road_camera' not in widgets and legacy_birds_eye:
+    widgets['road_camera'] = {**layout_metadata_for_viewport(viewport)['widgets']['road_camera']['default'], 'display': 'birds_eye'}
   exit_placement = widgets.get(CAR_EXIT) if type(widgets) is dict else None
   if type(exit_placement) is dict and type(exit_placement.get('opacity')) is int and 0 <= exit_placement['opacity'] < CAR_EXIT_MIN_OPACITY:
     exit_placement['opacity'] = CAR_EXIT_MIN_OPACITY

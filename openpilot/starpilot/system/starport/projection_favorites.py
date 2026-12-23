@@ -1,8 +1,11 @@
-"""Touch owner for projected Home, Work and Bookmark actions."""
+"""Touch owner for projected Home, Work, Bookmark and Settings actions."""
 import time
 
 from openpilot.starpilot.navigation.owner import NavigationOwner
-from openpilot.starpilot.system.starport.projection_layout import BOOKMARK_WIDGET, DISPLAY_WIDGETS, FAVORITE_WIDGETS, FAVORITE_SIZE, FAVORITE_ICON_SIZE
+from openpilot.starpilot.system.starport.projection_layout import (BOOKMARK_WIDGET, DISPLAY_WIDGETS, FAVORITE_WIDGETS, FAVORITE_SIZE, FAVORITE_ICON_SIZE,
+                                                                  SETTINGS_WIDGET)
+
+LOCAL_WIDGETS = (BOOKMARK_WIDGET, SETTINGS_WIDGET)
 from openpilot.starpilot.ui.onroad_customization import widget_order
 from openpilot.starpilot.ui.navigation_favorites_state import MAP_END_SLOP, active_favorite, favorite_visible, map_end_rect, map_end_visible
 
@@ -20,6 +23,13 @@ def destination_label(document):
   return destination.get('name', '')
 
 
+def _within(rects, x, y):
+  for rect in rects if isinstance(rects, (list, tuple)) else (rects,):
+    if rect is not None and rect.x <= x < rect.x + rect.width and rect.y <= y < rect.y + rect.height:
+      return True
+  return False
+
+
 class ProjectionFavorites:
   def __init__(self, authorized, owner=None):
     self.authorized = authorized
@@ -29,6 +39,7 @@ class ProjectionFavorites:
     self.card_bounds = None
     self.map_rect = lambda: None
     self.bookmark = lambda: False
+    self.open_settings = lambda: False
     self._read_at = float('-inf')
     self._press = None
 
@@ -41,12 +52,12 @@ class ProjectionFavorites:
       self.document = self.owner.read_routing()
     except (OSError, ValueError):
       self.document = None
-      if self._press is not None and self._press[0] != BOOKMARK_WIDGET:
+      if self._press is not None and self._press[0] not in LOCAL_WIDGETS:
         self.cancel()
 
   def action(self, key, state):
-    if key == BOOKMARK_WIDGET:
-      return ('bookmark',)
+    if key in LOCAL_WIDGETS:
+      return (key,)
     doc = self.document
     if key == MAP_END:
       return ('end', doc['revision'], doc['destination']) if doc is not None and self.bounds(key, state) is not None else None
@@ -72,23 +83,26 @@ class ProjectionFavorites:
     if state.alert.size != 'none':
       return None
     placements = state.customization['layouts']['large']
-    if key != BOOKMARK_WIDGET and not favorite_visible(key, self.document, placements):
+    if key not in LOCAL_WIDGETS and not favorite_visible(key, self.document, placements):
       return None
     placed = placements.get(key)
     return placed if placed is not None and placed['enabled'] else None
 
-  def hit(self, x, y, state, overlay=None):
+  def hit(self, x, y, state, overlay=None, overlays=None, map_owner=False):
+    """The topmost touch widget at (x, y) in the saved layer order; `overlays` maps other touch widgets to their tap rects.
+    With map_owner, a shown phone map owns taps on its body ('nav_map') instead of letting them through."""
+    overlays = dict(overlays or {})
+    if overlay is not None:
+      overlays[overlay[0]] = overlay[1]
     order = state.customization.get('widgetOrder', {}).get('large')
     if order is None:
       order = [*widget_order(state.customization, 'large'), *DISPLAY_WIDGETS]
     for key in reversed(order):
-      if overlay is not None and key == overlay[0]:
-        rect = overlay[1]
-        if rect.x <= x < rect.x + rect.width and rect.y <= y < rect.y + rect.height:
-          return key
+      if key in overlays and _within(overlays[key], x, y):
+        return key
       placed = state.customization['layouts']['large'].get(key)
       if placed is not None and placed['enabled']:
-        px, py = placed['x'], placed['y']
+        px, py, drawn = placed['x'], placed['y'], None
         if key == 'nav_map':
           drawn = self.map_rect()
           if drawn is not None:
@@ -99,11 +113,16 @@ class ProjectionFavorites:
         else:
           width = height = 0
         if px <= x < px + width and py <= y < py + height:
-          return MAP_END if key == 'nav_map' and self._in_map_end(x, y, state) else None
+          if key == 'nav_map' and self._in_map_end(x, y, state):
+            return MAP_END
+          return 'nav_map' if key == 'nav_map' and map_owner and drawn is not None else None
       if key in DISPLAY_WIDGETS and (placed := self.bounds(key, state)) is not None:
         width, height = (FAVORITE_ICON_SIZE, FAVORITE_ICON_SIZE) if placed.get('display') == 'icons' else FAVORITE_SIZE
         if placed['x'] <= x < placed['x'] + width and placed['y'] <= y < placed['y'] + height:
           return key
+    for key, rects in overlays.items():  # unordered widgets sit underneath
+      if key not in order and _within(rects, x, y):
+        return key
     return MAP_END if 'nav_map' not in order and self._in_map_end(x, y, state) else None
 
   def _in_map_end(self, x, y, state):
@@ -131,9 +150,9 @@ class ProjectionFavorites:
     if kind != 'up':
       return
     self.cancel()
-    if key == BOOKMARK_WIDGET:
+    if key in LOCAL_WIDGETS:
       if self.authorized() and self.bounds(key, state) is not None:
-        self.bookmark()
+        (self.bookmark if key == BOOKMARK_WIDGET else self.open_settings)()
       return
     # A changed destination or relabeled favorite must never turn a held tap
     # into a different command. The owner's revision check covers concurrent writers.
