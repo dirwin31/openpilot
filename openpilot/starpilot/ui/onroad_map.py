@@ -407,6 +407,7 @@ class MapFix:
   bearing: float | None
   speed: float
   monotonic: float
+  bearing_accuracy: float | None = None             # degrees, None when the receiver does not say
 
 
 @dataclass(frozen=True)
@@ -1344,7 +1345,9 @@ class MapFeed:
       speed = float(getattr(gps, "speed", float("nan")))
       if -85 < gps.latitude < 85:
         # The fix's own timestamp, so dead reckoning starts from when it was measured.
-        self._fix = MapFix(gps.latitude, gps.longitude, bearing(gps), max(0.0, speed) if math.isfinite(speed) else math.nan, stamp / 1e9)
+        accuracy = float(getattr(gps, "bearingAccuracyDeg", 0.0))
+        self._fix = MapFix(gps.latitude, gps.longitude, bearing(gps), max(0.0, speed) if math.isfinite(speed) else math.nan, stamp / 1e9,
+                           accuracy if math.isfinite(accuracy) and accuracy > 0 else None)
         self._source = chosen[0]
     if self._fix is not None and now - self._fix.monotonic > max(5.0, fix_hold_seconds(self._source)):
       self._fix = None

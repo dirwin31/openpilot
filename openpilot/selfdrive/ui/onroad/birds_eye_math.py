@@ -680,6 +680,15 @@ def path_curvature(model) -> tuple[np.ndarray, np.ndarray] | None:
   return xs[:n], np.nan_to_num(kappa)
 
 
+def yaw_rate(model) -> float | None:
+  """The car's yaw rate now (rad/s, right-positive) from the model's plan, or None when it is missing."""
+  try:
+    rate = float(model.orientationRate.z[0])
+  except (AttributeError, IndexError, TypeError, ValueError):
+    return None
+  return rate if math.isfinite(rate) else None
+
+
 def segment_quad(x: float, y: float, heading: float, along: float, across: float) -> np.ndarray:
   """Car-frame corners (4, 2) of a bar centred at (x, y): `along` metres in the heading, `across` metres across it."""
   half = np.array([(along / 2, -across / 2), (along / 2, across / 2), (-along / 2, across / 2), (-along / 2, -across / 2)])
