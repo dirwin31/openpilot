@@ -61,6 +61,7 @@ class StopTune:
   ceiling_drop_mps2: float | None = None
   onset_decel: float | None = None
   onset_end_m: float = 0.0
+  brake_limit_mps2: float | None = None
 
 
 def _interp(x: float, xs: tuple[float, ...], ys: tuple[float, ...]) -> float:
@@ -117,6 +118,8 @@ def vehicle_tune(fingerprint: str) -> StopTune:
                     onset_decel=LIGHTNING_ONSET_DECEL, onset_end_m=LIGHTNING_ONSET_END_M)
   if fingerprint in ('HYUNDAI_IONIQ_6', 'HYUNDAI_IONIQ_5_PE'):
     return StopTune(distance_control=True)
+  if fingerprint == 'HONDA_CIVIC_2022':
+    return StopTune(brake_limit_mps2=2.0)
   if fingerprint == 'KIA_CARNIVAL_HEV_4TH_GEN':
     return StopTune(model_dashboard_sign_distance=True)
   if fingerprint == 'TOYOTA_CAMRY_TSS2':
@@ -187,6 +190,7 @@ class StopPlan:
   sign_approach_decel: float | None = None
   model_sign_accel: float | None = None
   queue_creep: bool = False
+  brake_magnitude_mps2: float | None = None
 
 
 class EnhancedStop:
@@ -709,6 +713,11 @@ class EnhancedStop:
       self.ceiling_out = ceiling = obstacle = None
     if tune.distance_handoff and should_stop and not frame.standstill:
       obstacle = max(0.0, self.distance * .93 + offset + tune.distance_bias_m)
+    brake_magnitude = None
+    if tune.brake_limit_mps2 is not None and self.forcing and has_obstacle and not should_stop:
+      # Steady braking to the stop, so a soft cruise limit does not leave the rest for the last few meters.
+      remaining = max(stop_length + offset - speed * (frame.actuator_delay_s or 0.), tune.handoff_m)
+      brake_magnitude = min(tune.brake_limit_mps2, speed * speed / (2 * remaining))
     model_approach = (tune.distance_control and self.forcing and model_path and not should_stop and
                       not frame.model_should_stop and not frame.sign and not self.sign_confirmed and
                       not frame.lead_present and self.queue_line is None and offset == 0. and tune.distance_bias_m == 0.)
@@ -717,5 +726,5 @@ class EnhancedStop:
                     tune.jerk_scale if self.forcing or approach > 0 else 1.0, bool(held and self.forcing and not overridden),
                     resume_override=now < self.resume_until_ns, episode_ns=self.episode_ns,
                     model_approach_age_s=(now - self.episode_ns) / 1e9 if model_approach else None,
-                    sign_approach_decel=self.sign_approach_decel)
+                    sign_approach_decel=self.sign_approach_decel, brake_magnitude_mps2=brake_magnitude)
 

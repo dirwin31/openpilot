@@ -501,6 +501,12 @@ class LongitudinalPlanner:
       if cruise_profile is not None:
         cruise_profile = replace(cruise_profile, cruise_brake_magnitude=max(cruise_profile.cruise_brake_magnitude,
                                                                           NAVIGATION_BRAKE_MAGNITUDE))
+    stop_brake = self.force_stop_plan.brake_magnitude_mps2
+    if stop_brake is not None and not force_decel:
+      # A committed stop must remain reachable with a soft cruise profile.
+      global_floor = min(global_floor, -stop_brake)
+      if cruise_profile is not None:
+        cruise_profile = replace(cruise_profile, cruise_brake_magnitude=max(cruise_profile.cruise_brake_magnitude, stop_brake))
     if selected_acceleration is not None and cruise_profile is not None:
       # The selected curve owns acceleration; following/jerks retain their owner.
       cruise_profile = replace(cruise_profile, acceleration_max=selected_acceleration)
