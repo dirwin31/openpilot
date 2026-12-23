@@ -1,6 +1,8 @@
 VERSION = 2
 PHONE_SOURCE_PREFIX = 'phone:'
 IPHONE_SOURCE = 'iphoneGoogleMaps'
+WAZE_SCREEN_SOURCE = 'wazeScreen'   # read off the CarPlay picture
+DISPLAY_ONLY_SOURCES = frozenset((WAZE_SCREEN_SOURCE,))   # shown, never slowed or steered for; real phone guidance replaces them
 PHONE_CONTROL_AGE_NS = 25_000_000_000
 PHONE_PASSED_SLACK_M = 50.
 
