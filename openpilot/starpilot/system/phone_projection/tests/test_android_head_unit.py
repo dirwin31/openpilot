@@ -59,11 +59,12 @@ def test_service_discovery_offers_a_microphone():
   assert parse_fields(mic[2][0]) == {1: [16000], 2: [16], 3: [1]}
 
 
-def test_phone_mic_gets_the_comma_microphone_while_open():
+def test_phone_mic_gets_the_comma_microphone_while_open(tmp_path):
+  identity = make_identity(tmp_path)
   sink, opened = Sink(), []
   sink.on_microphone = lambda session, open_: opened.append(open_)
   a, b = socket.socketpair()
-  hu = HeadUnitSession(a, CFG, sink, log=lambda m: None)
+  hu = HeadUnitSession(a, CFG, sink, log=lambda m: None, certificate=identity["hu_cert"], private_key=identity["hu_key"])
   sent = []
   hu.send = lambda channel, kind, body=b"", **kw: sent.append((channel, kind, body))
   mic = hu.ch.microphone
@@ -163,7 +164,8 @@ def test_phone_turn_by_turn_reaches_the_head_unit(tmp_path):
   assert sink.closed.wait(3)
 
 
-def test_phone_song_and_play_state_arrive_on_the_media_status_channel():
+def test_phone_song_and_play_state_arrive_on_the_media_status_channel(tmp_path):
+  identity = make_identity(tmp_path)
   from openpilot.starpilot.system.phone_projection.android.session import PLAYBACK_METADATA, PLAYBACK_STATUS
   from openpilot.starpilot.system.starport.media_status import metadata_message, status_message
   services = [parse_fields(s) for s in parse_fields(service_discovery_response(CFG))[1]]
@@ -172,7 +174,7 @@ def test_phone_song_and_play_state_arrive_on_the_media_status_channel():
   sink.on_playback_status = lambda session, status, seconds: got.append(("status", status, seconds))
   sink.on_playback_metadata = lambda session, *song: got.append(("song", *song))
   a, b = socket.socketpair()
-  hu = HeadUnitSession(a, CFG, sink, log=lambda m: None)
+  hu = HeadUnitSession(a, CFG, sink, log=lambda m: None, certificate=identity["hu_cert"], private_key=identity["hu_key"])
   track = {"source": "phone", "status": "playing", "title": "Song", "artist": "Band", "album": "Record",
            "durationMs": 215000, "position": {"ms": 42000, "at": 0, "speed": 0.0}}
   hu.dispatch(hu.ch.media_status, PLAYBACK_METADATA, metadata_message(track))
@@ -183,13 +185,14 @@ def test_phone_song_and_play_state_arrive_on_the_media_status_channel():
   b.close()
 
 
-def test_media_buttons_are_declared_and_sent_as_one_press_and_release():
+def test_media_buttons_are_declared_and_sent_as_one_press_and_release(tmp_path):
+  identity = make_identity(tmp_path)
   from openpilot.starpilot.system.phone_projection.android.session import INPUT_EVENT, KEY_NEXT, MEDIA_KEYS
   from openpilot.starpilot.system.starport.touch import KeyTracker
   services = [parse_fields(s) for s in parse_fields(service_discovery_response(CFG))[1]]
   assert next(parse_fields(s[4][0]) for s in services if 4 in s)[1] == list(MEDIA_KEYS)
   a, b = socket.socketpair()
-  hu = HeadUnitSession(a, CFG, Sink(), log=lambda m: None)
+  hu = HeadUnitSession(a, CFG, Sink(), log=lambda m: None, certificate=identity["hu_cert"], private_key=identity["hu_key"])
   sent = []
   hu.send = lambda channel, kind, body=b"", **kw: sent.append((channel, kind, body))
   hu.send_key(KEY_NEXT)

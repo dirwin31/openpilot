@@ -1,7 +1,5 @@
-headunit.crt and headunit.key are the public Android Auto reference head-unit identity
-("Google-Android-Reference"), as shipped by open-source head units such as DiAuto
-(https://github.com/shihabal3amri/DiAuto, AGPL-3.0), Open Headunit and
-Michael Reid's headunit.
+No Android Auto certificate or key is included. The head unit uses the identity each user
+installs in Galaxy from their own copy of Android Auto, the same one StarPort uses.
 
-The head-unit protocol code here is an independent implementation. DiAuto's message
-definitions were used as a reference for field numbers.
+The head-unit protocol code here is an independent implementation. The message definitions of
+DiAuto (https://github.com/shihabal3amri/DiAuto, AGPL-3.0) were used as a reference for field numbers.

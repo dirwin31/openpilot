@@ -1,8 +1,9 @@
 """Head-unit side of an Android Auto session: the comma is the car, the phone projects into it.
 
 The mirror of StarPort's phone-side session (starport/session.py): we send the version request, act as the
-TLS client with the head-unit certificate, report authentication, answer service discovery, and then accept
-whatever channels the phone opens. Video is acknowledged one frame at a time and handed to the decoder.
+TLS client with the Android Auto identity installed in Galaxy (the one StarPort uses), report authentication,
+answer service discovery, and then accept whatever channels the phone opens. Video is acknowledged
+one frame at a time and handed to the decoder.
 """
 from __future__ import annotations
 
@@ -18,8 +19,6 @@ from openpilot.starpilot.system.phone_projection import guidance
 from openpilot.starpilot.system.phone_projection.guidance_log import proto_tree
 from openpilot.starpilot.system.starport.wire import field, one, parse_fields, signed, text
 
-HERE = Path(__file__).parent
-CERTIFICATE, PRIVATE_KEY = HERE / "headunit.crt", HERE / "headunit.key"
 VERSION = (1, 6)
 FRAGMENT_SIZE = 16000
 MAX_MESSAGE = 4 * 1024 * 1024
@@ -143,8 +142,8 @@ def touch_event(action: int, pointers: list[tuple[int, int, int]], action_index:
 
 
 class HeadUnitSession:
-  def __init__(self, sock, cfg: HeadUnitConfig, sink, log: Callable[[str], None] = print,
-               certificate: Path = CERTIFICATE, private_key: Path = PRIVATE_KEY, channels: Channels = Channels(),
+  def __init__(self, sock, cfg: HeadUnitConfig, sink, log: Callable[[str], None] = print, *,
+               certificate: str | Path, private_key: str | Path, channels: Channels = Channels(),
                handshake_timeout: float = 15.0):
     self.sock, self.cfg, self.sink, self.log, self.ch = sock, cfg, sink, log, channels
     self.handshake_timeout = handshake_timeout

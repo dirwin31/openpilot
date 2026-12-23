@@ -17,6 +17,7 @@ from openpilot.starpilot.system.phone_projection.microphone import MicrophoneFee
 from openpilot.starpilot.system.phone_projection.layout import android_crop, android_density, android_margins, android_mode
 from openpilot.starpilot.system.phone_projection.runtime import HOTSPOT_ADDRESS, Context, NowPlayingState, TouchTracker, hotspot
 from openpilot.starpilot.system.phone_projection.video import ANDROID_STREAM, VideoPipe
+from openpilot.starpilot.system.starport.identity import IdentityError, load_identity
 
 AAP_PORT = 5288
 RETRY_SECONDS = 10.0
@@ -29,9 +30,10 @@ class AndroidAutoRunner:
   kind = "android"
 
   def __init__(self, ctx: Context, *, hotspot_source=hotspot, listen_address: str = HOTSPOT_ADDRESS, port: int = AAP_PORT,
-               session_factory=HeadUnitSession, guidance_factory=None, microphone_factory=None):
+               session_factory=HeadUnitSession, guidance_factory=None, microphone_factory=None, identity_loader=load_identity):
     self.ctx, self.hotspot_source, self.listen_address, self.port = ctx, hotspot_source, listen_address, port
     self.session_factory = session_factory
+    self.identity_loader = identity_loader
     self.guidance_factory = guidance_factory or (lambda: HeadUnitGuidance(log=self.ctx.log))
     self.guidance: HeadUnitGuidance | None = None
     self.microphone_factory = microphone_factory or (lambda send: MicrophoneFeed(send, log=self.ctx.log))
@@ -91,6 +93,11 @@ class AndroidAutoRunner:
       return 1.0
     if self.ctx.showing not in ("", self.kind):
       return RETRY_SECONDS  # CarPlay has the screen; stop waking Android phones until it is done
+    try:
+      self.identity_loader()
+    except IdentityError as error:
+      self._set("unavailable", str(error))
+      return RETRY_SECONDS
     if self.hotspot_source() is None:
       self._set("waiting_hotspot", "Turn on the Galaxy hotspot so the phone can connect.")
       return RETRY_SECONDS
@@ -192,7 +199,14 @@ class AndroidAutoRunner:
     cfg = HeadUnitConfig(resolution=index, width=width, height=height, margin_width=margin_w,
                          margin_height=margin_h, density=android_density(self.ctx.panel), audio=self.ctx.settings().audio == "music",
                          bluetooth_address=self.ctx.bluez.adapter_address())
-    session = self.session_factory(conn, cfg, self, log=self.ctx.log)
+    try:
+      identity = self.identity_loader()
+    except IdentityError as error:
+      conn.close()
+      setup.close()
+      self._set("unavailable", str(error))
+      return
+    session = self.session_factory(conn, cfg, self, log=self.ctx.log, certificate=identity.cert, private_key=identity.key)
     try:
       trace = self.trace_factory(self.phone)
     except Exception as error:  # the drive log never costs the session

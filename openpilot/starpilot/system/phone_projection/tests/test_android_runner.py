@@ -1,18 +1,17 @@
 import socket
 import threading
 import time
-from functools import partial
 
 import pytest
 
 from openpilot.starpilot.system.phone_projection.android import runner as runner_module
-from openpilot.starpilot.system.phone_projection.android.session import HeadUnitSession
 from openpilot.starpilot.system.phone_projection.android.wireless import (FrameReader, INFO_REQUEST, INFO_RESPONSE,
                                                                           PING_REQUEST, PING_RESPONSE, START_REQUEST, START_RESPONSE, frame)
 from openpilot.starpilot.system.phone_projection.bluez import HFP_AG_UUID
 from openpilot.starpilot.system.phone_projection.ipc import Touch
 from openpilot.starpilot.system.phone_projection.runtime import Context, Hotspot
 from openpilot.starpilot.system.phone_projection.settings import Settings
+from openpilot.starpilot.system.starport.identity import Identity, IdentityError
 from openpilot.starpilot.system.starport.session import ProjectionSession
 from openpilot.starpilot.system.starport.tests.fake_head_unit import make_identity
 from openpilot.starpilot.system.starport.wire import field, one, parse_fields, text
@@ -103,13 +102,13 @@ def test_android_phone_connects_over_bluetooth_and_wifi(tmp_path, monkeypatch, r
   bluez, audio = FakeBluez(), FakeAudio()
   ctx = Context(publisher=None, panel=(960, 1080), settings=lambda: Settings(enabled=True, audio="music"), audio=audio,
                 bluez=bluez, log=lambda m: None)
-  factory = partial(HeadUnitSession, certificate=identity["hu_cert"], private_key=identity["hu_key"])
+  installed = Identity(str(identity["hu_cert"]), str(identity["hu_key"]), None, "unknown", -1)
   probe = socket.socket()
   probe.bind(("127.0.0.1", 0))
   port = probe.getsockname()[1]
   probe.close()
   runner = runner_module.AndroidAutoRunner(ctx, hotspot_source=lambda: SPOT, listen_address="127.0.0.1", port=port,
-                                           session_factory=factory)
+                                           identity_loader=lambda: installed)
   runner.trace_factory = lambda phone: runner_module.GuidanceLog(phone, directory=tmp_path / "logs", prefix="android")
   runner.start()
   try:
@@ -168,3 +167,15 @@ def test_android_phone_connects_over_bluetooth_and_wifi(tmp_path, monkeypatch, r
   finally:
     ctx.stop.set()
     runner.close()
+
+
+def test_android_stays_off_without_an_installed_identity():
+  def missing():
+    raise IdentityError("Android Auto identity missing")
+
+  bluez = FakeBluez()
+  ctx = Context(publisher=None, panel=(960, 1080), settings=lambda: Settings(enabled=True), audio=FakeAudio(),
+                bluez=bluez, log=lambda m: None)
+  runner = runner_module.AndroidAutoRunner(ctx, hotspot_source=lambda: SPOT, identity_loader=missing)
+  assert runner._attempt() == runner_module.RETRY_SECONDS
+  assert runner.status()["state"] == "unavailable" and not bluez.registered.is_set()
