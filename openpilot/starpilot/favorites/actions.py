@@ -17,6 +17,8 @@ ACCEPT_LIMIT = "__starpilot_controller_action__:accept_speed_limit"
 REJECT_LIMIT = "__starpilot_controller_action__:reject_speed_limit"
 SELFIE = "__starpilot_controller_action__:selfie"
 EXPERIMENTAL = "ExperimentalMode"
+PHONE_SCREEN = "__starpilot_controller_action__:phone_screen"
+PHONE_PICTURE = "__starpilot_controller_action__:phone_picture"
 SCREEN_OFF = "__starpilot_controller_action__:toggle_screen_off"
 END_NAVIGATION = "__starpilot_controller_action__:end_navigation"
 NAVIGATE_TO = "__starpilot_controller_action__:navigate_to:"
@@ -71,8 +73,9 @@ def mapped_actions(feature_snapshot, feature_apply, appearance_snapshot, appeara
                      (REJECT_LIMIT, "Reject Speed Limit"), (FORCE_COAST, "Force Coasting"),
                      (PULSE_GLIDE, "Pulse and Glide"), (DISENGAGE, "Disengage Openpilot"),
                      (TOGGLE_AOL, "Toggle AOL"),
-                     (TRAFFIC, "Traffic Mode"), (SWITCHBACK, "Switchback Mode"), (SCREEN_OFF, "Toggle Screen Off"), (SELFIE, "Selfie")):
-    actions[key] = FavoriteAction(key, label, kind="toggle" if key in (TRAFFIC, SWITCHBACK, SCREEN_OFF) else "action",
+                     (TRAFFIC, "Traffic Mode"), (SWITCHBACK, "Switchback Mode"), (SCREEN_OFF, "Toggle Screen Off"),
+                     (PHONE_SCREEN, "Phone Screen"), (PHONE_PICTURE, "Show Phone Picture"), (SELFIE, "Selfie")):
+    actions[key] = FavoriteAction(key, label, kind="toggle" if key in (TRAFFIC, SWITCHBACK, SCREEN_OFF, PHONE_SCREEN, PHONE_PICTURE) else "action",
                                   reason="Use the qualified control on the device", section="Driving")
   return actions if requested_keys is None else {key: action for key, action in actions.items() if key in requested_keys}
 

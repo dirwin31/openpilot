@@ -13,7 +13,7 @@ from openpilot.starpilot.system.starport.current_car_ui import projected_touches
 from openpilot.starpilot.system.starport.projection_favorites import ProjectionFavorites, destination_label
 from openpilot.starpilot.system.starport.projection_geometry import projection_geometry
 from openpilot.starpilot.system.starport.projection_layout import (
-  BOOKMARK_WIDGET, CAR_EXIT, FAVORITE_WIDGETS, default_layout_for_viewport, layout_metadata_for_viewport, projection_customization,
+  BOOKMARK_WIDGET, CAR_EXIT, FAVORITE_WIDGETS, SETTINGS_WIDGET, default_layout_for_viewport, layout_metadata_for_viewport, projection_customization,
   validate_layout_for_viewport,
 )
 from openpilot.starpilot.system.starport.touch import InputConfig, TouchMapper, TouchReceiver, TouchSender
@@ -103,6 +103,21 @@ def test_bookmark_tap_works_without_navigation_and_preserves_navigation(favorite
   assert favorites.bookmark.call_count == 2
   if display == 'icons':
     assert favorites.hit(placed['x'] + 150, placed['y'] + 55, view) != BOOKMARK_WIDGET
+
+
+@pytest.mark.parametrize('display', ['icons', 'words'])
+def test_settings_tap_opens_settings_only_when_enabled_and_no_alert(favorites, display):
+  view = state()
+  placed = view.customization['layouts']['large'][SETTINGS_WIDGET]
+  favorites.open_settings = Mock(return_value=True)
+  tap(favorites, view, SETTINGS_WIDGET)
+  favorites.open_settings.assert_not_called()
+  placed.update(enabled=True, display=display)
+  tap(favorites, view, SETTINGS_WIDGET)
+  favorites.open_settings.assert_called_once_with()
+  view.alert.size = 'small'
+  tap(favorites, view, SETTINGS_WIDGET)
+  favorites.open_settings.assert_called_once_with()
 
 
 @pytest.mark.parametrize('cancel', ['drag', 'alert', 'offroad', 'new_drive', 'disabled', 'cancel'])
@@ -407,3 +422,27 @@ def test_current_renderer_enables_touch_forwarding_on_custom_socket():
     view.close()
     sender.return_value.close.assert_called_once()
     control.return_value.close.assert_called_once()
+
+
+def test_settings_card_shows_stop_to_open_while_moving():
+  from openpilot.starpilot.ui import onroad_navigation_favorites as module
+  view = state()
+  view.customization['layouts']['large'][SETTINGS_WIDGET]['enabled'] = True
+  fonts = Mock()
+  fonts.measure.return_value = NS(width=10)
+  card = module.NavigationFavorites(fonts)
+  with patch.object(module, 'rl'):
+    card.settings_ready = False
+    card.render(SETTINGS_WIDGET, view)
+    card.settings_ready = True
+    card.render(SETTINGS_WIDGET, view)
+  drawn = [call.args[0] for call in fonts.draw.call_args_list]
+  assert drawn == ['Settings', 'Stop to open', 'Settings', 'Open']
+
+  fonts.draw.reset_mock()
+  view.customization['layouts']['large'][SETTINGS_WIDGET]['display'] = 'icons'
+  card.settings_ready = False
+  card.settings_hint_until = module.time.monotonic() + 2.
+  with patch.object(module, 'rl'):
+    card.render(SETTINGS_WIDGET, view)
+  assert [call.args[0] for call in fonts.draw.call_args_list] == ['Stop to', 'open']

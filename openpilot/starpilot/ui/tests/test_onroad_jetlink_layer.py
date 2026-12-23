@@ -78,6 +78,14 @@ def test_gpu_inputs_read_uistate():
   )
   assert gpu_inputs(proj_ui) == ('active', True)
 
+  proj_ui = NS(
+    projection_read_only=True,
+    chestnut_state=NS(value='disconnected'),
+    sm={'deviceState': NS(chestnutPresent=True)},
+    _update_chestnut_state=lambda: setattr(proj_ui, 'chestnut_state', NS(value='active')),
+  )
+  assert gpu_inputs(proj_ui) == ('active', True)
+
 
 @pytest.mark.parametrize('raw,expected', [
   ('Regret Driven Framework V4 👀📡', 'RDF V4'),

@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 from openpilot.starpilot.navigation.phone import OBSERVATION_NS, PhoneNavigationPublisher, _read, observation_limit
-from openpilot.starpilot.navigation.wire import IPHONE_APPLE_SOURCE, IPHONE_SOURCE
+from openpilot.starpilot.navigation.wire import DISPLAY_ONLY_SOURCES, IPHONE_APPLE_SOURCE, IPHONE_SOURCE
 
 # Bundle id -> navigation source. Decided here, never by a field in the payload.
 NAVIGATION_APPS = {'com.google.Maps': IPHONE_SOURCE, 'com.apple.Maps': IPHONE_APPLE_SOURCE}
@@ -180,7 +180,8 @@ class NotificationNavigation:
   def _foreign(self, now):
     # A companion app goes inactive between prompts and a retired session is refused for good, so recent means guiding.
     old = _read(self.publisher.path)
-    return bool(old is not None and old['session'] not in (self.session, self.mine) and 0 <= now - old['received'] <= OBSERVATION_NS)
+    return bool(old is not None and old['session'] not in (self.session, self.mine) and
+                old.get('source') not in DISPLAY_ONLY_SOURCES and 0 <= now - old['received'] <= OBSERVATION_NS)
 
   def _retired(self):
     old = _read(self.publisher.path)

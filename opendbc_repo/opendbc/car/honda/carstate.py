@@ -19,6 +19,15 @@ ButtonType = structs.CarState.ButtonEvent.Type
 BUTTONS_DICT = {CruiseButtons.RES_ACCEL: ButtonType.accelCruise, CruiseButtons.DECEL_SET: ButtonType.decelCruise,
                 CruiseButtons.MAIN: ButtonType.mainCruise, CruiseButtons.CANCEL: ButtonType.cancel}
 SETTINGS_BUTTONS_DICT = {CruiseSettings.DISTANCE: ButtonType.gapAdjustCruise, CruiseSettings.LKAS: ButtonType.lkas}
+CIVIC_EPS_OVERRIDE_HOLD_FRAMES = 50  # 0.5 s of carState after the driver's torque last crossed the threshold
+
+
+def civic_eps_override(steer_status: str, steering_pressed: bool, hold_frames: int) -> tuple[bool, int]:
+  """The 2022 Civic EPS answers a firm driver override with NO_TORQUE_ALERT_1 and ignores torque until the driver
+  eases off (DRIVER_OVERRIDE acknowledges it). That is the driver steering, not a fault, so Always On Lateral should
+  not drop out and re-engage around it. Returns (override, hold frames left)."""
+  hold_frames = CIVIC_EPS_OVERRIDE_HOLD_FRAMES if steering_pressed else max(hold_frames - 1, 0)
+  return steer_status == "NO_TORQUE_ALERT_1" and hold_frames > 0, hold_frames
 
 
 class CarState(CarStateBase):
@@ -39,6 +48,9 @@ class CarState(CarStateBase):
     self.brake_error_msg = "HYBRID_BRAKE_ERROR" if CP.flags & HondaFlags.HYBRID else "STANDSTILL"
 
     self.steer_status_values = defaultdict(lambda: "UNKNOWN", can_define.dv["STEER_STATUS"]["STEER_STATUS"])
+
+    self.eps_override = False
+    self.eps_override_hold = 0
 
     self.brake_switch_prev = False
     self.brake_switch_active = False
@@ -189,6 +201,10 @@ class CarState(CarStateBase):
 
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
     ret.steeringPressed = abs(ret.steeringTorque) > STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
+    if self.CP.carFingerprint == CAR.HONDA_CIVIC_2022:
+      self.eps_override, self.eps_override_hold = civic_eps_override(steer_status, ret.steeringPressed, self.eps_override_hold)
+      if self.eps_override and not ret.steerFaultPermanent:
+        ret.steerFaultTemporary = False
 
     if self.CP.flags & HondaFlags.BOSCH:
       # The PCM always manages its own cruise control state, but doesn't publish it

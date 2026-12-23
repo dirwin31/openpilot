@@ -143,3 +143,13 @@ def test_jpeg_cover_is_decoded_to_a_square_rgba_texture_source():
   width, height, pixels = projection_now_playing.decode_cover(jpeg.getvalue())
   assert (width, height) == (projection_now_playing.ARTWORK_PX,) * 2 and len(pixels) == width * height * 4
   assert abs(pixels[0] - 200) < 20 and pixels[3] == 255
+
+
+def test_phone_screen_song_uses_the_same_card_as_the_other_sources():
+  raw = {'title': 'Song', 'artist': 'Band', 'album': 'Record', 'durationMs': 200000, 'status': 'playing',
+         'elapsedMs': 5000, 'at': 1000, 'device': 'CarPlay'}
+  card = now_playing.from_projection(raw)
+  assert (card['source'], card['title'], card['device'], card['durationMs']) == ('projection', 'Song', 'CarPlay', 200000)
+  assert card['position'] == {'ms': 5000, 'at': 1000, 'speed': 1.0} and now_playing.elapsed_ms(card, now_ms=3000) == 7000
+  assert now_playing.from_projection({**raw, 'status': ''}) is None  # stopped
+  assert now_playing.from_projection(None) is None

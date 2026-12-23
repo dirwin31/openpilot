@@ -5,6 +5,7 @@ import time
 from openpilot.starpilot.ui.raylib import rl
 
 from openpilot.starpilot.ui.presentation import FontRole
+from openpilot.starpilot.ui.render_target import software_renderer
 from openpilot.starpilot.ui.shell import ShellMode
 from openpilot.starpilot.ui.onroad_customization import PALETTE, UNIDEN_SCALE_RANGE, UNIDEN_WIDGET, offset, widget_palette
 from openpilot.starpilot.uniden.feed import DetectorFeed
@@ -309,20 +310,34 @@ class UnidenWidget:
     finally:
       rl.rl_pop_matrix()
 
-  def _offline(self, state, config, x, y):
+  def _offline(self, state, config, x, y, slot='card'):
     width, height = OFFLINE_SIZE
     palette = widget_palette({'palette': PALETTE, **state.customization}, 'large', UNIDEN_WIDGET)
     fill = hex_color(palette['cardFill'])
-    rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), .5, 12,
-                              rl.Color(fill.r, fill.g, fill.b, round(fill.a * (100 - config.get('transparency', 8)) / 100)))
-    outline(x, y, width, height, hex_color(palette['cardBorder']))
-    self.fonts.draw('DETECTOR OFFLINE', FontRole.SEMI_BOLD, 26, x + 24, y + 13, rl.Color(255, 186, 78, 255))
+    fill = rl.Color(fill.r, fill.g, fill.b, round(fill.a * (100 - config.get('transparency', 8)) / 100))
+    border = hex_color(palette['cardBorder'])
+
+    def draw():
+      rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), .5, 12, fill)
+      outline(x, y, width, height, border)
+      self.fonts.draw('DETECTOR OFFLINE', FontRole.SEMI_BOLD, 26, x + 24, y + 13, rl.Color(255, 186, 78, 255))
+
+    if not software_renderer():
+      draw()
+      return
+    # The software car view blits the steady badge from a cache; the card and the border each keep their own.
+    caches = self.__dict__.setdefault('_offline_caches', {})
+    if slot not in caches:
+      from openpilot.starpilot.ui.retained import Retained
+      caches[slot] = Retained()
+    key = (x, y, (fill.r, fill.g, fill.b, fill.a), (border.r, border.g, border.b, border.a))
+    caches[slot].draw(key, (x - 6, y - 6, width + 12, height + 12), draw)
 
   def render_border(self, state, width, height):
     """Frame the view for a live Ka, K or Laser alert, on top of the engagement border and any openpilot alert."""
     data = self.feed.snapshot()
     if data.get('offline') and data.get('config', {}).get('enabled') and self.placement(state) is None:
-      self._offline(state, data['config'], (width - OFFLINE_SIZE[0]) / 2, BADGE_TOP)
+      self._offline(state, data['config'], (width - OFFLINE_SIZE[0]) / 2, BADGE_TOP, 'border')
     config = data.get('config', {})
     alert = threat(shown_alerts(data.get('alerts', []), config), config.get('border_bands', ())) if data.get('connected') else None
     still = state.customization.get('reduceMotion')
@@ -480,15 +495,24 @@ class UnidenWidget:
       if arrows:
         direction_arrows(x + arrow_x, y + cy, item['direction'], tone, 15)
 
-  def touch(self, kind, x, y, state):
-    p, data = self.placement(state), self.feed.snapshot()
+  def _card_rect(self, state, data):
+    """(x, y, width, height) of the alert card while it takes taps, else None."""
+    p = self.placement(state)
     config = {**data.get('config', {}), **(p or {})}
     shown = shown_alerts(data.get('alerts', []), data.get('config', {}))
-    valid = (p is not None and time.monotonic() < self.visible_until and data.get('connected') and
-             data.get('can_mute') and bool(shown))
+    if not (p is not None and time.monotonic() < self.visible_until and data.get('connected') and data.get('can_mute') and shown):
+      return None
     scale = card_scale(config)
     width, height = (side * scale for side in card_size(shown))
-    inside = valid and p['x'] <= x <= p['x'] + width and p['y'] <= y <= p['y'] + height
+    return p['x'], p['y'], width, height
+
+  def hit_rect(self, state):
+    return self._card_rect(state, self.feed.snapshot())
+
+  def touch(self, kind, x, y, state):
+    data = self.feed.snapshot()
+    card = self._card_rect(state, data)
+    inside = card is not None and card[0] <= x <= card[0] + card[2] and card[1] <= y <= card[1] + card[3]
     key = (data.get('address'), alert_key(data.get('alerts', [])))
     if kind == 'down':
       self.pressed = (key, x, y, time.monotonic()) if inside else None

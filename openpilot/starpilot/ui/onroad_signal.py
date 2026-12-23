@@ -4,6 +4,7 @@ from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.network_signal import Signal, SignalFeed
 from openpilot.starpilot.ui.onroad_customization import SIGNAL_GRIDS, SIGNAL_SCALE, SIGNAL_WIDGET, SIGNAL_WIFI_NAME_GRID, signal_scale
 from openpilot.starpilot.ui.presentation import FontRole
+from openpilot.starpilot.ui.render_target import software_renderer
 
 ACCENT = rl.Color(164, 128, 242, 255)
 BT_BLUE = rl.Color(110, 175, 255, 255)
@@ -26,6 +27,8 @@ def lit(signal: Signal, radio: str) -> rl.Color:
 
 
 def _bt_color(signal: Signal) -> rl.Color:
+  if signal.active == 'bt':
+    return ACCENT
   if signal.bt == 'connected':
     return BT_BLUE
   return MUTED if signal.bt == 'on' else GRAY
@@ -101,6 +104,7 @@ class SignalWidget:
     self.feed = feed or SignalFeed()
     self.preview: Signal | None = None
     self.s = SIGNAL_SCALE
+    self._retained = None
 
   def close(self):
     self.feed.close()
@@ -147,6 +151,21 @@ class SignalWidget:
     x, y = placed['x'], placed['y']
     show_bt = placed.get('bluetooth', True)
     header = SIGNAL_WIFI_NAME_GRID if placed.get('wifiName') is True else 0
+    if software_renderer():
+      # The software car view blits the widget from a cache while it looks the same: it is dozens of small shapes.
+      if self._retained is None:
+        from openpilot.starpilot.ui.retained import Retained
+        self._retained = Retained()
+      width, height = (112, 140) if style == 'ring' else SIGNAL_GRIDS[style]
+      margin = 4 * S
+      bounds = (x - margin, y - margin, width * S + 2 * margin, (height + header) * S + 2 * margin)
+      key = (signal, style, S, background.a, x, y, show_bt, header)
+      self._retained.draw(key, bounds, lambda: self._draw(signal, style, radios, x, y, background, show_bt, header, S))
+      return
+    self._draw(signal, style, radios, x, y, background, show_bt, header, S)
+
+  def _draw(self, signal, style, radios, x, y, background, show_bt, header, S):
+    self.s = S
     if style == 'ring':
       self._ring(signal, radios, x, y, background, show_bt, header)
       return
@@ -174,6 +193,18 @@ class SignalWidget:
     return 'Wi-Fi'
 
   def _bt_device_label(self, signal, size, max_width):
+    if signal.active == 'bt':
+      if signal.bt_devices:
+        hotspot_label = f"{signal.bt_devices[0]} · Hotspot"
+        if len(signal.bt_devices) == 1 and self.fonts.measure(hotspot_label, FontRole.SEMI_BOLD, size * self.s).width <= max_width * self.s:
+          return hotspot_label
+        if len(signal.bt_devices) > 1:
+          suffix = f" +{len(signal.bt_devices) - 1}"
+          suffix_w = self.fonts.measure(suffix, FontRole.SEMI_BOLD, size * self.s).width / self.s
+          if max_width > suffix_w + 12:
+            return f"{self._fit(signal.bt_devices[0], size, max_width - suffix_w)}{suffix}"
+        return self._fit(signal.bt_devices[0], size, max_width)
+      return 'BT Hotspot'
     if signal.bt == 'connected':
       if signal.bt_devices:
         joined = ', '.join(signal.bt_devices)
@@ -192,7 +223,14 @@ class SignalWidget:
     """Draws the centered Bluetooth icon and up to two device rows below it."""
     S = self.s
     bt_color = _bt_color(signal)
-    _bt_icon(cx - 6 * S, icon_y, 1.0 * S, bt_color, signal.bt == 'off')
+    _bt_icon(cx - 6 * S, icon_y, 1.0 * S, bt_color, signal.bt == 'off' and signal.active != 'bt')
+    if signal.active == 'bt':
+      if signal.bt_devices:
+        self._text(self._fit_count(signal.bt_devices[0], len(signal.bt_devices) - 1, 15, 100), cx, y1, 15, TEXT)
+        self._text('Hotspot', cx, y2, 15, ACCENT)
+      else:
+        self._text('Hotspot', cx, single_y, 15, ACCENT)
+      return
     devices = (signal.bt_devices or ('Connected',)) if signal.bt == 'connected' else ()
     if devices:
       self._text(self._fit(devices[0], 15, 100), cx, y1 if len(devices) > 1 else single_y, 15, TEXT)
@@ -204,7 +242,9 @@ class SignalWidget:
   def _ring(self, signal, radios, x, y, background, show_bt=True, header=0):
     S = self.s
     devices = (signal.bt_devices or ('Connected',)) if show_bt and signal.bt == 'connected' else ()
-    height = 140 if len(devices) > 1 else 122 if devices and show_bt else 102
+    rows = 2 if (show_bt and signal.active == 'bt' and signal.bt_devices) else (
+      1 if (show_bt and signal.active == 'bt') else len(devices))
+    height = 140 if rows > 1 else 122 if rows and show_bt else 102
     _pill(x, y, 112 * S, (height + header) * S, background, 24 / 56, shadow=False)
     if header:
       self._wifi_name(signal, x, y, 112)
@@ -224,6 +264,9 @@ class SignalWidget:
     _wifi_icon(x + 60 * S, icon_y, 1.0 * S, wifi_color)
 
     if not show_bt:
+      if signal.active == 'bt':
+        self._text('Hotspot', cx, y + 80 * S, 14, ACCENT)
+        return
       primary = signal.active if signal.active in ('cell', 'wifi') else (radios[0] if radios else None)
       self._text(self._label(signal, primary) if primary else 'No link', cx, y + 80 * S, 14, TEXT if primary else GRAY)
       return
@@ -248,8 +291,8 @@ class SignalWidget:
       return
 
     bt_color = _bt_color(signal)
-    _bt_icon(x + 27 * S, y + 78 * S, 1.0 * S, bt_color, signal.bt == 'off')
-    name_color = TEXT if signal.bt == 'connected' else (MUTED if signal.bt == 'on' else GRAY)
+    _bt_icon(x + 27 * S, y + 78 * S, 1.0 * S, bt_color, signal.bt == 'off' and signal.active != 'bt')
+    name_color = ACCENT if signal.active == 'bt' else (TEXT if signal.bt == 'connected' else (MUTED if signal.bt == 'on' else GRAY))
     self._text(self._bt_device_label(signal, 16, 188), x + 56 * S, y + 86 * S, 16, name_color, 'left')
 
   def _columns(self, signal, radios, x, y, show_bt=True):

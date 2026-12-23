@@ -68,6 +68,17 @@ for (const name of ["layoutDocument", "previewDocument", "withDisplay", "ordered
   assert.equal(layoutModule[name], documentHelpers[name], name)
 
 const data = snapshot()
+{
+  const split = copy(data)
+  split.metadata.split = true
+  delete split.metadata.profiles.compact
+  for (const doc of [split.document, split.defaults]) {
+    for (const section of ["layouts", "widgetColors", "roadColors"]) delete doc[section].compact
+  }
+  assert.equal(validSnapshot(split), true, "the comma phone layout contains just the large profile")
+  delete split.metadata.split
+  assert.equal(validSnapshot(split), false, "full device layouts still require both profiles")
+}
 for (const width of [50, 65, 100])
   assert.equal(validDocument({ ...data.document, borderWidth: width }, data.metadata), true)
 for (const width of [0, 49, 51, 102, null, "60"])
@@ -204,6 +215,21 @@ function editor() {
   vm.state.profile = "compact"
   vm.setPipHighlight(true)
   assert.equal(Object.hasOwn(vm.state.draft, "pipHighlight"), false)
+}
+
+// Beside a phone the layout covers the whole screen: a widget is dragged over the phone like anywhere else.
+for (const side of ["left", "right"]) {
+  const { vm, event } = editor()
+  vm.split = true
+  vm.state.data.phoneScreen = { enabled: true, side, x: side === "right" ? 1080 : 0, y: 0, width: 1080, height: 1080 }
+  const before = vm.layout.current_speed.x, step = side === "right" ? 200 : -200
+  vm.startDrag("current_speed", event(420, 115))
+  vm.endDrag(event(420 + step, 115))
+  assert.equal(vm.layout.current_speed.phone, undefined, "no per-widget phone flag")
+  assert.notEqual(vm.layout.current_speed.x, before)
+  assert.deepEqual(vm.roadRect, side === "right" ? { x: 0, width: 1080 } : { x: 1080, width: vm.profile.width - 1080 })
+  vm.undo()
+  assert.equal(vm.layout.current_speed.x, before)
 }
 
 // Snapping changes pointer placement only; a drag remains one history entry.
@@ -971,9 +997,10 @@ assert.deepEqual(navigated.slice(-2), ["stop", "appearance"])
 const appSource = readFileSync(new URL("../web/js/app.js", import.meta.url), "utf8")
 const editorSource = readFileSync(new URL("../web/js/onroad-layout.js", import.meta.url), "utf8")
 const catalog = JSON.parse(readFileSync(new URL("../web/data/catalog.json", import.meta.url), "utf8"))
-assert.ok(appSource.includes("['/theme_maker', '/theme_maker/starport'].includes(route.path)"))
-assert.ok(appSource.includes(`:key="'layout:' + route.path" :projection="route.path ===`))
-assert.ok(appSource.includes('@target="go($event ==='))
+assert.ok(appSource.includes('v-else-if="isLayoutPath(route.path)"'))
+assert.match(appSource, /"device-phone": "\/theme_maker\/phone", "projection-phone": "\/theme_maker\/starport\/phone"/)
+assert.ok(appSource.includes(':key="\'layout:\' + route.path" :projection="route.path.startsWith(\'/theme_maker/starport\')" :split="route.path.endsWith(\'/phone\')"'))
+assert.ok(appSource.includes('@target="go(layoutTargetPath($event))"'))
 assert.match(appSource, /goFromMenu\(path\)/)
 assert.match(appSource, /requestLeave\(proceed, presentation\)/)
 assert.match(appSource, /@click="goFromMenu\(item\.path\)"/)
@@ -982,6 +1009,15 @@ assert.equal(OnroadLayoutPage.components.LayoutWidgetPreview, LayoutWidgetPrevie
 assert.match(OnroadLayoutPage.template, /<LayoutWidgetPreview :widget="widget"/)
 assert.doesNotMatch(OnroadLayoutPage.template, /<LayoutWidgetPreview v-if="!state\.preview\.url"/)
 assert.match(OnroadLayoutPage.template, /<image v-if="nativeBackdropReady" :href="layers\.backdrop\.url"/)
+// The birds-eye road hides the device screen, so the editor draws the border and wordmark over it.
+assert.match(OnroadLayoutPage.template, /<rect v-if="!phoneScreen && sketchFrame" pointer-events="none" data-preview-source="scene-border"/)
+{
+  const sketchFrame = OnroadLayoutPage.computed.sketchFrame
+  const birdsEye = { nativeBackdropReady: true, layout: { road_camera: { display: 'birds_eye' } } }
+  assert.equal(sketchFrame.call(birdsEye), true)
+  assert.equal(sketchFrame.call({ ...birdsEye, layout: { road_camera: { display: 'camera' } } }), false)
+  assert.equal(sketchFrame.call({ nativeBackdropReady: false, layout: {} }), true)
+}
 assert.match(OnroadLayoutPage.template, /:art="layers\.art"/)
 {
   const layers = (art, backdrop, artCache = new Map(), screens = new Map(), profile = "large") =>
@@ -1485,6 +1521,45 @@ for (const invalidOffset of [true, null, "1", NaN, Infinity, -5.1, 5.1]) {
   const document = { ...speedAdjustment.document, speedDisplayOffset: invalidOffset }
   assert.equal(validDocument(document, speedAdjustment.metadata), false)
 }
+for (const driveRender of [true, false]) {
+  const document = { ...snapshot().document, driveRender }
+  assert.ok(validDocument(document, speedAdjustment.metadata))
+  assert.equal(layoutDocument({ ...document, display: {} }).driveRender, driveRender)
+}
+for (const driveRender of [null, "", "On", "device", 1]) {
+  assert.equal(validDocument({ ...snapshot().document, driveRender }, speedAdjustment.metadata), false)
+}
+for (const blackWhileStreaming of [true, false]) {
+  const document = { ...snapshot().document, blackWhileStreaming }
+  assert.ok(validDocument(document, speedAdjustment.metadata))
+  assert.equal(layoutDocument({ ...document, display: {} }).blackWhileStreaming, blackWhileStreaming)
+}
+for (const blackWhileStreaming of [null, "", "On", 1]) {
+  assert.equal(validDocument({ ...snapshot().document, blackWhileStreaming }, speedAdjustment.metadata), false)
+}
+for (const screenOffWhileStreaming of [true, false]) {
+  const document = { ...snapshot().document, screenOffWhileStreaming }
+  assert.ok(validDocument(document, speedAdjustment.metadata))
+  assert.equal(layoutDocument({ ...document, display: {} }).screenOffWhileStreaming, screenOffWhileStreaming)
+}
+for (const screenOffWhileStreaming of [null, "", "On", 1]) {
+  assert.equal(validDocument({ ...snapshot().document, screenOffWhileStreaming }, speedAdjustment.metadata), false)
+}
+assert.equal(validDocument({ ...snapshot().document, blackWhileStreaming: true, screenOffWhileStreaming: true }, speedAdjustment.metadata), false)
+{
+  // "Reset to stock" restores colors and layouts and leaves the Developer page's choices alone.
+  const owned = { driveRender: true, blackWhileStreaming: true }
+  const fixture = editor()
+  fixture.publish({ status: "ready", data: { ...snapshot(), document: { ...snapshot().document, ...owned } },
+    draft: { ...copy(snapshot().document), ...owned } })
+  const vm = fixture.vm
+  assert.equal(vm.stockChanged, false)
+  vm.changePosition("current_speed", 700, 200)
+  assert.equal(vm.stockChanged, true)
+  vm.resetToStock()
+  assert.deepEqual(copy(vm.state.draft), { ...vm.state.data.defaults, ...owned })
+  assert.equal(vm.stockChanged, false)
+}
 assert.ok(SETTINGS_SECTIONS.find(section => section.id === "device").pages.includes("developer"))
 
 
@@ -1530,30 +1605,21 @@ assert.ok(SETTINGS_SECTIONS.find(section => section.id === "device").pages.inclu
   }
 }
 
-// Horizon's speed cluster and sign use their visible positions even when a wide-screen sign is clamped.
+// A comma 4 has no phone screen beside its own layout: Full screen / With phone screen only show for StarPort there.
 {
-  const { vm, event } = editor()
-  const meta = vm.state.data.metadata.profiles.large.widgets
-  Object.assign(meta.current_speed, { width: 580, height: 220 })
-  Object.assign(meta.cruise_limits, { width: 240, height: 252, scale: { min: 50, max: 150, default: 100 } })
-  const cluster = vm.layout.current_speed, sign = vm.layout.cruise_limits
-  Object.assign(cluster, { x: 88, y: 85 })
-  Object.assign(sign, { x: 1868, y: 60, scale: 100 })
-  vm.state.snapEnabled = false
-  const point = (x, y) => ({ ...event(100 + x / 2, 100 + y / 2), pointerType: "mouse" })
-  assert.equal(vm.previewX("cruise_limits"), 1590)
-  vm.startDrag("cruise_limits", point(1630, 80))
-  vm.moveDrag(point(1610, 80))
-  assert.equal(sign.x, 1570, "First movement tracks the rendered sign, including the sidebar clamp")
-  vm.moveDrag(point(490, 80))
-  assert.equal(sign.x, 1570, "An overlapping drop keeps the last valid placement")
-  vm.moveDrag(point(720, 80))
-  vm.endDrag(point(720, 80))
-  assert.equal(sign.x, 680, "The sign sits directly beside the speed cluster at the upper left")
-  assert.deepEqual({ ...cluster }, { x: 88, y: 85, enabled: true })
-  vm.changePosition("current_speed", 100, 400)
-  assert.equal(cluster.y, 400)
-  assert.equal(sign.x, 680)
+  const { computed, watch } = OnroadLayoutPage, { layoutDevice } = layoutModule
+  const show = (projection) => computed.showArrangement.call({ projection })
+  layoutDevice.commaPhoneScreen = false
+  assert.equal(show(false), false)
+  assert.equal(show(true), true)
+  assert.equal(computed.commaTarget.call({ split: true }), "device")
+  const emitted = []
+  watch["layoutDevice.commaPhoneScreen"].handler.call({ split: true, projection: false, $emit: (...args) => emitted.push(args) }, false)
+  assert.deepEqual(emitted, [["target", "device"]])
+  layoutDevice.commaPhoneScreen = true
+  assert.equal(show(false), true)
+  assert.equal(computed.commaTarget.call({ split: true }), "device-phone")
+  layoutDevice.commaPhoneScreen = null
 }
 
 {
@@ -1597,4 +1663,30 @@ for (const profile of ["large", "compact"]) {
   assert.equal(vm.state.draft.autoHideWidgetBar, false)
   vm.setWidgetBarAutoHide(true)
   assert.equal(Object.hasOwn(vm.state.draft, "autoHideWidgetBar"), false)
+}
+
+// Horizon's speed cluster and sign use their visible positions even when a wide-screen sign is clamped.
+{
+  const { vm, event } = editor()
+  const meta = vm.state.data.metadata.profiles.large.widgets
+  Object.assign(meta.current_speed, { width: 580, height: 220 })
+  Object.assign(meta.cruise_limits, { width: 240, height: 252, scale: { min: 50, max: 150, default: 100 } })
+  const cluster = vm.layout.current_speed, sign = vm.layout.cruise_limits
+  Object.assign(cluster, { x: 88, y: 85 })
+  Object.assign(sign, { x: 1868, y: 60, scale: 100 })
+  vm.state.snapEnabled = false
+  const point = (x, y) => ({ ...event(100 + x / 2, 100 + y / 2), pointerType: "mouse" })
+  assert.equal(vm.previewX("cruise_limits"), 1590)
+  vm.startDrag("cruise_limits", point(1630, 80))
+  vm.moveDrag(point(1610, 80))
+  assert.equal(sign.x, 1570, "First movement tracks the rendered sign, including the sidebar clamp")
+  vm.moveDrag(point(490, 80))
+  assert.equal(sign.x, 1570, "An overlapping drop keeps the last valid placement")
+  vm.moveDrag(point(720, 80))
+  vm.endDrag(point(720, 80))
+  assert.equal(sign.x, 680, "The sign sits directly beside the speed cluster at the upper left")
+  assert.deepEqual({ ...cluster }, { x: 88, y: 85, enabled: true })
+  vm.changePosition("current_speed", 100, 400)
+  assert.equal(cluster.y, 400)
+  assert.equal(sign.x, 680)
 }

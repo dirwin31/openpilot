@@ -67,6 +67,19 @@ def test_crashed_renderer_is_restarted_and_its_output_is_logged(tmp_path):
     source.close()
 
 
+def test_switching_phone_layout_does_not_consume_crash_retries(tmp_path):
+  from openpilot.starpilot.system.phone_projection.car_split import RELOAD_PHONE_LAYOUT
+  from openpilot.starpilot.system.starport.view import MAX_RESTARTS
+  source = crashing_view(tmp_path, [], f"raise SystemExit({RELOAD_PHONE_LAYOUT})")
+  try:
+    for _ in range(MAX_RESTARTS + 1):
+      source.process.wait(timeout=10)
+      source.check(100.0)
+    assert source.view == "car" and not source.restarts
+  finally:
+    source.close()
+
+
 def test_renderer_restarts_are_bounded_then_fall_back(tmp_path):
   from openpilot.starpilot.system.starport import view
   events = []

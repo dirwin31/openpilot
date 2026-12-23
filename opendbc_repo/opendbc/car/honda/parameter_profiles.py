@@ -28,6 +28,10 @@ def apply_steering_profile(params, cp):
 def apply_factory_profile(cp, candidate):
   if candidate == "HONDA_HRV_3G":
     cp.longitudinalActuatorDelay = 0.4
+  if candidate == "HONDA_CIVIC_2022":
+    # 57 min of openpilot-long driving on Dec 2026 routes: aEgo follows the accel request 0.35 s later (peak
+    # cross-correlation), so the radarless default of 0.5 s read the plan too far ahead. MVL Boston runs 0.25 s.
+    cp.longitudinalActuatorDelay = 0.35
   if candidate in ("HONDA_PILOT", "HONDA_PILOT_4G", "ACURA_TLX_2G_MMR"):
     cp.lateralTuning.init("pid")
     cp.lateralTuning.pid.kf = 0.00006

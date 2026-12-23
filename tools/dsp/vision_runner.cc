@@ -1,5 +1,6 @@
 // Persistent, DSP-only replay runner. stdin contains NHWC float32 inputs,
-// or an RGB normalization table followed by uint8 BGR frames in --bgr-lut mode.
+// or an RGB normalization table followed by uint8 BGR frames in --bgr-lut mode,
+// or NHWC uint8 inputs in --u8 mode (handed to SNPE as TF8 with step 1 and zero at 0: the byte value itself).
 // stdout starts with tensor element counts, followed by float32 output frames.
 #include <algorithm>
 #include <array>
@@ -26,9 +27,10 @@ namespace ds = zdl::DlSystem;
 
 struct Buffer {
   std::vector<float> data;
+  std::vector<unsigned char> bytes;  // --u8 input only
   std::unique_ptr<ds::IUserBuffer> handle;
 
-  Buffer(zdl::SNPE::SNPE &net, const char *name, ds::UserBufferMap &map) {
+  Buffer(zdl::SNPE::SNPE &net, const char *name, ds::UserBufferMap &map, bool u8 = false) {
     const auto attributes = net.getInputOutputBufferAttributes(name);
     if (!attributes) throw std::runtime_error(name);
     const auto dims = (*attributes)->getDims();
@@ -36,12 +38,18 @@ struct Buffer {
     size_t elements = 1;
     for (size_t i = dims.rank(); i > 0; --i) {
       if (!dims[i - 1] || elements > (8U << 20) / dims[i - 1]) throw std::runtime_error("invalid tensor dimensions");
-      strides[i - 1] = elements * sizeof(float);
+      strides[i - 1] = elements * (u8 ? 1 : sizeof(float));
       elements *= dims[i - 1];
     }
-    data.resize(elements);
-    ds::UserBufferEncodingFloat encoding;
-    handle = zdl::SNPE::SNPEFactory::getUserBufferFactory().createUserBuffer(data.data(), elements * sizeof(float), strides, &encoding);
+    if (u8) {
+      bytes.resize(elements);
+      ds::UserBufferEncodingTf8 encoding(0, 1.0f);
+      handle = zdl::SNPE::SNPEFactory::getUserBufferFactory().createUserBuffer(bytes.data(), elements, strides, &encoding);
+    } else {
+      data.resize(elements);
+      ds::UserBufferEncodingFloat encoding;
+      handle = zdl::SNPE::SNPEFactory::getUserBufferFactory().createUserBuffer(data.data(), elements * sizeof(float), strides, &encoding);
+    }
     if (!handle) throw std::runtime_error(name);
     map.add(name, handle.get());
   }
@@ -68,6 +76,11 @@ int main(int argc, char **argv) try {
     --argc;
     ++argv;
   }
+  const bool u8_input = !bgr_input && argc >= 4 && std::string(argv[1]) == "--u8";
+  if (u8_input) {
+    --argc;
+    ++argv;
+  }
   if (!shadow && !driving && !offroad()) throw std::runtime_error("offroad replay only");
   std::ios::sync_with_stdio(false);
   auto runtime = ds::Runtime_t::DSP;
@@ -87,7 +100,7 @@ int main(int argc, char **argv) try {
   auto names = net->getInputTensorNames();
   if (!names || (*names).size() != 1) throw std::runtime_error("expected one image input");
   ds::UserBufferMap inputs, outputs;
-  Buffer input(*net, (*names).at(0), inputs);
+  Buffer input(*net, (*names).at(0), inputs, u8_input);
   std::array<std::array<float, 3>, 256> normalize{};
   std::vector<unsigned char> bgr;
   if (bgr_input) {
@@ -103,11 +116,12 @@ int main(int argc, char **argv) try {
   std::vector<Buffer> result;
   result.reserve(argc - 2);
   for (int i = 2; i < argc; ++i) result.emplace_back(*net, argv[i], outputs);
-  std::cout << input.data.size();
+  std::cout << (u8_input ? input.bytes.size() : input.data.size());
   for (const auto &r : result) std::cout << ' ' << r.data.size();
   std::cout << std::endl;
-  auto *frame = bgr_input ? reinterpret_cast<char *>(bgr.data()) : reinterpret_cast<char *>(input.data.data());
-  const size_t frame_bytes = bgr_input ? bgr.size() : input.data.size() * sizeof(float);
+  auto *frame = bgr_input ? reinterpret_cast<char *>(bgr.data()) :
+               u8_input ? reinterpret_cast<char *>(input.bytes.data()) : reinterpret_cast<char *>(input.data.data());
+  const size_t frame_bytes = bgr_input ? bgr.size() : u8_input ? input.bytes.size() : input.data.size() * sizeof(float);
   while (std::cin.read(frame, frame_bytes)) {
     if (!shadow && !driving && !offroad()) throw std::runtime_error("device went onroad");
     if (bgr_input) {

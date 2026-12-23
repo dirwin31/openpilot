@@ -96,6 +96,7 @@ def test_main_locks_path_aware_lead_to_corolla_tss2(fingerprint, expected):
        patch.object(radard, 'config_realtime_process'), patch.object(radard, 'set_core_affinity'), \
        patch.object(radard, 'feature_enabled', return_value=False), \
        patch.object(radard, 'voacc_selected', return_value=False), \
+       patch.object(radard, 'read_saved', return_value=(b'0', True)), \
        patch.object(radard.messaging, 'log_from_bytes', return_value=cp), \
        patch.object(radard.messaging, 'SubMaster', return_value=source), \
        patch.object(radard.messaging, 'PubMaster', return_value=Captured()), \

@@ -98,21 +98,59 @@ def test_urgent_notice_interrupts_lane_fade_immediately():
   assert fonts.draw.call_args.args[0] == 'take control'
 
 
-def test_visible_pip_keeps_lane_text_without_the_full_width_banner():
+def _large_notice(width, notice, *, direction=0, names=frozenset()):
   fonts = Mock(profile=Profile.LARGE)
-  fonts.measure.return_value = NS(width=100, height=30)
+  fonts.measure.side_effect = lambda text, role, size, **kwargs: NS(width=len(text) * size * .6, height=size * 1.2)
   renderer = onroad_alerts.AlertRenderer(fonts)
-  notice = OnroadAlert(AlertSize.SMALL, 'Steer Left', alert_type='preLaneChangeLeft/warning')
-  renderer.text_only_alert_names = frozenset({'preLaneChangeLeft'})
-  with patch.object(rl, 'draw_rectangle') as solid, patch.object(rl, 'draw_rectangle_gradient_v') as gradient:
-    renderer.render(rl.Rectangle(0, 0, 1860, 1080), notice)
-    solid.assert_not_called()
-    gradient.assert_not_called()
-    renderer.render(rl.Rectangle(0, 0, 1860, 1080), OnroadAlert())
-    solid.assert_not_called()
-    gradient.assert_not_called()
-  labels = [call.args[0] for call in fonts.draw.call_args_list]
-  assert len(labels) == 4 and set(labels) == {'Steer Left'}
+  renderer.text_only_alert_names = names
+  bounds = rl.Rectangle(30, 30, width - 60, 1020)
+  names = ('draw_rectangle', 'draw_rectangle_gradient_v', 'draw_rectangle_rounded', 'draw_rectangle_rounded_lines_ex',
+           'draw_line_ex', 'draw_circle_v')
+  with patch.multiple(rl, **{name: Mock() for name in names}):
+    for _ in range(30):
+      fonts.draw.reset_mock()
+      for name in names:
+        getattr(rl, name).reset_mock()
+      renderer.render(bounds, notice, signal_direction=direction)
+    calls = {name: list(getattr(rl, name).call_args_list) for name in names}
+  return fonts.draw.call_args_list, calls
+
+
+@pytest.mark.parametrize('width', [930, 1860, 2160, 2880])
+@pytest.mark.parametrize('names', [frozenset(), frozenset({'preLaneChangeLeft'})])
+def test_large_lane_notice_is_an_outlined_pill_in_the_top_strip(width, names):
+  text = 'Steer Left to Start Lane Change Once Safe'
+  drawn, calls = _large_notice(width, OnroadAlert(AlertSize.SMALL, text, alert_type='preLaneChangeLeft/warning'), names=names)
+  assert not calls['draw_rectangle'] and not calls['draw_rectangle_gradient_v']
+  pill = calls['draw_rectangle_rounded'][-1].args[0]
+  outline = calls['draw_rectangle_rounded_lines_ex'][-1].args
+  assert outline[0] is pill and (outline[4].r, outline[4].g, outline[4].b) == (255, 214, 0)
+  # The outline is drawn outside the pill and has to stay in view too.
+  edge = outline[3]
+  assert pill.x - edge >= 30 and pill.x + pill.width + edge <= width - 30
+  assert pill.y - edge >= 30 and pill.y + pill.height + edge < 116
+  assert ' '.join(call.args[0] for call in drawn) == text
+  # The arrow leads the text on the left side.
+  assert max(call.args[1].x for call in calls['draw_line_ex']) < drawn[0].args[3]
+
+
+def test_large_lane_notice_keeps_the_second_line_of_the_comma_four_wording():
+  notice = OnroadAlert(AlertSize.MID, 'Steer Left', 'Confirm Lane Change', alert_type='preLaneChangeLeft/warning')
+  drawn, _ = _large_notice(930, notice)
+  assert [call.args[0] for call in drawn] == ['Steer Left · Confirm Lane Change']
+
+
+def test_large_lane_notice_wraps_a_translation_too_long_for_half_the_screen():
+  drawn, calls = _large_notice(930, OnroadAlert(AlertSize.SMALL, 'word ' * 16, alert_type='laneChange/warning'), direction=1)
+  pill = calls['draw_rectangle_rounded'][-1].args[0]
+  assert len(drawn) > 1 and pill.x >= 30 and pill.x + pill.width <= 900
+  assert min(call.args[0].x for call in calls['draw_line_ex']) > max(call.args[3] for call in drawn)
+
+
+def test_blind_spot_warning_keeps_the_full_banner():
+  notice = OnroadAlert(AlertSize.SMALL, 'Car Detected in Blindspot', alert_type='laneChangeBlocked/warning', user_prompt=True)
+  _, calls = _large_notice(1860, notice)
+  assert calls['draw_rectangle'] and not calls['draw_rectangle_rounded']
 
 
 @pytest.mark.parametrize('event,direction,icon', [

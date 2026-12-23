@@ -1,8 +1,4 @@
-"""spotifyd: owns the private audio server, the Soloist player and its API connection.
-
-Started by the manager only while Spotify is enabled. Music is never driving-critical: every failure
-here stays inside this process group and shows up as a status, never as a driving alert.
-"""
+"""spotifyd manages the private audio server for music and phone projection."""
 from __future__ import annotations
 
 import collections
@@ -23,7 +19,7 @@ from pathlib import Path
 from openpilot.starpilot.soloist import backend, bluealsa_runtime, bugsink_report, credentials, package, preferences, phone_audio
 from openpilot.starpilot.soloist import now_playing as now_playing_module
 from openpilot.starpilot.soloist.client import PlayerClient
-from openpilot.starpilot.soloist.paths import CONTROL_SOCKET, Layout, private_dir
+from openpilot.starpilot.soloist.paths import CONTROL_SOCKET, Layout, private_dir, projection_audio_requested
 from openpilot.starpilot.system import netwatch
 
 A2DP_SINK = '0000110b-0000-1000-8000-00805f9b34fb'
@@ -196,6 +192,9 @@ class Supervisor:
     self.phone_prefs = None
     self.phone_track = None
     self.phone_profile = False
+    self.projection_server = False
+    self.source = 'spotify'
+    self.projection_status = None  # projectiond's status file, read for the phone screen's song
     self.pairing_profile_until = 0.0
     self.pull_at = 0.0
     self.output_available = True
@@ -231,12 +230,22 @@ class Supervisor:
       state = ('connecting' if not player['connected'] else 'waiting' if not player['loggedIn'] else
                'playing' if player['status'] == 'playing' and player['active'] else 'ready')
     phone = self.phone_prefs if self.player is not None else None
-    now_playing = (now_playing_module.from_phone(self.phone_track, device=phone.phone_name) if phone is not None
-                   else now_playing_module.from_spotify(player))
+    if self.source == 'projection':
+      now_playing = now_playing_module.from_projection(self._projection_track())
+    elif phone is not None:
+      now_playing = now_playing_module.from_phone(self.phone_track, device=phone.phone_name)
+    else:
+      now_playing = now_playing_module.from_spotify(player)
     with self.log_lock:
       log = list(self.log)[-20:]
     return {'state': state, 'message': self.message, 'daysLeft': self.days_left, 'player': player,
             'nowPlaying': now_playing, 'outputWaiting': self.waiting_for if self.player is not None else '', 'log': log}
+
+  def _projection_track(self) -> dict | None:
+    from openpilot.starpilot.system.phone_projection.ipc import StatusReader
+    if self.projection_status is None:
+      self.projection_status = StatusReader()
+    return self.projection_status.read().get('nowPlaying')
 
   def publish(self) -> None:
     try:
@@ -440,8 +449,59 @@ class Supervisor:
       return 'audio_unavailable', 'This build is missing the Spotify audio component.', None
     return 'running', '', (target, key, prefs)
 
+  def _spotify_takes_over(self, prefs: preferences.Preferences) -> bool:
+    """Spotify gets the audio server once it can start right away; the phone's streams then mix into its server."""
+    return (prefs.source == 'spotify' and self.layout.enabled_flag.exists() and self.clock() >= self.retry_at
+            and self.network() and self.desired()[2] is not None)
+
+  def tick_projection(self, prefs: preferences.Preferences) -> bool:
+    """Phone screen audio keeps the audio server up when nothing else runs it; True while it owns the server."""
+    if not projection_audio_requested() or self._spotify_takes_over(prefs):
+      if self.projection_server:
+        self.stop_children(release_phone=False)
+        self.projection_server = False
+      return False
+    running = self.server is not None and self.server.poll() is None
+    if not self.projection_server and running:
+      return False  # Spotify or the phone relay already runs it, and the phone's streams mix in
+    if self.projection_server and running:
+      return True
+    self.stop_children(release_phone=False)
+    self.projection_server = False
+    if not backend.bundle_ready() or prefs.output == 'bluetooth' and not prefs.output_address:
+      self._set('projection_waiting', 'Choose where music plays to hear audio from the phone screen.')
+      return True
+    if self.clock() < self.retry_at:
+      return True
+    try:
+      if prefs.output == 'bluetooth' and not self.phone_profile:
+        phone_audio.profile('acquire')
+        self.phone_profile = True
+      silent = prefs.output == 'bluetooth' and not self._output_ready(prefs.output_address)
+      self.server = self._start(backend.server_launch(self.layout, prefs, silent=silent), 'audio')
+      self.projection_server = True
+      self._set('projection', 'Playing audio from the phone screen.')
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+      self.retry_at = self.clock() + OUTPUT_RETRY_SECONDS
+      self._set('projection_waiting', str(error))
+    return True
+
+  def tick_projection_source(self) -> None:
+    """Phone screen as the music source: Spotify and the Bluetooth relay stay off until the phone sends audio."""
+    if self.player is not None or self.server is not None or self.phone_prefs is not None:
+      self.stop_children()
+    elif self.phone_profile and self.clock() >= self.pairing_profile_until:
+      self._release_profile()
+    self._set('projection_idle', 'Waiting for CarPlay or Android Auto audio.')
+
   def tick(self) -> None:
     prefs = preferences.load(self.layout)
+    self.source = prefs.source
+    if self.tick_projection(prefs):
+      return
+    if prefs.source == 'projection':
+      self.tick_projection_source()
+      return
     if prefs.source == 'phone':
       self.tick_phone(prefs)
       return
@@ -615,6 +675,13 @@ class Supervisor:
     if command == 'status':
       return {'ok': True, 'status': self.status()}
     if command == 'control':
+      if self.source == 'projection':
+        from openpilot.starpilot.system.phone_projection import ipc as projection_ipc
+        action = request.get('action')
+        if action not in projection_ipc.MEDIA_ACTIONS or request.get('args', {}) != {}:
+          return {'ok': False, 'error': 'Use the phone screen for that control'}
+        projection_ipc.send_media(action)
+        return {'ok': True}
       phone_prefs = self.phone_prefs
       if phone_prefs is not None:
         action = request.get('action')

@@ -348,9 +348,10 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
     diagnostics['mapReason'] = resolved.reason
     diagnostics['detail'] = (phone.get('maneuverType', ''), phone.get('maneuverModifier', ''), phone.get('distanceMeters'),
                              resolved.kind, resolved.side, round(resolved.distance))
-  from openpilot.starpilot.navigation.wire import PHONE_CONTROL_AGE_NS
+  from openpilot.starpilot.navigation.wire import DISPLAY_ONLY_SOURCES, PHONE_CONTROL_AGE_NS
   # Control needs a fresh observation and a map-confirmed junction, and runs on that junction's distance and fix time.
-  controlled = bool(resolved.control and drive_id > 0 and drive_id <= resolved.anchor_ns <= now_ns and
+  controlled = bool(resolved.control and phone.get('source') not in DISPLAY_ONLY_SOURCES and
+                    drive_id > 0 and drive_id <= resolved.anchor_ns <= now_ns and
                     drive_id <= phone['observed'] <= now_ns <= phone['observed'] + (STEP_NS if until_passed else PHONE_CONTROL_AGE_NS))
   observed = phone['observed']
   exit_distance = None

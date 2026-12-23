@@ -1,0 +1,26 @@
+{
+  "raylib": {
+    "package": "comma-deps-raylib",
+    "version": "6.0.0.1.post106",
+    "wheel": "https://files.pythonhosted.org/packages/12/4f/865bf68faf83832540d51c344685d6810a2927cb1c4a5ba5ef6a80cf799b/comma_deps_raylib-6.0.0.1.post106-cp312-abi3-manylinux_2_28_aarch64.whl",
+    "wheel_sha256": "cfcfd422e36caa47b7cf6a315653a40be2dde87a419637bd87d917ec3b13dec3",
+    "note": "Unmodified raylib_nb files from the wheel; only the comma backend is kept."
+  },
+  "extension": {
+    "built_at": "71dc5c046b6593c4b2638bf901fdbe538f0e35ae",
+    "source": "openpilot/starpilot/ui/native/raylib_extra.cc",
+    "source_sha256": "6b76c1d426cfdf38802759069815d50e657003b7417eef4812f608c0f69cc552",
+    "note": "openpilot/starpilot/ui/native/_raylib_extra.so as built against Raylib post106."
+  },
+  "files": {
+    "_raylib_extra.so": "7a7a542fd7b5ddbcfc7fb3029eb8280052f663bb577bb66522eb47ddb51232ef",
+    "raylib_nb/__init__.py": "aaf8fd1f33a49f75c3437f476f8af9eb88116d05dd1fcf1dfe723f793dff62fa",
+    "raylib_nb/_backend.py": "b225028e1b9318dca15e5e6f02587c46490a4ab7b6d47bbbcd434d2ce6476129",
+    "raylib_nb/_raylib_comma.abi3.so": "ff00932fda473433d60f2ce7f9aaf1b5c0bf4852af4dd9f35a3d9e99e8a4cc18",
+    "raylib_nb/colors.py": "6a760d1c196abffc61277147c7a918fa84181bf4fd73a28e21843b22a3b2900a",
+    "raylib_nb/enums.py": "f042c81a16644f4465131e2a5463da466d0ac35ab4685e8b74885bb299d702eb",
+    "raylib_nb/licenses/LICENSE.nanobind": "f305091a4e57805870b217a28ea4b1f16610eece8457d2370f822a9696b75836",
+    "raylib_nb/licenses/LICENSE.raylib": "882a5a819cf562aa3583aae3af3f2211dda15c63de9fc8cc4b399a2f9e78d799",
+    "raylib_nb/licenses/LICENSE.robin-map": "34bbaea469971f0274e5df342ae23d8f15267e279e8a50dc75ea0c5e969b5e2c"
+  }
+}

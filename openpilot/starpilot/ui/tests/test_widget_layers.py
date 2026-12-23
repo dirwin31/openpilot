@@ -61,8 +61,9 @@ def test_legacy_projection_order_adds_upstream_mode_widget():
   projection['widgetOrder'] = [key for key in DEFAULT_WIDGET_ORDER['large'] if key not in (MODE_WIDGET, 'jetlink_status')]
   migrated = validate_layout_for_viewport(projection, (2880, 1080))
   assert migrated['widgets'][MODE_WIDGET]['enabled'] is False
-  assert migrated['widgetOrder'] == [*projection['widgetOrder'], MODE_WIDGET, 'nav_home', 'nav_work',
-                                     'bookmark', 'now_playing', 'jetlink_status', CAR_EXIT]
+  # The birds-eye backdrop joins an older order underneath; the other projection widgets join on top.
+  assert migrated['widgetOrder'] == ['birds_eye', *projection['widgetOrder'], MODE_WIDGET, 'nav_home', 'nav_work',
+                                     'bookmark', 'settings', 'now_playing', 'jetlink_status', CAR_EXIT]
 
 
 def test_old_documents_keep_their_original_shape():
@@ -146,6 +147,7 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
   view.navigation = NS(render=lambda *args: seen.append('nav_card'), render_chip=lambda *args: seen.append(NAV_CHIP_WIDGET))
   if profile == 'large':
     view.map_layer = lambda *args: seen.append('nav_map')
+    view.birds_eye_layer = lambda *args: seen.append('birds_eye')
     view.navigation_favorites = NS(render=lambda key, state: seen.append(key))
     view.projection_exit_layer = lambda state: seen.append(CAR_EXIT)
     view.now_playing = NS(render=lambda state: seen.append('now_playing'))
@@ -155,12 +157,12 @@ def test_renderer_dispatches_each_widget_in_saved_order(profile, viewport):
   document['widgetOrder'] = {profile: order}
   state = NS(customization=document, camera_available=True, viewport_width=1860, alert=NS(size='none'), stopped_duration_s=65,
              appearance=NS(camera_view='road'))
-  namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state)
+  namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state, road_layer=lambda: seen.append('road_camera'))
   assert seen == [key for key in order if key != 'phone_notification']  # Toasts draw after the HUD.
   view.pip_layer.assert_called_once()  # Acquire the camera frame once, then draw each side at its layer.
   for selected in (key for key in order if key != 'phone_notification'):
     seen.clear()
-    namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state, only_widget=selected)
+    namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state, only_widget=selected, road_layer=lambda: seen.append('road_camera'))
     assert seen == [selected]
   seen.clear()
   namespace['_ordered_widgets'](view, NS(x=30, y=30, width=1800, height=1020), state, only_widget='not_a_widget')

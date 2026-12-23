@@ -195,6 +195,12 @@ class CarController(CarControllerBase):
     if _projection is not None:
       _projection.capture_honda(self.modified_civic_steering, CS)
     torque_cmd = self.modified_civic_steering.update(CC, CS) if self.modified_civic_steering is not None else actuators.torque
+    # While the 2022 Civic EPS holds a driver override (carstate.civic_eps_override) it ignores torque: release the
+    # request as the stock camera does and ramp back in from zero once the driver lets go
+    eps_override = getattr(CS, "eps_override", False)
+    lat_request = CC.latActive and not eps_override
+    if eps_override:
+      torque_cmd = 0.0
     limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
                                 self.params.STEER_DELTA_UP * DT_CTRL)
     _projection_previous = self.last_torque if _projection is not None else 0.
@@ -234,9 +240,9 @@ class CarController(CarControllerBase):
       can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, angle_raw, self.angle_steer_req,
                                                         self.tja_control, angle_arm=self.params.ANGLE_ARM))
     else:
-      can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, CC.latActive, self.tja_control))
+      can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, lat_request, self.tja_control))
     if _projection is not None:
-      _projection.emit('honda.STEERING_CONTROL', apply_torque, CC.latActive, can_sends[-1])
+      _projection.emit('honda.STEERING_CONTROL', apply_torque, lat_request, can_sends[-1])
 
     # wind brake from air resistance decel at high speed
     wind_brake = np.interp(CS.out.vEgo, [0.0, 2.3, 35.0], [0.001, 0.002, 0.15])

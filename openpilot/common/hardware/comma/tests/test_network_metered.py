@@ -43,3 +43,17 @@ def test_wifi_never_borrows_cellular_prime_override():
 ])
 def test_comma_profile_still_requires_provider_and_shared_prefix(provider, iccid, expected):
   assert Profile(iccid, '', True, provider).is_comma is expected
+
+
+def test_bluetooth_pan_network_type_strength_and_metered():
+  from openpilot.common.hardware.comma.hardware import NetworkStrength
+  hardware = HardwareComma.__new__(HardwareComma)
+  hardware.get_modem_state = Mock(return_value={'connected': False, 'signal_quality': 0})
+  with patch('openpilot.common.hardware.comma.hardware.get_default_route_iface', return_value='bnep0'), \
+       patch('openpilot.common.params.Params') as params:
+    params.return_value.get_bool.return_value = False
+    assert hardware.get_network_type() == NetworkType.cell4G
+    assert hardware.get_network_metered(NetworkType.cell4G) is True
+    assert hardware.get_network_metered(NetworkType.wifi) is True
+    assert hardware.get_network_strength(NetworkType.cell4G) == NetworkStrength.good
+  params.assert_not_called()

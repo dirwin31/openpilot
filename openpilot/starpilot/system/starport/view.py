@@ -14,10 +14,12 @@ import sys
 import time
 from pathlib import Path
 
+from openpilot.starpilot.system.starport import gpu_kit
 from openpilot.starpilot.system.starport.frame_source import DEFAULT_PATH, FrameConsumer, FrameRequest, SyntheticFrames
+from openpilot.starpilot.system.phone_projection.car_split import RELOAD_PHONE_LAYOUT
 from openpilot.starpilot.system.starport.projection_control import DEFAULT_CONTROL_SOCKET, ProjectionControlReceiver
-from openpilot.starpilot.ui.native.renderer import FORCE_ENV
 from openpilot.starpilot.system.starport.touch import DEFAULT_TOUCH_SOCKET, TouchEvent, TouchSender
+from openpilot.starpilot.ui.native.renderer import KEEP_ENV
 
 CAR_FRAME_PATH = "/dev/shm/starpilot_starport_car_frame"
 # Cold UI/font/GL initialization can consume 25 seconds under onroad load.
@@ -58,6 +60,9 @@ class ViewSource:
     self.unfocused_since: float | None = None
     self.frames = 0
     self.restarts: list[float] = []
+    # The car view renders on the CPU with the installed Raylib. STARPORT_GPU_RAYLIB=1 opts into the GPU kit instead,
+    # which falls back to the CPU when it fails to show a first frame.
+    self.gpu_raylib = os.environ.get("STARPORT_GPU_RAYLIB") == "1" and gpu_kit.available()
     if synthetic:
       self.view = "synthetic"
       self.source = SyntheticFrames()
@@ -72,7 +77,7 @@ class ViewSource:
       self.source = UnavailableFrames()
 
   def _consumer(self, path: str) -> FrameConsumer:
-    consumer = FrameConsumer(path)
+    consumer = FrameConsumer(path, borrow_frames=True)
     consumer.configure(self.request)
     consumer.demand(1.0)
     return consumer
@@ -89,8 +94,11 @@ class ViewSource:
         except OSError:
           output = subprocess.DEVNULL
       try:
+        # The shared UI would move the car view to the accelerated backend; it keeps the software renderer or the GPU kit.
+        base = {**os.environ, KEEP_ENV: "1"}
+        env = gpu_kit.environment(base) if getattr(self, 'gpu_raylib', False) else base
         self.process = subprocess.Popen(self.renderer_command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                                        close_fds=True, env={**os.environ, FORCE_ENV: "1"})
+                                        close_fds=True, env=env)
       finally:
         if not isinstance(output, int):
           output.close()
@@ -158,8 +166,11 @@ class ViewSource:
       self.unfocused_since = None
     reason = ""
     code = self.process.poll() if self.process is not None else None
-    if code == RESIZE_EXIT:
-      self.log("car_view_restart", reason="new visible area", attempt=0)
+    if code in (RESIZE_EXIT, RELOAD_PHONE_LAYOUT):
+      if code == RESIZE_EXIT:
+        self.log("car_view_restart", reason="new visible area", attempt=0)
+      else:
+        self.log("car_view_reload", reason="phone layout changed")
       self._stop_car()
       self.frames = 0
       self.unfocused_since = None
@@ -175,6 +186,14 @@ class ViewSource:
       reason = f"frames stopped for {CAR_STALL_TIMEOUT:.0f} s"
     if reason:
       self._log_output(reason)
+      if self.frames == 0 and getattr(self, 'gpu_raylib', False):
+        # Raylib's software renderer stays available when the GPU one cannot start; this costs no restart.
+        self.gpu_raylib = False
+        self.log("car_view_software", reason=reason)
+        self._stop_car()
+        self.unfocused_since = None
+        self._start_car()
+        return
       self.restarts = [t for t in self.restarts if now - t < RESTART_WINDOW]
       if len(self.restarts) < MAX_RESTARTS:
         self.restarts.append(now)

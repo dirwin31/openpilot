@@ -1,3 +1,4 @@
+import os
 import socket
 from types import SimpleNamespace
 
@@ -115,6 +116,42 @@ def test_paused_music_plays_alerts_over_silence_only_when_car_can_take_them(tmp_
     source.deliverable = False
     source.active(now[0])
     assert source.mixer is None and not tap.connected()
+  finally:
+    source.close()
+    if tap.sock is not None:
+      tap.sock.close()
+
+
+def test_wifi_projection_mixes_chimes_without_spotify_enabled(tmp_path, monkeypatch):
+  from openpilot.starpilot.soloist import paths, preferences
+  from openpilot.starpilot.system.phone_projection import audio
+  from openpilot.starpilot.system.starport import media_audio as ma
+
+  monkeypatch.chdir(tmp_path)
+  monkeypatch.setattr(alerts, 'ADDRESS', 'alerts.sock')
+  monkeypatch.setenv('STARPILOT_SOLOIST_ROOT', str(tmp_path / 'soloist'))
+  monkeypatch.setattr(audio, 'REQUEST_PATH', tmp_path / 'request')
+  preferences.save(preferences.Preferences(source='projection', output='starport', car_alerts=True,
+                                           alert_volume=50, duck_level=25, mute_comma_alerts=True))
+  assert not paths.enabled()
+  os.mkfifo('music')
+  source = ma.AlertPipeSource(tmp_path / 'music', ma.music_routed, lambda *a, **k: None)
+  source.deliverable = True
+  tap = alerts.AlertTap()
+  try:
+    assert not source.active(10)
+    audio.REQUEST_PATH.write_text(str(os.getpid()))
+    assert source.active(11)
+    assert alerts.should_mute_comma_speaker(tap)
+    with open('music', 'r+b', buffering=0) as pipe:
+      pipe.write(np.full((3, 2), 8000, dtype='<i2').tobytes())
+      tap.capture(SimpleNamespace(current_sound=1, current_sound_frame=2, loaded_sounds={1: np.array([0.5, -0.5])}))
+      played = np.frombuffer(source.read(4096), dtype='<i2').reshape(-1, 2)
+      assert played.tolist() == [[10192, 10192], [-6192, -6192], [8000, 8000]]
+      audio.REQUEST_PATH.unlink()
+      assert not alerts.should_mute_comma_speaker(tap)
+      assert not source.active(12)
+      assert not tap.connected()
   finally:
     source.close()
     if tap.sock is not None:

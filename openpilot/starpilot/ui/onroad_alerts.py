@@ -9,9 +9,23 @@ from openpilot.system.ui.lib.multilang import tr_display as tr
 from openpilot.system.ui.lib.display_translation import DisplayText
 
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
-from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert
+from openpilot.starpilot.ui.onroad_navigation import SHADOW
+from openpilot.starpilot.ui.onroad_state import AlertSize, OnroadAlert, is_lane_change_notice
 from openpilot.selfdrive.ui.mici.onroad.alert_renderer import Alert as NativeAlert, AlertRenderer as NativeAlertRenderer
 from openpilot.starpilot.ui.presentation import BitmapFonts, FontRole, Profile
+
+
+# Lane-change and turn notices on the large screens: a bold outlined pill that fills the empty strip along the top edge,
+# clear of the speed and sign below it and of our own car at the bottom.
+NOTICE_SIZE = 46
+NOTICE_PAD_X, NOTICE_PAD_Y = 34, 5
+NOTICE_ARROW, NOTICE_GAP = 20, 24  # chevron width and its distance to the text
+NOTICE_ARROW_RISE, NOTICE_ARROW_STROKE = 17, 9
+NOTICE_MARGIN, NOTICE_TOP = 12, 7  # to the sides and the top of the view, with room for the outline
+NOTICE_OUTLINE = 5
+NOTICE_ACCENT = rl.Color(255, 214, 0, 255)
+NOTICE_FILL = rl.Color(12, 10, 22, 255)
+NOTICE_SIDES = {'preLaneChangeLeft': -1, 'preLaneChangeRight': 1, 'turnLeft': -1, 'turnRight': 1}
 
 
 def _wrap_display(text, measure, width):
@@ -42,6 +56,8 @@ class AlertRenderer:
     self._compact_pages = [[]]
     self._page_started = 0.
     self._previous: OnroadAlert | None = None
+    self._notice_layout: tuple | None = None
+    self._notice_side = 0
     self.text_only_alert_names: frozenset[str] = frozenset()
 
   @property
@@ -97,6 +113,7 @@ class AlertRenderer:
       if self.fonts.profile == Profile.COMPACT else rect.y
     if alert.size != AlertSize.NONE and self._previous is None:
       self._compact_layout_key = None
+      self._notice_side = 0
     if alert.size == AlertSize.NONE:
       self._alpha.update(0)
       if self._alpha.x <= .01 or self._previous is None:
@@ -108,10 +125,59 @@ class AlertRenderer:
       self._alpha.update(1)
     if self.fonts.profile == Profile.LARGE:
       height = rect.height if alert.size == AlertSize.FULL else 271 if alert.size == AlertSize.SMALL else 420
-      self._large(rect, alert, self._position.update(rect.y + rect.height - height),
-                  text_only=alert.alert_type.split('/', 1)[0] in self.text_only_alert_names)
+      # Followed under a notice too, so a blind-spot warning after it starts in place.
+      y = self._position.update(rect.y + rect.height - height)
+      if is_lane_change_notice(alert):
+        self._notice_side = NOTICE_SIDES.get(event_name, signal_direction) or self._notice_side
+        self._notice(rect, alert)
+      else:
+        self._large(rect, alert, y, text_only=event_name in self.text_only_alert_names)
     else:
       self._compact(rect, alert, compact_y)
+
+  def _notice(self, rect: rl.Rectangle, alert: OnroadAlert) -> None:
+    """A routine lane-change or turn notice, sized to its text. A narrow view shrinks a long one a little, then wraps it."""
+    icon = NOTICE_ARROW + NOTICE_GAP
+    room = rect.width - 2 * (NOTICE_MARGIN + NOTICE_PAD_X) - icon
+    # The comma 4 words these as a title and a second line.
+    text = DisplayText(' · '.join(part for part in (alert.text1, alert.text2) if part))
+    key = text, room
+    if self._notice_layout is None or self._notice_layout[0] != key:
+      size = self._fit_size(text, FontRole.BOLD, NOTICE_SIZE, room)
+      def measure(line):
+        return self.fonts.measure(line, FontRole.BOLD, size)
+      lines = _wrap_display(text, lambda line: measure(line).width, room)
+      boxes = [measure(line) for line in lines]
+      self._notice_layout = key, size, [(line, box.width) for line, box in zip(lines, boxes, strict=True)], max(box.height for box in boxes)
+    _, size, lines, line_height = self._notice_layout
+    alpha = self._alpha.x
+
+    def fade(color):
+      return rl.Color(color.r, color.g, color.b, int(color.a * alpha))
+
+    text_width = max(width for _, width in lines)
+    width, height = text_width + icon + 2 * NOTICE_PAD_X, len(lines) * line_height + 2 * NOTICE_PAD_Y
+    x, y = round(rect.x + (rect.width - width) / 2), round(rect.y + NOTICE_TOP)
+    roundness = min(1., (line_height + 2 * NOTICE_PAD_Y) / height)
+    pill = rl.Rectangle(x, y, width, height)
+    edge = NOTICE_OUTLINE
+    rl.draw_rectangle_rounded(rl.Rectangle(x - edge, y - edge + 3, width + 2 * edge, height + 2 * edge), roundness, 16, fade(SHADOW))
+    rl.draw_rectangle_rounded(pill, roundness, 16, fade(NOTICE_FILL))
+    rl.draw_rectangle_rounded_lines_ex(pill, roundness, 16, edge, fade(NOTICE_ACCENT))
+    # The arrow sits on the side the car is going to.
+    side = self._notice_side
+    text_x = x + NOTICE_PAD_X + (0 if side > 0 else icon)
+    if side:
+      near = x + width - NOTICE_PAD_X - NOTICE_ARROW if side > 0 else x + NOTICE_PAD_X + NOTICE_ARROW
+      tip, middle = near + side * NOTICE_ARROW, y + height / 2
+      for end in (-1, 1):
+        rl.draw_line_ex(rl.Vector2(near, middle + end * NOTICE_ARROW_RISE), rl.Vector2(tip, middle), NOTICE_ARROW_STROKE, fade(NOTICE_ACCENT))
+      rl.draw_circle_v(rl.Vector2(tip, middle), NOTICE_ARROW_STROKE / 2, fade(NOTICE_ACCENT))
+    else:
+      text_x -= icon / 2
+    for index, (line, line_width) in enumerate(lines):
+      self.fonts.draw(line, FontRole.BOLD, size, text_x + (text_width - line_width) / 2,
+                      y + NOTICE_PAD_Y + index * line_height, fade(rl.WHITE))
 
   def _large(self, rect: rl.Rectangle, alert: OnroadAlert, animated_y: float, *, text_only: bool = False) -> None:
     background_alpha = int(255 * 0.9 * self._alpha.x)

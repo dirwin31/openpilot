@@ -64,6 +64,12 @@ export const PackageUploadProgress = {
   </div>`,
 }
 
+// Phone file pickers (iOS Files especially) grey out files an accept list names, so phones get no accept list
+export function onPhoneBrowser() {
+  return typeof navigator !== "undefined" && (navigator.userAgentData?.mobile === true ||
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+}
+
 export const packageInstallComputed = {
   uploadPercent() {
     const { loaded, total } = this.uploadProgress || {}
@@ -74,10 +80,7 @@ export const packageInstallComputed = {
     if (/iPhone|iPad|iPod/i.test(navigator.userAgent || "") || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) return "In Files, open Downloads."
     return /Android/i.test(navigator.userAgent || "") ? "Open Downloads." : ""
   },
-  onPhone() {
-    return typeof navigator !== "undefined" && (navigator.userAgentData?.mobile === true ||
-      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
-  },
+  onPhone() { return onPhoneBrowser() },
 }
 
 export const packageInstallMethods = {

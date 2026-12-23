@@ -3,6 +3,8 @@
 from typing import Any, cast
 
 import ast
+import os
+import threading
 from dataclasses import dataclass
 import importlib.util
 from pathlib import Path
@@ -102,6 +104,55 @@ class TestProjectionOnroad(unittest.TestCase):
     owner.cancel.assert_called_once()
     self.assertEqual(owner.touch.call_count, 1)
 
+  def settings_view(self):
+    native, _ = self.dependencies()
+    drawer = Mock(is_open=False)
+    drawer.open_drawer.side_effect = lambda: setattr(drawer, 'is_open', True)
+    drawer.dismiss_onroad.side_effect = lambda: setattr(drawer, 'is_open', False)
+    native.settings = lambda *_a, **_k: drawer
+    car = SimpleNamespace(standstill=True)
+    native.display_message = lambda *_a, **_k: car
+    view = projection.ProjectionOnroad(dependencies=native, viewport=(2880, 1080))
+    self.addCleanup(view.close)
+    view.onroad.navigation_favorites = SimpleNamespace(settings_ready=True)
+    native.ui_state.started = True
+    return view, native, drawer, car
+
+  def test_settings_open_onroad_only_while_stopped(self):
+    view, _, drawer, car = self.settings_view()
+    car.standstill = False
+    view.prepare()
+    self.assertFalse(view._open_settings())
+    self.assertGreater(view.onroad.navigation_favorites.settings_hint_until, projection.time.monotonic())
+    self.assertFalse(view.onroad.navigation_favorites.settings_ready)
+    car.standstill = True
+    view.prepare()
+    self.assertTrue(view.onroad.navigation_favorites.settings_ready)
+    self.assertTrue(view._open_settings())
+    view.prepare()
+    drawer.prepare.assert_called()
+    view.handle_touches([SimpleNamespace(kind='down', x=.5, y=.5)])
+    drawer.touch.assert_called_once_with('down', 1440, 540)
+    car.standstill = False
+    view.prepare()
+    self.assertFalse(drawer.is_open)
+
+  def test_settings_close_on_alert_and_without_car_state(self):
+    view, native, drawer, _ = self.settings_view()
+    view.prepare()
+    view._open_settings()
+    view.render()
+    drawer.render.assert_called_once()
+    view._slc_input = None
+    view.onroad.render = lambda state: None
+    view._with_mode_notice = lambda state, _now: SimpleNamespace(alert=SimpleNamespace(size='small'))
+    view.render()
+    self.assertFalse(drawer.is_open)
+    view._open_settings()
+    native.display_message = lambda *_a, **_k: None
+    view.prepare()
+    self.assertFalse(drawer.is_open)
+
   def touch_view(self, display, size='big', track=None):
     """The card bottom-right on the 1860x1116 canvas, with Home, Work and Bookmark enabled."""
     from openpilot.starpilot.system.starport.projection_favorites import ProjectionFavorites
@@ -183,6 +234,99 @@ class TestProjectionOnroad(unittest.TestCase):
     self.tap(view, x, y)
     native.now_playing_control.assert_called_once_with('play_pause', {})
     view.favorites.bookmark.assert_not_called()
+
+  def test_partly_covered_uniden_and_music_follow_saved_layer_order(self):
+    from openpilot.starpilot.ui.onroad_now_playing import card_layout
+    view, native, _ = self.touch_view('icons')
+    layouts = view._state.customization['layouts']['large']
+    card, buttons = card_layout(layouts['now_playing'], view.onroad.now_playing.track, 1860)
+    box = buttons['play_pause']
+    x, y = box.x + box.width / 2, box.y + box.height / 2
+    area = (x - 400, y - 20, 420, 120)  # the Uniden card reaches out past the music card's left edge
+    taps = []
+
+    class Uniden:
+      def hit_rect(self, state):
+        return area
+
+      def touch(self, kind, tx, ty, state):
+        inside = area[0] <= tx <= area[0] + area[2] and area[1] <= ty <= area[1] + area[3]
+        if kind == 'down' and inside:
+          taps.append((tx, ty))
+        return kind == 'down' and inside
+    view.onroad.uniden = Uniden()
+    order = view._state.customization['widgetOrder']['large']
+    for key in ('uniden_alerts', 'now_playing'):
+      if key in order:
+        order.remove(key)
+      order.append(key)  # music on top
+    self.tap(view, x, y)
+    native.now_playing_control.assert_called_once_with('play_pause', {})
+    self.assertEqual(taps, [])
+    self.assertLess(area[0] + 10, card.x)
+    self.tap(view, area[0] + 10, y)  # the Uniden card's uncovered part still takes its tap
+    self.assertEqual(taps, [(area[0] + 10, y)])
+    native.now_playing_control.reset_mock()
+    order.remove('uniden_alerts')
+    order.append('uniden_alerts')  # Uniden on top
+    self.tap(view, x, y)
+    native.now_playing_control.assert_not_called()
+    self.assertEqual(taps[-1], (x, y))
+
+  def test_display_only_widget_over_uniden_lets_the_tap_through(self):
+    view, _, _ = self.touch_view('icons')
+    area = (700, 780, 420, 120)
+    taps = []
+
+    class Uniden:
+      def hit_rect(self, state):
+        return area
+
+      def touch(self, kind, tx, ty, state):
+        if kind == 'down':
+          taps.append((tx, ty))
+        return kind == 'down'
+    view.onroad.uniden = Uniden()
+    layouts = view._state.customization['layouts']['large']
+    order = view._state.customization['widgetOrder']['large']
+    for key in ('weather', 'clock', 'nav_card'):
+      layouts[key].update(enabled=True, x=area[0] + 200, y=area[1] - 40)
+      order.remove(key)
+      order.append(key)  # drawn over half the Uniden card
+    self.tap(view, area[0] + 300, area[1] + 60)
+    self.assertEqual([(round(tx), round(ty)) for tx, ty in taps], [(area[0] + 300, area[1] + 60)])
+
+  def test_phone_map_over_uniden_keeps_its_taps(self):
+    view, _, _ = self.touch_view('icons')
+    area = (700, 780, 420, 120)
+    taps = []
+
+    class Uniden:
+      def hit_rect(self, state):
+        return area
+
+      def touch(self, kind, tx, ty, state):
+        if kind == 'down':
+          taps.append((tx, ty))
+        return kind == 'down'
+    view.onroad.uniden = Uniden()
+    layouts = view._state.customization['layouts']['large']
+    order = view._state.customization['widgetOrder']['large']
+    layouts['nav_map'].update(enabled=True, x=area[0] + 200, y=area[1] - 40)
+    order.remove('nav_map')
+    order.append('nav_map')
+    view.favorites.map_rect = lambda: None
+    self.tap(view, area[0] + 300, area[1] + 60)
+    self.assertEqual(len(taps), 1, 'no phone map shown: the tap goes through')
+    view.favorites.map_rect = lambda: {'x': area[0] + 200, 'y': area[1] - 40, 'width': 560, 'height': 420}
+    self.tap(view, area[0] + 300, area[1] + 60)
+    self.assertEqual(len(taps), 1, 'the phone map is on top')
+    self.tap(view, area[0] + 100, area[1] + 60)
+    self.assertEqual(len(taps), 2, 'the uncovered part of the Uniden card still works')
+    order.remove('uniden_alerts')
+    order.append('uniden_alerts')
+    self.tap(view, area[0] + 300, area[1] + 60)
+    self.assertEqual(len(taps), 3, 'Uniden on top of the map')
 
   def test_home_work_and_bookmark_respond_to_touch_beside_the_now_playing_card(self):
     from openpilot.starpilot.system.starport.projection_layout import FAVORITE_ICON_SIZE, FAVORITE_SIZE
@@ -747,7 +891,7 @@ class TestProjectionOnroad(unittest.TestCase):
   def test_projection_params_exposes_reads_without_write_methods(self):
     tree = ast.parse(UI_STATE.read_text())
     cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'ProjectionParams')
-    namespace: dict = {'Params': object}
+    namespace: dict = {'Params': object, 'os': os, 'threading': threading}
     exec(compile(ast.Module(body=[cls], type_ignores=[]), str(UI_STATE), 'exec'), namespace)
     source = SimpleNamespace(get=lambda key: b'value', get_bool=lambda key: True,
                              get_int=lambda key: 2, get_float=lambda key: 0.5,

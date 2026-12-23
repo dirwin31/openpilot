@@ -36,7 +36,7 @@ def lifecycle(monkeypatch):
   session.pip_warning = Mock()
   session.view = Mock()
   session.notice = ""
-  monkeypatch.setattr(runtime_app, "placed_at", lambda *_: nullcontext())
+  monkeypatch.setattr(runtime_app, "placed_at", lambda *_, **__: nullcontext())
   monkeypatch.setattr(widgets, "device", SimpleNamespace(awake=True))
   monkeypatch.setattr(rl, "get_time", lambda: 100.0)
   monkeypatch.setattr(rl, "get_frame_time", lambda: 1 / 60)

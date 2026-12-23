@@ -49,22 +49,77 @@ class ChestnutState(Enum):
 
 
 class ProjectionParams:
-  """Only the read interface needed by the projection display."""
+  """Only the read interface needed by the projection display. Plain values are kept until their file changes."""
 
   def __init__(self, source: Params):
     self._source = source
+    self._values: dict = {}
+    self._saved: dict = {}
+    self._lock = threading.Lock()
+    try:
+      from openpilot.starpilot.ui.param_changes import ParamChanges
+      self._changes = ParamChanges(os.path.dirname(source.get_param_path("IsMetric")))
+    except (OSError, AttributeError, TypeError):
+      self._changes = None
 
-  def get(self, *args, **kwargs):
-    return self._source.get(*args, **kwargs)
+  def _read(self, method: str, key, args, kwargs):
+    with self._lock:
+      return self._read_locked(method, key, args, kwargs)
 
-  def get_bool(self, *args, **kwargs):
-    return self._source.get_bool(*args, **kwargs)
+  def _watching(self) -> bool:
+    """Drop the kept values of files changed since the last look; False once the watch is gone."""
+    if self._changes is None:
+      return False
+    changed = self._changes.changed()
+    if changed is None:  # events lost or the watch is gone: read directly from now on
+      self._values.clear()
+      self._saved.clear()
+      self._changes.close()
+      self._changes = None
+      return False
+    if changed:
+      self._values = {k: v for k, v in self._values.items() if k[1] not in changed}
+      self._saved = {k: v for k, v in self._saved.items() if k[0] not in changed}
+    return True
 
-  def get_int(self, *args, **kwargs):
-    return self._source.get_int(*args, **kwargs)
+  def cached_saved(self, key: str, limit: int, read):
+    """saved_source.read_saved's result, kept until the file changes. Unreadable results are read again."""
+    with self._lock:
+      if not self._watching():
+        return read(self, key, limit)
+      cache_key = (key, limit)
+      value = self._saved.get(cache_key)
+      if value is None:
+        value = read(self, key, limit)
+        if value[1]:
+          self._saved[cache_key] = value
+      return value
 
-  def get_float(self, *args, **kwargs):
-    return self._source.get_float(*args, **kwargs)
+  def _read_locked(self, method: str, key, args, kwargs):
+    if self._changes is None or kwargs.get("block") or (args and args[0]):
+      return getattr(self._source, method)(key, *args, **kwargs)
+    if not self._watching():
+      return getattr(self._source, method)(key, *args, **kwargs)
+    name = key.decode() if isinstance(key, bytes) else key
+    cache_key = (method, name, args, tuple(sorted(kwargs.items())))
+    if cache_key in self._values:
+      return self._values[cache_key]
+    value = getattr(self._source, method)(key, *args, **kwargs)
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+      self._values[cache_key] = value
+    return value
+
+  def get(self, key, *args, **kwargs):
+    return self._read("get", key, args, kwargs)
+
+  def get_bool(self, key, *args, **kwargs):
+    return self._read("get_bool", key, args, kwargs)
+
+  def get_int(self, key, *args, **kwargs):
+    return self._read("get_int", key, args, kwargs)
+
+  def get_float(self, key, *args, **kwargs):
+    return self._read("get_float", key, args, kwargs)
 
   def get_param_path(self, *args, **kwargs):
     return self._source.get_param_path(*args, **kwargs)
@@ -120,6 +175,7 @@ class UIState:
         "onroadEvents",
         "extrinsicsCalibration",
         "radarState",
+        "radarTracks",
         "deviceState",
         "pandaStates",
         "carParams",
@@ -153,11 +209,11 @@ class UIState:
           if self.replay_clock is not None else []),
       ],
       ignore_alive=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "aolAxisState", "starpilotCarState",
-                    "starpilotLongitudinalPlan"],
+                    "starpilotLongitudinalPlan", "radarTracks"],
       ignore_valid=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "aolAxisState", "starpilotCarState",
-                    "starpilotLongitudinalPlan"],
+                    "starpilotLongitudinalPlan", "radarTracks"],
       ignore_avg_freq=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "aolAxisState", "starpilotCarState",
-                       "starpilotLongitudinalPlan"],
+                       "starpilotLongitudinalPlan", "radarTracks"],
     )
 
     self.prime_state = ProjectionPrimeState(self.params) if self.replay_clock is not None or isinstance(self.params, ProjectionParams) else PrimeState()
@@ -537,6 +593,7 @@ class Device:
   def __init__(self):
     self._ignition = False
     self._interaction_time: float = -1
+    self._last_touch: float = -1e9
     self._override_interactive_timeout: int | None = None
     self._interactive_timeout_callbacks: list[Callable] = []
     self._prev_timed_out = False
@@ -559,6 +616,8 @@ class Device:
     self._screen_drive_state = None
     self._screen_axes = None
     self._wake_touch_active = False
+    self._starport_screen_off_reader: Callable[[], bool] | None = None
+    self._starport_screen_off = False
 
   def invalidate_display_preferences(self) -> None:
     self._display_refresh_time = None
@@ -611,6 +670,9 @@ class Device:
     self._interaction_time = now + self.interactive_timeout
     self._onroad_screen_off_at = now + 60 * self._display_preferences.screen_off_minutes
 
+  def touched_within(self, seconds: float) -> bool:
+    return time.monotonic() - self._last_touch < seconds
+
   def add_interactive_timeout_callback(self, callback: Callable):
     self._interactive_timeout_callbacks.append(callback)
 
@@ -618,6 +680,9 @@ class Device:
     if ui_state.projection_read_only:
       return
     self._start_brightness_thread()  # start thread after manager forks ui
+    if self._starport_screen_off_reader is None:
+      from openpilot.starpilot.ui.streaming_blackout import ScreenOffReader
+      self._starport_screen_off_reader = ScreenOffReader(ui_state.params)
     started_changed = self._display_started != bool(ui_state.started)
     if started_changed:
       self.invalidate_display_preferences()
@@ -696,6 +761,8 @@ class Device:
     ignition_changed = self._ignition != ui_state.ignition
     self._ignition = ui_state.ignition
     touched = any(ev.left_down for ev in gui_app.mouse_events)
+    if touched:
+      self._last_touch = time.monotonic()
     if not self._awake and touched:
       self._wake_touch_active = True
 
@@ -725,6 +792,14 @@ class Device:
         self._onroad_screen_off_at = now + 60 * self._display_preferences.screen_off_minutes
     else:
       self._screen_drive_state = self._screen_axes = None
+    reader = self._starport_screen_off_reader
+    starport_screen_off = reader is not None and reader()
+    if starport_screen_off != self._starport_screen_off:
+      self._starport_screen_off = starport_screen_off
+      if starport_screen_off:
+        self._interaction_time = now
+      else:
+        self._reset_interactive_timeout()
     interaction_timeout = now > self._interaction_time
     if interaction_timeout and not self._prev_timed_out:
       for callback in self._interactive_timeout_callbacks:
@@ -734,6 +809,7 @@ class Device:
     screen_timeout = (now >= self._onroad_screen_off_at and self._override_interactive_timeout is None
                       if minutes_timer else interaction_timeout)
     auto_screen_off = ui_state.started and self._display_preferences.turn_off_screen and screen_timeout and not critical and not gpu_loading
+    auto_screen_off = auto_screen_off or (starport_screen_off and interaction_timeout and not critical)
     self._set_awake(not self._screen_off and not auto_screen_off and (ui_state.started or not interaction_timeout or PC),
                     after_frame=self.defer_ignition_wake and self._ignition and not critical)
     # The entire wake gesture belongs to the display, including its release.

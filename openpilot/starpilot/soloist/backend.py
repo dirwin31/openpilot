@@ -11,7 +11,7 @@ soundd and the warning speaker are untouched. Outputs:
 - bluetooth: the comma's existing BlueALSA A2DP source, through a process-local ALSA configuration.
   That approach is adapted from firestar5683's RoadScore Bluetooth output
   (firestar5683/StarPilot@249eb88b3a397db847e4a595d7e23b7e85d329e5, roadscore/prototype/bluetooth_output.py).
-- starport: a real-time pipe of 48 kHz stereo PCM that starportd sends on the car's media channel.
+- starport: real-time 48 kHz pipes starportd sends to the car: stereo music and mono phone navigation prompts.
 - test: a null sink, to check Spotify without a speaker.
 """
 from __future__ import annotations
@@ -34,6 +34,10 @@ SYSTEM_ALSA_CONFIG = Path('/usr/share/alsa/alsa.conf')
 # The Android Auto media channel format every head unit must offer; the pipe runs on the system clock,
 # so it produces exactly real-time audio (silence when paused) whether or not anyone reads it.
 PIPE_RATE, PIPE_CHANNELS, PIPE_BYTES_PER_FRAME = 48000, 2, 4
+GUIDANCE_SINK = 'guidance'
+GUIDANCE_RATE, GUIDANCE_CHANNELS = 48000, 1
+# Fresh while the car's guidance channel is ready.
+GUIDANCE_READY_PATH = Path('/tmp/starpilot-car-guidance')
 
 
 class BackendUnavailable(RuntimeError):
@@ -73,11 +77,20 @@ class Launch:
 def runtime_paths(layout: Layout) -> dict[str, Path]:
   run = layout.runtime
   return {'run': run, 'home': run / 'home', 'pulse': run / 'pulse', 'socket': run / 'pulse' / 'native', 'alsa': run / 'alsa.conf',
-          'starport': run / 'starport.pcm', 'daemon': run / 'daemon.conf'}
+          'starport': run / 'starport.pcm', 'guidance': run / 'guidance.pcm', 'daemon': run / 'daemon.conf'}
 
 
 def starport_pipe(layout: Layout | None = None) -> Path:
   return runtime_paths(layout or Layout.default())['starport']
+
+
+def guidance_pipe(layout: Layout | None = None) -> Path:
+  return runtime_paths(layout or Layout.default())['guidance']
+
+
+def _guidance_sink(paths: dict[str, Path]) -> str:
+  return (f'module-pipe-sink file={paths["guidance"]} sink_name={GUIDANCE_SINK} format=s16le rate={GUIDANCE_RATE} ' +
+          f'channels={GUIDANCE_CHANNELS} use_system_clock_for_timing=yes')
 
 
 def _sink(output: str, paths: dict[str, Path]) -> tuple[str, str]:
@@ -108,11 +121,13 @@ def server_launch(layout: Layout, prefs: Preferences, *, silent: bool = False, a
     env['ALSA_CONFIG_PATH'] = str(paths['alsa'])
   elif prefs.output == 'starport':
     paths['starport'].unlink(missing_ok=True)
+    paths['guidance'].unlink(missing_ok=True)
   sink = ' '.join(_sink('silent' if silent else prefs.output, paths))
+  extra = ['-L', _guidance_sink(paths)] if prefs.output == 'starport' and not silent else []
   argv = [str(root / 'bin' / 'pulseaudio'), '--daemonize=no', '--system=no', '--use-pid-file=no', '-n',
           '--exit-idle-time=-1', '--realtime=no', '--high-priority=yes', '--disallow-exit', '--log-target=stderr',
           '--log-level=notice', '--resample-method=speex-float-3', f'--dl-search-path={root / "modules"}',
-          '-L', f'module-native-protocol-unix socket={paths["socket"]} auth-anonymous=1', '-L', sink]
+          '-L', f'module-native-protocol-unix socket={paths["socket"]} auth-anonymous=1', '-L', sink, *extra]
   return Launch(argv, env)
 
 

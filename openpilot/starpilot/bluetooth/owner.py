@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from queue import Full
+from queue import Empty, Full
 import fcntl
 import json
 import os
@@ -45,6 +45,7 @@ def set_device_class(major: int, minor: int) -> bool:
 BLUEZ = 'org.bluez'
 ADAPTER = 'org.bluez.Adapter1'
 DEVICE = 'org.bluez.Device1'
+GATT_CHARACTERISTIC = 'org.bluez.GattCharacteristic1'
 # BlueZ Connect failures that mean the device never answered.
 UNREACHABLE_ERRORS = ('org.bluez.Error.Failed', 'org.bluez.Error.NotAvailable', 'org.bluez.Error.NotReady',
                       'org.bluez.Error.ConnectionAttemptFailed', 'org.bluez.Error.BREDR.ProfileUnavailable')
@@ -212,13 +213,70 @@ class BlueZ:
   def _call(self, path: str, interface: str, member: str, signature: str | None = None, body: tuple = (), timeout: float = 10.0):
     address = DBusAddress(path, bus_name=BLUEZ, interface=interface)
     message = new_method_call(address, member, signature, body) if signature else new_method_call(address, member)
-    reply = self.router.send_and_get_reply(message, timeout=timeout)
+    return self._checked(self.router.send_and_get_reply(message, timeout=timeout)).body
+
+  @staticmethod
+  def _checked(reply):
     if reply.header.message_type == MessageType.error:
       error_name = str(reply.header.fields.get(HeaderFields.error_name, 'Bluetooth operation failed'))
       if error_name.startswith('org.freedesktop.DBus.Error.'):
         raise BluetoothUnavailable('Bluetooth service could not be reached')
       raise BluetoothRejected(error_name)
-    return reply.body
+    return reply
+
+  def subscribe(self, path: str):
+    """Start GATT notifications on a characteristic. The returned handle's queue receives each PropertiesChanged the
+    characteristic sends; read them with pushed(). BlueZ ends the notifications itself when the device disconnects."""
+    from jeepney.bus_messages import message_bus
+    rule = MatchRule(type='signal', interface='org.freedesktop.DBus.Properties', member='PropertiesChanged', path=path)
+    handle = self.router.filter(rule, bufsize=64)
+    try:
+      self._checked(self.router.send_and_get_reply(message_bus.AddMatch(rule), timeout=2.0))
+    except BaseException:
+      handle.close()
+      raise
+    try:
+      self._call(path, GATT_CHARACTERISTIC, 'StartNotify', timeout=3.0)
+    except BluetoothRejected as error:
+      if str(error) != 'org.bluez.Error.InProgress':  # this connection already has them on
+        self.unsubscribe((handle, rule, path))
+        raise
+    except BaseException:
+      self.unsubscribe((handle, rule, path))
+      raise
+    return handle, rule, path
+
+  @staticmethod
+  def pushed(subscription) -> list[bytes]:
+    """The values the characteristic sent since the last call, oldest first."""
+    handle = subscription[0]
+    values = []
+    while True:
+      try:
+        message = handle.queue.get_nowait()
+      except Empty:
+        return values
+      interface, changed = message.body[0], message.body[1]
+      if interface == GATT_CHARACTERISTIC and 'Value' in changed:
+        values.append(bytes(_unwrap(changed['Value'])))
+
+  def unsubscribe(self, subscription) -> None:
+    from jeepney.bus_messages import message_bus
+    handle, rule, path = subscription
+    handle.close()
+    for message in (new_method_call(DBusAddress(path, bus_name=BLUEZ, interface=GATT_CHARACTERISTIC), 'StopNotify'),
+                    message_bus.RemoveMatch(rule)):
+      try:
+        self.router.send_and_get_reply(message, timeout=2.0)
+      except (OSError, TimeoutError):
+        pass
+
+  def properties(self, path: str, interface: str, timeout: float = 2.0) -> tuple[dict[str, Any], str]:
+    """One object's properties and the bus name of the BlueZ that answered: a few hundred bytes, where
+    GetManagedObjects returns BlueZ's whole tree, every paired device's services and characteristics included."""
+    address = DBusAddress(path, bus_name=BLUEZ, interface='org.freedesktop.DBus.Properties')
+    reply = self._checked(self.router.send_and_get_reply(new_method_call(address, 'GetAll', 's', (interface,)), timeout=timeout))
+    return _unwrap(reply.body[0]), str(reply.header.fields.get(HeaderFields.sender, ''))
 
   def _objects(self) -> dict:
     return _unwrap(self._call('/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects')[0])
@@ -258,7 +316,11 @@ class BlueZ:
       devices.append({'path': path, 'address': address, 'name': str(name)[:80],
                       'paired': props.get('Paired') is True, 'connected': props.get('Connected') is True,
                       'trusted': props.get('Trusted') is True,
-                      'audioSink': '0000110b-0000-1000-8000-00805f9b34fb' in profiles})
+                      'audioSink': '0000110b-0000-1000-8000-00805f9b34fb' in profiles,
+                      'panCapable': '00001116-0000-1000-8000-00805f9b34fb' in profiles,
+                      'iphone': '00000000-deca-fade-deca-deafdecacafe' in profiles,
+                      'phone': major_class == 2 or '00000000-deca-fade-deca-deafdecacafe' in profiles or
+                               '00001116-0000-1000-8000-00805f9b34fb' in profiles})
     return devices
 
   def ensure_name(self, path: str, adapter: dict) -> dict:
@@ -336,8 +398,10 @@ class BlueZ:
       raise BluetoothUnavailable('BlueZ identity is unavailable')
     return reply.body[0]
 
-  def adapter_identity(self) -> tuple[str, dict[str, Any], str]:
-    path, props = self._adapter(self._objects())
+  def adapter_identity(self, objects: dict | None = None) -> tuple[str, dict[str, Any], str]:
+    """The adapter's path, properties and BlueZ's bus name; from objects (a GetManagedObjects result the caller also
+    reads) when given, so one exchange with BlueZ serves both."""
+    path, props = self._adapter(self._objects() if objects is None else objects)
     if not path:
       raise BluetoothUnavailable('Bluetooth adapter is unavailable')
     return path, props, self._bluez_sender()
@@ -846,6 +910,18 @@ class BluetoothOwner:
 
     threading.Thread(target=worker, name='starport_forget_car', daemon=True).start()
 
+  @staticmethod
+  def _forget_pan_peer(address: str) -> None:
+    """Forgetting a paired phone also removes any saved Bluetooth PAN hotspot profile for it."""
+    def worker():
+      try:
+        from openpilot.starpilot.bluetooth.pan import forget_saved_peer
+        forget_saved_peer(address)
+      except Exception:
+        pass
+
+    threading.Thread(target=worker, name='pan_forget_peer', daemon=True).start()
+
   def request(self, operation: str, *, address: str | None = None, enabled: bool | None = None,
               session: tuple | None = None, prompt_id: str | None = None, accepted: bool | None = None,
               value: str = '', power_on_for_starport: bool = False) -> dict:
@@ -967,6 +1043,7 @@ class BluetoothOwner:
           assert address is not None
           self.uniden = None
           self._forget_starport_car(address)
+          self._forget_pan_peer(address)
       if operation == 'power' and not enabled:
         self.systemctl(['sudo', '-n', 'systemctl', 'stop', RADIO_UNIT], check=True, timeout=15)
         self.close()

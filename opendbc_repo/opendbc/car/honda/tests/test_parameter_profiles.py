@@ -150,3 +150,9 @@ def test_crv_standard_eps_crawl_feedback_preserves_high_speed_and_wire_limits(al
   assert controller.params.STEER_MAX == 3840
   assert controller.params.STEER_LOOKUP == [-3840, 0, 3840]
   assert controller.params.STEER_LOOKUP_V == [-3840, 0, 3840]
+
+
+def test_civic_2022_longitudinal_delay_is_measured_and_its_own():
+  assert factory(CAR.HONDA_CIVIC_2022, alpha=True).longitudinalActuatorDelay == pytest.approx(0.35)
+  assert factory(CAR.HONDA_HRV_3G, alpha=True).longitudinalActuatorDelay == pytest.approx(0.4)
+  assert factory(CAR.HONDA_CIVIC_BOSCH, alpha=True).longitudinalActuatorDelay == pytest.approx(0.5)

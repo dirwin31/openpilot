@@ -20,14 +20,13 @@ from __future__ import annotations
 import math
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 from openpilot.starpilot.ui.raylib import draw_triangle_strip, rl
-from openpilot.starpilot.ui.render_target import load_render_target
 
 from openpilot.starpilot.gps.acquisition import GpsAcquisition, acquisition_progress
 from openpilot.starpilot.gps.source import GPS_MAX_AGE_NS, PHONE_MAX_AGE_NS
@@ -73,6 +72,7 @@ NAME_HOLD_S = 1.5            # a new road name must hold this long to replace th
 ROAD_NAME_MAX_AGE_S = 3.0
 GUIDANCE_SLACK_PX = 4.0      # screen pixels of driven route left under the puck before guidance is trimmed again
 RASTER_REDRAW_S = 0.25       # newly arrived Google tiles redraw the canvas at most this often
+CANVAS_BUDGET_S = 0.008      # the software map draws a new canvas (or pastes new tiles) this long per frame
 SNAP_M = 22.0                # the car is drawn on the route line when it is this close to it
 SNAP_HEADING_DEG = 45.0      # ...and, while moving, heading along it
 SNAP_AHEAD = 400             # route points searched past the last snapped one
@@ -211,6 +211,7 @@ class CanvasRequest:
   tiles: tuple[TileKey, ...]
   raster: tuple[TileKey, ...] = ()     # Google tiles drawn over the road lines
   supersample: float = SUPERSAMPLE     # canvas pixels per screen pixel
+  roads: bool = True                   # False: opaque Google tiles covered all of it when planned, so no road strips
 
 
 @dataclass
@@ -218,7 +219,6 @@ class CanvasGeometry:
   request: CanvasRequest
   layers: list[tuple[rl.Color, np.ndarray]] = field(default_factory=list)
   tiles_missing: int = 0
-  guidance: list[tuple[rl.Color, np.ndarray]] = field(default_factory=list)
 
 
 def build_canvas(request: CanvasRequest, tiles: dict[TileKey, RoadTile], latitude: float) -> CanvasGeometry:
@@ -236,6 +236,8 @@ def build_canvas(request: CanvasRequest, tiles: dict[TileKey, RoadTile], latitud
     tile = tiles.get(key)
     if tile is None:
       geometry.tiles_missing += 1
+      continue
+    if not request.roads:
       continue
     ox = (key.x - cx) * px_per_unit + side / 2
     oy = (key.y - cy) * px_per_unit + side / 2
@@ -262,8 +264,6 @@ def build_canvas(request: CanvasRequest, tiles: dict[TileKey, RoadTile], latitud
       geometry.layers.append((premultiplied(CASING), casing))
       fills.append((premultiplied(style.fill), fill))
   geometry.layers.extend(fills)
-
-  geometry.guidance = route_guidance(request.route, request, latitude)
   return geometry
 
 
@@ -287,6 +287,20 @@ def route_guidance(route, request: CanvasRequest, latitude: float):
   points, offsets = visible_runs(points, (-reach, -reach, request.side + reach, request.side + reach))
   glow, core = _line_strips(points, offsets, (17.0 * width_scale / 2, 7.0 * width_scale / 2), bounds)
   return [(premultiplied(ROUTE_GLOW), glow), (premultiplied(ROUTE_CORE), core)] if len(glow) else []
+
+
+def route_polylines(route, request: CanvasRequest, latitude: float) -> tuple[np.ndarray, np.ndarray, float] | None:
+  """route_guidance's route as canvas polylines (points, run offsets, width scale), for the software map's smooth lines."""
+  if route is None or len(route) < 2:
+    return None
+  scale = meters_per_tile(latitude) * request.supersample / request.m_per_px
+  points = ((route - request.center) * scale + request.side / 2).astype(np.float32)
+  width_scale = request.supersample * min(1.35, max(0.7, math.sqrt(REFERENCE_M_PER_PX / request.m_per_px)))
+  reach = 8.0 + 17.0 * width_scale / 2
+  points, offsets = visible_runs(points, (-reach, -reach, request.side + reach, request.side + reach))
+  if len(points) < 2:
+    return None
+  return points.astype(np.float64), offsets, width_scale
 
 
 def visible_runs(points: np.ndarray, bounds: tuple[float, float, float, float]) -> tuple[np.ndarray, np.ndarray]:
@@ -393,6 +407,7 @@ class MapFix:
   bearing: float | None
   speed: float
   monotonic: float
+  bearing_accuracy: float | None = None             # degrees, None when the receiver does not say
 
 
 @dataclass(frozen=True)
@@ -411,9 +426,10 @@ class MapInput:
 class TileReader:
   """Road tiles from disk, decoded on a worker thread; the render thread only reads the cache."""
 
-  def __init__(self, root: Path | None = None, clock: Callable[[], float] = time.monotonic):
+  def __init__(self, root: Path | None = None, clock: Callable[[], float] = time.monotonic, cache: int = TILE_CACHE):
     from openpilot.starpilot.navigation.offline_roads import TileStore
     self.store = TileStore(root)
+    self.cache = cache
     self.clock = clock
     self._lock = threading.Condition()
     self._tiles: OrderedDict[TileKey, RoadTile] = OrderedDict()
@@ -468,7 +484,7 @@ class TileReader:
             self._missing.pop(key, None)
             self._tiles[key] = tile
             self._tiles.move_to_end(key)
-            while len(self._tiles) > max(TILE_CACHE, len(self._wanted)):
+            while len(self._tiles) > max(self.cache, len(self._wanted)):
               self._tiles.popitem(last=False)
             self.generation += 1
       elif job is not None:
@@ -527,18 +543,6 @@ void main() {
 
 # ---------------------------------------------------------------- overlay
 
-def downsample_guidance(route: np.ndarray, height: int, width: int) -> np.ndarray:
-  factor = GUIDANCE_SUPERSAMPLE
-  blocks = route.reshape(height, factor, width, factor, 4)
-  if factor != 2:
-    return blocks.mean(axis=(1, 3), dtype=np.float32)
-  # Summing pairs of RGBA8 pixels in uint16 is exact, including fully opaque white.
-  rows = np.add(blocks[:, 0], blocks[:, 1], dtype=np.uint16)
-  result = np.add(rows[:, :, 0], rows[:, :, 1], dtype=np.float32)
-  result *= .25
-  return result
-
-
 class MapOverlay:
   """Owns two canvases (front/back), a widget texture and the mask shader."""
 
@@ -557,10 +561,16 @@ class MapOverlay:
     self._guidance: rl.RenderTexture | None = None
     self._route_layers: list[tuple[rl.Color, np.ndarray]] = []
     self._guidance_key = None
+    self._base_pixels_key = self._guidance_pixels_key = None
     self._guidance_at: tuple[float, float] | None = None
     self._widget_size: tuple[int, int] | None = None
     self._software = bool(getattr(getattr(rl, 'cpu', None), 'software', False))
-    self._software_mask = None
+    self._cpu = None
+    if self._software:
+      from openpilot.starpilot.ui.onroad_map_cpu import CpuMap
+      glass = premultiplied(GLASS)
+      self._cpu = CpuMap((glass.r, glass.g, glass.b, glass.a))
+    self._software_route_points: tuple | None = None
     self._shader: rl.Shader | None = None
     self._uniforms: dict[str, int] = {}
     self._uniform_values = (rl.Vector2(), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32))
@@ -570,6 +580,8 @@ class MapOverlay:
     self._raster_drawn = 0
     self._raster_generation = 0
     self._raster_redrawn = -math.inf
+    self._building: CanvasGeometry | None = None    # drawn a little each frame on the software map
+    self.canvas_budget_s = CANVAS_BUDGET_S
     self._route_key: tuple | None = None
     self._route_world: np.ndarray | None = None
     self._route_lengths: np.ndarray | None = None
@@ -676,6 +688,7 @@ class MapOverlay:
     if route is self._route_key:
       return                                                   # MapFeed hands back the same tuple until the route changes
     if route != self._route_key:
+      self._guidance_pixels_key = None
       self._guidance_key = None
       self._snap_index = None
       self._route_world = np.array([world_xy(lat, lon) for lat, lon in route], np.float64) if len(route) >= 2 else None
@@ -772,7 +785,11 @@ class MapOverlay:
   # ---- GPU
 
   def _ensure_targets(self, width: int, height: int, side: int) -> bool:
+    if self._software:  # composed from NumPy buffers in draw(): no render textures
+      self._widget_size = (width, height)
+      return True
     if self._widget_size != (width, height):
+      self._base_pixels_key = self._guidance_pixels_key = None
       if self._widget is not None:
         rl.unload_render_texture(self._widget)
       if self._guidance is not None:
@@ -787,7 +804,6 @@ class MapOverlay:
         self._widget = self._guidance = None
         return False
       self._widget_size = (width, height)
-      self._software_mask = None
       for target in (self._widget, self._guidance):
         rl.set_texture_filter(target.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
     if not self._software and self._shader is None:
@@ -798,7 +814,25 @@ class MapOverlay:
     return True
 
   def _draw_canvas(self, geometry: CanvasGeometry) -> None:
+    self._base_pixels_key = None  # raster uploads can redraw the same canvas in place
+    if geometry.request is not self._canvas_request:
+      self._guidance_pixels_key = None
     side = geometry.request.side
+    if self._cpu is not None:
+      # Google's opaque tiles cover the road lines; drawn only while some tile is missing, where they show through.
+      request = geometry.request
+      tiles = None
+      if self.raster is not None and request.raster:
+        textures = self.raster.textures(request.raster)
+        tiles = (request, textures, meters_per_tile(lat_lon(*request.center)[0]) * request.supersample / request.m_per_px, DATA_ZOOM)
+      covered = self._raster_covers(request)
+      if not covered and not request.roads:
+        # A Google tile went missing since this was planned: build the roads that show through, keep this canvas meanwhile.
+        self._schedule(replace(request, roads=True))
+      self._cpu.start(side, () if covered else geometry.layers, tiles)
+      self._building = geometry
+      self._advance_canvas()
+      return
     if self._canvas is None or self._canvas.texture.width != side:
       if self._canvas is not None:
         rl.unload_render_texture(self._canvas)
@@ -818,6 +852,19 @@ class MapOverlay:
       self._raster_drawn = self._draw_raster(geometry.request)
     finally:
       rl.end_texture_mode()
+    self._canvas_drawn(geometry)
+
+  def _advance_canvas(self) -> None:
+    """The software map's new canvas, a little more each frame; shown once whole, with the tiles that came meanwhile."""
+    if self._building is None or self._cpu is None or not self._cpu.advance(self.canvas_budget_s):
+      return
+    geometry, self._building = self._building, None
+    self._raster_drawn = len(self._cpu.pasted)
+    self._raster_generation = -1
+    self._raster_redrawn = -math.inf
+    self._canvas_drawn(geometry)
+
+  def _canvas_drawn(self, geometry: CanvasGeometry) -> None:
     self._geometry = geometry
     self._guidance_key = None
     self._canvas_request = geometry.request
@@ -850,6 +897,39 @@ class MapOverlay:
   @property
   def _anchor(self) -> float:
     return 0.5 if self.north_up else CAR_ANCHOR
+
+  def _raster_covers(self, request: CanvasRequest) -> bool:
+    """Every Google tile the canvas plans is here, so no road line under them would show."""
+    if self.raster is None or not request.raster:
+      return False
+    tiles = self.raster.textures(request.raster)
+    return len(tiles) == len(set(request.raster)) and all(tile[..., 3].min() == 255 for tile in tiles.values())
+
+  def _paste_raster(self, request: CanvasRequest) -> int:
+    """The software canvas's Google tiles: only the ones not yet pasted, since they cover each other only at seams."""
+    if self.raster is None or not request.raster or self._cpu is None:
+      return 0
+    self._raster_generation = self.raster.generation
+    textures = self.raster.textures(request.raster)
+    px_per_unit = meters_per_tile(lat_lon(*request.center)[0]) * request.supersample / request.m_per_px
+    shown, done = self._cpu.paste(request, textures, px_per_unit, DATA_ZOOM, self.canvas_budget_s)
+    if not done:
+      self._raster_generation, self._raster_redrawn = -1, -math.inf   # the rest next frame
+    return shown
+
+  def _software_route(self) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """The route ahead of the car as canvas polylines, trimmed at the car only once it has moved a few pixels."""
+    request = self._canvas_request
+    if request is None or self._world is None or self._route_world is None:
+      return None
+    moved = math.inf if self._guidance_at is None else math.hypot(self._world[0] - self._guidance_at[0], self._world[1] - self._guidance_at[1])
+    slack = GUIDANCE_SLACK_PX * self._m_per_px / meters_per_tile(self._latitude)
+    if self._guidance_key != id(request) or moved > slack:
+      _, ahead = split_route(self._route_world, self._world)
+      self._software_route_points = route_polylines(ahead, request, self._latitude)
+      self._guidance_key = id(request)
+      self._guidance_at = self._world
+    return self._software_route_points
 
   def _puck(self, x: float, y: float) -> None:
     rl.draw_circle_v(rl.Vector2(x, y), 26, premultiplied((150, 110, 255, 70)))
@@ -932,8 +1012,19 @@ class MapOverlay:
       rl.end_texture_mode()
 
   def _compose(self, width: int, height: int) -> None:
-    self._compose_layer(width, height, False)
-    self._compose_layer(width, height, True)
+    # Each target retains its pixels. With no route the supersampled target
+    # contains only the fixed-position puck and compass, even as roads scroll.
+    visible = self._canvas is not None and self._canvas_request is not None and self._world is not None
+    pose = (self._world, self._latitude, self._m_per_px, self._bearing) if visible else ()
+    base = (width, height, pose)
+    if base != self._base_pixels_key:
+      self._compose_layer(width, height, False)
+      self._base_pixels_key = base
+    guidance = (width, height, visible, self.status if visible else None, self._bearing if visible else None,
+                pose if self._route_world is not None else ())
+    if guidance != self._guidance_pixels_key:
+      self._compose_layer(width, height, True)
+      self._guidance_pixels_key = guidance
 
   # ---- public
 
@@ -952,65 +1043,37 @@ class MapOverlay:
         ready, self._ready = self._ready, None
       if ready is not None:
         self._draw_canvas(ready)
+      else:
+        self._advance_canvas()
       if self.raster is not None:
         self.raster.upload()
-        if (self._geometry is not None and self.raster.generation != self._raster_generation and
+        if (self._geometry is not None and self._building is None and self.raster.generation != self._raster_generation and
             now - self._raster_redrawn >= RASTER_REDRAW_S):
           self._raster_redrawn = now
-          self._draw_canvas(self._geometry)
-      in_flight = self._pending is not None and self._canvas_request is not self._pending and now - self._pending_at < 2.0
+          if self._cpu is not None:
+            geometry = self._geometry
+            self._raster_drawn = self._paste_raster(geometry.request)
+            self.has_roads = geometry.tiles_missing < len(geometry.request.tiles) or self._raster_drawn > 0
+          else:
+            self._draw_canvas(self._geometry)
+      in_flight = self._building is not None or \
+        (self._pending is not None and self._canvas_request is not self._pending and now - self._pending_at < 2.0)
       if not in_flight and self._needs_canvas(side):
-        self._schedule(self._request(side))
-    self._compose(width, height)
-
-  def _draw_software(self, rect, opacity):
-    assert self._widget_size is not None
-    width, height = self._widget_size
-    if self._software_mask is None:
-      y, x = np.ogrid[:height, :width]
-      radius = min(width, height) * .09
-      feather = max(10., min(width, height) * .07)
-      dx = abs(x + .5 - width / 2) - width / 2 + radius
-      dy = abs(y + .5 - height / 2) - height / 2 + radius
-      distance = np.hypot(np.maximum(dx, 0), np.maximum(dy, 0)) + np.minimum(np.maximum(dx, dy), 0) - radius
-      t = np.clip(-distance / feather, 0, 1)
-      edge = (t*t*(3-2*t)).astype(np.float32)[:, :, None]
-      t = np.clip((y + .5) / height / .22, 0, 1)
-      top = (.65 + .35*t*t*(3-2*t)).astype(np.float32)[:, :, None]
-      t = np.clip(abs(distance + feather) / 1.6, 0, 1)
-      rim = (.14 * (1 - t*t*(3-2*t))).astype(np.float32)[:, :, None]
-      self._software_mask = edge, top, rim
-    edge, top, rim = self._software_mask
-
-    def read(target):
-      image = load_render_target(target)
-      try:
-        assert image.width > 0 and image.height > 0
-        return np.frombuffer(image.to_bytes(image.width * image.height * 4), dtype=np.uint8).reshape(image.height, image.width, 4)[::-1]
-      finally:
-        rl.unload_image(image)
-
-    base, route = read(self._widget), read(self._guidance)
-    assert base.shape[:2] == (height, width)
-    route = downsample_guidance(route, height, width)
-    transmitted = 1 - route[:, :, 3:4] / 255
-    base_amount = max(0., min(1., opacity)) * top
-    background = base * base_amount
-    background *= transmitted
-    route += background
-    route *= edge
-    route += 255 * rim * base_amount * transmitted
-    np.clip(route, 0, 255, out=route)
-    pixels = np.rint(route, out=route).astype(np.uint8)
-    rl.cpu.target_raylib()
-    rl.cpu.blit(pixels, width, height, 4*width, False, rl.Rectangle(0, 0, width, height), rect, rl.Vector2(0, 0), 0., rl.WHITE, True)
+        request = self._request(side)
+        if self._cpu is not None and self._raster_covers(request):
+          request.roads = False  # the software canvas would draw none of its road strips
+        self._schedule(request)
+    if self._cpu is None:
+      self._compose(width, height)
 
   def draw(self, rect: rl.Rectangle, opacity: float) -> None:
     """Inside the frame: the composed widget, rounded, feathered and faded."""
-    if self._widget is None or (self._shader is None and not self._software):
+    if self._cpu is not None:
+      if self._widget_size is None:
+        return
+      self._cpu.draw(self, rect, opacity, self.clock())
+    elif self._widget is None or self._shader is None:
       return
-    if self._software:
-      self._draw_software(rect, opacity)
     else:
       self._draw_gpu(rect, opacity)
     self._draw_map_status(rect, opacity)
@@ -1191,18 +1254,57 @@ class MapOverlay:
     self._canvas = self._widget = self._guidance = None
     self._route_layers = []
     self._shader = None
+    if self._cpu is not None:
+      self._cpu.close()
 
 
 def live_overlay(fonts=None) -> MapOverlay:
   """The driving map: road lines from disk, with Google tiles over them when Google is the chosen map style."""
   from openpilot.starpilot.ui.onroad_google_map import GoogleRaster
-  return MapOverlay(fonts=fonts, raster=GoogleRaster())
+  software = bool(getattr(getattr(rl, 'cpu', None), 'software', False))
+  return MapOverlay(fonts=fonts, raster=GoogleRaster(software=software))
 
 
 # ---------------------------------------------------------------- live input
 
 def fix_hold_seconds(source: str) -> float:
   return (PHONE_MAX_AGE_NS if source == "phone" else GPS_MAX_AGE_NS) / 1e9
+
+
+class MeasuredClock:
+  """When a comma receiver's fix was measured, on the monotonic clock.
+
+  A fix's envelope is stamped when it is published, which varies by about +-50 ms around the measurement: at highway
+  speed that is a meter or more of dead reckoning, so the map jumped forward or back at every fix. The fix's own UTC
+  stamp is moved onto the monotonic clock by the shortest publish delay seen lately, which follows clock drift and
+  steps within WINDOW_NS. A fix without a usable UTC stamp keeps its envelope."""
+
+  WINDOW_NS = 5_000_000_000
+  MAX_LAG_NS = 1_000_000_000
+
+  def __init__(self):
+    self._offsets: dict[str, deque] = {}
+    self._last: dict[str, tuple[int, int]] = {}   # source -> (envelope, measured) of the latest fix
+
+  def stamp(self, source: str, envelope_ns: int, unix_ms) -> int:
+    last = self._last.get(source)
+    if last is not None and last[0] == envelope_ns:
+      return last[1]  # the same fix read again keeps its stamp
+    try:
+      unix_ns = int(float(unix_ms) * 1e6)
+    except (TypeError, ValueError, OverflowError):
+      unix_ns = 0
+    measured = envelope_ns
+    if unix_ns > 0:
+      offsets = self._offsets.setdefault(source, deque())
+      offsets.append((envelope_ns, envelope_ns - unix_ns))
+      while offsets and envelope_ns - offsets[0][0] > self.WINDOW_NS:
+        offsets.popleft()
+      candidate = unix_ns + min(offset for _, offset in offsets)
+      if envelope_ns - self.MAX_LAG_NS <= candidate <= envelope_ns:
+        measured = candidate
+    self._last[source] = (envelope_ns, measured)
+    return measured
 
 
 class MapFeed:
@@ -1224,8 +1326,10 @@ class MapFeed:
     self._maneuver_m: float | None = None
     self._road = ''
     self._road_at = -math.inf
+    self._lanes = 0
     self._acquisition = acquisition if acquisition is not None else GpsAcquisition()
     self._acquisition_polled = -math.inf
+    self._measured = MeasuredClock()
 
   def read(self, navigation_sm=None, *, navigation_requested=None, destination=None) -> MapInput:
     from openpilot.starpilot.gps.source import bearing, select_source
@@ -1236,10 +1340,14 @@ class MapFeed:
     selected = chosen[1] if chosen is not None else None
     if selected is not None:
       stamp, gps = selected
+      if chosen[0] == "comma":
+        stamp = self._measured.stamp(str(getattr(gps, "source", "")), stamp, getattr(gps, "unixTimestampMillis", 0))
       speed = float(getattr(gps, "speed", float("nan")))
       if -85 < gps.latitude < 85:
         # The fix's own timestamp, so dead reckoning starts from when it was measured.
-        self._fix = MapFix(gps.latitude, gps.longitude, bearing(gps), max(0.0, speed) if math.isfinite(speed) else math.nan, stamp / 1e9)
+        accuracy = float(getattr(gps, "bearingAccuracyDeg", 0.0))
+        self._fix = MapFix(gps.latitude, gps.longitude, bearing(gps), max(0.0, speed) if math.isfinite(speed) else math.nan, stamp / 1e9,
+                           accuracy if math.isfinite(accuracy) and accuracy > 0 else None)
         self._source = chosen[0]
     if self._fix is not None and now - self._fix.monotonic > max(5.0, fix_hold_seconds(self._source)):
       self._fix = None
@@ -1306,8 +1414,28 @@ class MapFeed:
     if self.sm.updated.get("mapdOut", False):
       out = self.sm["mapdOut"]
       self._road = (out.roadName or out.wayName) if self.sm.valid["mapdOut"] else ''
+      self._lanes = lanes_each_way(out) if self.sm.valid["mapdOut"] else 0
       self._road_at = now
     return self._road if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else ''
+
+  def road_name(self, now: float | None = None) -> str:
+    """The road mapd has the car on as of the last read(), '' when unknown or stale."""
+    now = time.monotonic() if now is None else now
+    return self._road if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else ''
+
+  def lanes(self, now: float | None = None) -> int:
+    """Lanes in the car's direction on the road mapd has the car on (OpenStreetMap's lanes tag), 0 when unknown."""
+    now = time.monotonic() if now is None else now
+    return self._lanes if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else 0
+
+
+def lanes_each_way(out) -> int:
+  """mapdOut's lane count for one direction: a one-way road's lanes are all the car's; a two-way road's are split
+  (a centre turn lane in an odd count goes to neither side). 0 when the road has no lanes tag."""
+  lanes = int(getattr(out, 'lanes', 0) or 0)
+  if not getattr(out, 'tileLoaded', True):
+    return 0
+  return lanes if getattr(out, 'oneWay', False) else lanes // 2
 
 
 

@@ -2,12 +2,15 @@ import math
 
 import numpy as np
 
-from opendbc.can import CANPacker
+from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus
 from opendbc.car.honda import hud_objects, lane_path
 from opendbc.car.honda.cluster_profile import CLUSTER_ADDRESSES, CLUSTER_KEY, cluster_supported, cluster_word
 from opendbc.car.honda.values import CAR, DBC
 from openpilot.cereal import messaging
+
+CAMERA_BUS = 2
+CAMERA_STALE_STEPS = 50  # card steps (0.5 s); the camera refreshes each slot every 0.2 s, so older objects are not forwarded
 
 
 def configure(cp, params, is_release, camera_fingerprint=None):
@@ -28,10 +31,26 @@ class CivicCluster:
     self.packer = CANPacker(dbc)
     self.fitter = lane_path.LanePathFitter()
     self.author = hud_objects.HudObjectAuthor()
+    # The camera's own HUD_OBJECTS stay on its bus once ours replace them, so its vehicles can still be forwarded
+    self.camera = CANParser(dbc, [("HUD_OBJECTS", 0)], CAMERA_BUS)
+    self.camera_objects = hud_objects.HudObjectTracker()
+    self.camera_age = CAMERA_STALE_STEPS + 1
     self.sample = None
     self.frame = 0
     self.dash = self.fitter.update(None, 0., 0.)
     self.lane_sample = None
+
+  def observe(self, can_packets):
+    """Reads the camera's vehicle slots from one card step's CAN, before update() packs the dash frames."""
+    self.camera.update(can_packets)
+    if len(self.camera.vl_all["HUD_OBJECTS"]["MUX"]):
+      self.camera_objects.update(self.camera)
+      self.camera_age = 0
+    else:
+      self.camera_age += 1
+
+  def camera_tracks(self):
+    return self.camera_objects.snapshot() if self.camera_age <= CAMERA_STALE_STEPS else None
 
   def update(self, cs, cc, now_ns):
     sample = messaging.recv_one_or_none(self.socket)
@@ -69,7 +88,7 @@ class CivicCluster:
       self.lane_sample = lane_sample
     mux = lane_path.MUX_CYCLE[(self.frame // 2) % len(lane_path.MUX_CYCLE)]
     frames = [lane_path.create_lane_path(self.packer, 0, self.dash.offsets, mux),
-              self.author.create(self.packer, 0, lead, None, mux, now_ns * 1e-9)]
+              self.author.create(self.packer, 0, lead, self.camera_tracks(), mux, now_ns * 1e-9)]
     if self.frame % 20 == 0:
       frames.append(lane_path.create_lkas_hud_2(self.packer, 0, (self.frame // 20 - 1) % 4,
                                                self.dash.reach, 0, self.dash.left_line, self.dash.right_line))
