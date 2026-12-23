@@ -50,11 +50,12 @@ export const PhoneScreenPage = {
     unauthorized: { type: Function, required: true } },
   data: () => ({ status: null, busy: false, error: "", timer: null, active: false, phoneKind: "" }),
   computed: {
-    stateLabel() { return STATES[this.status?.state] || "" },
+    hidden() { return this.status?.showScreen === false },
+    stateLabel() { return this.hidden && this.status.state === "active" ? "Connected, picture hidden" : STATES[this.status?.state] || "" },
     summary() {
       const s = this.status
-      if (!s?.enabled) return "Turn on to show your phone’s screen beside the driving view."
-      if (s.state === "active") return `Showing ${s.phone || "your phone"} with ${s.kind === "android" ? "Android Auto" : "CarPlay"}`
+      if (!s?.enabled) return "Turn on to use CarPlay or Android Auto with StarPilot."
+      if (s.state === "active") return `${this.hidden ? "Connected to" : "Showing"} ${s.phone || "your phone"} with ${s.kind === "android" ? "Android Auto" : "CarPlay"}`
       return s.message || this.stateLabel
     },
     selectedPhone() { return this.phones.find(phone => phone.address === this.status?.preferredPhone) },
@@ -113,8 +114,11 @@ export const PhoneScreenPage = {
         <section class="gx-card" aria-label="Phone Screen Settings" :aria-busy="busy || undefined">
           <div class="gx-section__header"><i class="bi bi-phone-landscape" aria-hidden="true"></i><span class="gx-section__title">Phone Screen</span><span v-if="status.enabled" class="gx-starport-pill" :class="chipTone" role="status">{{ stateLabel }}</span></div>
           <div class="gx-panel gx-stack">
-            <div class="gx-row gx-row--borderless"><div class="gx-row__info"><span class="gx-row__label">Display phone screen</span><span class="gx-row__desc">{{ summary }}</span></div>
-              <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Display phone screen" :checked="status.enabled" :disabled="busy" @change="save({ enabled: $event.target.checked })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
+            <div class="gx-row gx-row--borderless"><div class="gx-row__info"><span class="gx-row__label">Connect phone screen</span><span class="gx-row__desc">{{ summary }}</span></div>
+              <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Connect phone screen" :checked="status.enabled" :disabled="busy" @change="save({ enabled: $event.target.checked })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
+            <div v-if="status.enabled" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Show phone picture</span><span class="gx-row__desc">Turn off to keep the phone connected and give StarPilot the full screen. For the phone’s turn-by-turn in StarPilot, set <strong>Directions</strong> to <strong>Phone</strong> in Navigation.</span>
+              <div v-if="hidden" class="gx-row__links"><button type="button" class="gx-btn gx-btn--tonal" @click="go('/navigation')"><i class="bi bi-signpost-split" aria-hidden="true"></i> Navigation</button></div></div>
+              <label class="gx-switch"><input type="checkbox" role="switch" aria-label="Show phone picture" :checked="!hidden" :disabled="busy" @change="save({ showScreen: $event.target.checked })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
             <div v-if="status.enabled" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">This drive</span>
               <span class="gx-row__desc">Disconnect until the next drive, or reconnect here at any time.</span></div>
               <button type="button" class="gx-btn gx-btn--tonal" :disabled="busy" @click="save({ sessionPaused: !status.sessionPaused })">{{ status.sessionPaused ? 'Reconnect phone' : 'Disconnect phone' }}</button></div>
@@ -143,7 +147,7 @@ export const PhoneScreenPage = {
           <div class="gx-section__header"><i class="bi bi-house-lock" aria-hidden="true"></i><span class="gx-section__title">Car Only Phones</span></div>
           <div class="gx-panel gx-stack">
             <p class="gx-note">For a comma that stays powered. While the car is off, a car-only phone is not called for CarPlay or Android Auto, Bluetooth refuses it and the hotspot turns it away, so it stays on your home Wi-Fi. The hotspot learns each phone the first time it connects. <span v-if="carNote">{{ carNote }}</span></p>
-            <p v-if="!status.enabled" class="gx-note">Turn on <strong>Display phone screen</strong> to see your paired phones.</p>
+            <p v-if="!status.enabled" class="gx-note">Turn on <strong>Connect phone screen</strong> to see your paired phones.</p>
             <p v-else-if="!phones.length" class="gx-note">No paired phones yet. Pair one in <strong>Bluetooth</strong>.</p>
             <div v-for="phone in phones" :key="phone.address" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">{{ phone.name }}</span><span class="gx-row__desc">{{ phone.kind === 'iphone' ? 'iPhone' : 'Android' }} · Connect only while the car is on</span></div>
               <label class="gx-switch"><input type="checkbox" role="switch" :aria-label="'Car only: ' + phone.name" :checked="phone.carOnly" :disabled="busy" @change="save({ carOnly: { address: phone.address, on: $event.target.checked } })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label></div>
@@ -165,7 +169,7 @@ export const PhoneScreenPage = {
             <nav class="gx-settings-tabs" aria-label="Phone type">
               <button v-for="option in [['carplay', 'iPhone', 'bi-apple'], ['android', 'Android', 'bi-android2']]" :key="option[0]" type="button" class="gx-chip" :aria-pressed="kind === option[0]" @click="phoneKind = option[0]"><i :class="'bi ' + option[2]" aria-hidden="true"></i> {{ option[1] }}</button>
             </nav>
-            <p v-if="!status.enabled" class="gx-note">Turn on <strong>Display phone screen</strong> above and these steps tick themselves off as you go.</p>
+            <p v-if="!status.enabled" class="gx-note">Turn on <strong>Connect phone screen</strong> above and these steps tick themselves off as you go.</p>
             <ol class="gx-steps gx-steps--compact" :aria-label="kind === 'android' ? 'Android Auto setup' : 'CarPlay setup'">
               <li v-for="(step, index) in steps" :key="kind + step.id" class="gx-step-card" :class="{ 'gx-step--done': step.progress === 'done' }" :aria-current="step.progress === 'current' ? 'step' : undefined">
                 <div class="gx-step-card__head">

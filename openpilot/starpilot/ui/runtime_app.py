@@ -498,7 +498,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
 
     from openpilot.starpilot.controllers.selfie import SelfieCapture, authority as selfie_authority
     from openpilot.starpilot.controllers.wheel_actions import cp_fingerprint, eligible
-    from openpilot.starpilot.favorites.actions import PHONE_SCREEN, SELFIE
+    from openpilot.starpilot.favorites.actions import PHONE_PICTURE, PHONE_SCREEN, SELFIE
     from openpilot.starpilot.system.phone_projection import settings as phone_settings
     if not hasattr(self, 'selfie_capture'):
       self.selfie_capture = SelfieCapture()
@@ -521,6 +521,18 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     actions[PHONE_SCREEN] = FavoriteAction(PHONE_SCREEN, "Phone Screen", kind="toggle", state_label="Off" if paused or not phone_enabled else "On",
       available=available and phone_enabled, reason="Enable Phone Screen in Galaxy first" if not phone_enabled else "",
       token=repr((drive, phone_enabled, paused)), invoke=toggle_phone_screen)
+    picture = phone_enabled and phone_settings.load().show_screen
+    def toggle_phone_picture():
+      def save():
+        try:
+          return phone_settings.enabled() and bool(phone_settings.update(show_screen=not picture))
+        except OSError:
+          return False
+      return guarded(save)
+    connected = phone_enabled and not paused
+    actions[PHONE_PICTURE] = FavoriteAction(PHONE_PICTURE, "Show Phone Picture", kind="toggle", state_label="On" if connected and picture else "Off",
+      available=available and connected, reason="" if connected else "Turn on Phone Screen first",
+      token=repr((drive, connected, picture)), invoke=toggle_phone_picture)
     actions[SCREEN_OFF] = FavoriteAction(SCREEN_OFF, "Toggle Screen Off", kind="toggle",
       state_label="Off" if device.awake else "On", available=available,
       reason="Onroad only" if not available else "", token=repr((drive, available, device.awake)),
@@ -1954,16 +1966,21 @@ class StarMainLayout(MainLayout):
     description = "Show your phone's screen (CarPlay or Android Auto) beside the driving view. Set it up in Galaxy: StarPort, then Phone Screen."
     enabled = toggle_item("Phone Screen", description, initial_state=projection.load().enabled,
                           callback=lambda state: save(enabled=state))
+    picture = toggle_item("Show Phone Picture", "Off keeps your phone connected and gives StarPilot the full screen. " +
+                          "For the phone's directions, set Directions to Phone in Galaxy's Navigation page.",
+                          initial_state=projection.load().show_screen, callback=lambda state: save(show_screen=state))
     side = multiple_button_item("Phone Screen Side", "Which half of the screen the phone uses.", ["Left", "Right"],
                                 projection.SIDES.index(projection.load().side),
                                 callback=lambda index: save(side=projection.SIDES[index]))
     device_panel._scroller.add_widget(enabled)
+    device_panel._scroller.add_widget(picture)
     device_panel._scroller.add_widget(side)
     native_show = device_panel.show_event
 
     def show_event():
       current = projection.load()
       enabled.action_item.set_state(current.enabled)
+      picture.action_item.set_state(current.show_screen)
       side.action_item.set_selected_button(projection.SIDES.index(current.side))
       native_show()
     device_panel.show_event = show_event

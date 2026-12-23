@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 from openpilot.starpilot.system.carplay.airplay.session import open_audio_packet
 from openpilot.starpilot.system.phone_projection import settings
-from openpilot.starpilot.system.phone_projection.car_split import car_layout, car_split
+from openpilot.starpilot.system.phone_projection.car_split import car_layout, car_split, publish_target
 from openpilot.starpilot.system.phone_projection.decoder import FrameLayout, access_units
 from openpilot.starpilot.system.phone_projection.ipc import StatusReader, Touch, TouchReceiver, TouchSender, read_target, write_status, write_target
 from openpilot.starpilot.system.phone_projection.layout import (Rect, android_crop, android_density, android_margins, android_mode,
@@ -733,3 +733,80 @@ def test_carplay_duck_commands_and_notification_music_level(monkeypatch, tmp_pat
   finally:
     output.close()
   assert output.music_gain(time.monotonic()) == 1.0
+
+
+def test_hidden_phone_keeps_its_size_published_so_projectiond_never_restarts(tmp_path):
+  geometry, path = projection_geometry(1280, 720), tmp_path / "target.json"
+  (tmp_path / "settings.json").write_text('{"side": "left"}')
+  assert settings.load(tmp_path).show_screen  # saved before the option existed
+  shown = settings.update(tmp_path, enabled=True)
+  hidden = settings.update(tmp_path, show_screen=False)
+  assert not settings.load(tmp_path).show_screen and hidden.enabled
+  assert car_split(geometry, settings=shown) is not None and car_split(geometry, settings=hidden) is None
+  target = car_layout(geometry, "left").target
+  publish_target(geometry, settings=hidden, path=path)
+  assert read_target(path) == target
+  os.utime(path, (1, 1))
+  assert read_target(path) is None
+  publish_target(geometry, settings=hidden, path=path)
+  assert read_target(path) == target
+  path.unlink()
+  publish_target(geometry, settings=settings.Settings(enabled=False), path=path)
+  assert not path.exists()
+
+
+def test_hidden_phone_gives_the_whole_screen_back_at_once():
+  from unittest.mock import Mock
+  from openpilot.starpilot.system.phone_projection.view import PhoneView
+  status = {"state": "active", "side": "right", "shown": True}
+  phone = PhoneView(status=Mock(read=lambda: status), sender=Mock())
+  screen = Rect(0, 0, 2160, 1080)
+  assert phone.split(screen) is not None
+  phone.pressed.add(0)
+  status["shown"] = False
+  assert phone.split(screen) is None and phone.shown_at is None and not phone.pressed
+  status["shown"] = True
+  assert phone.split(screen) is not None
+
+
+def test_hidden_phone_still_reports_an_active_session():
+  from types import SimpleNamespace
+  from openpilot.starpilot.system.phone_projection.daemon import build_status
+  runner = SimpleNamespace(kind="carplay", status=lambda: {"state": "active", "message": "", "phone": "iPhone"}, problem=lambda: "", frames=lambda: 0)
+  status = build_status(settings.Settings(enabled=True, show_screen=False), (960, 1080), {"carplay": runner}, runner)
+  assert status["state"] == "active" and status["shown"] is False
+
+
+def test_hidden_video_skips_the_decoder_and_restarts_from_a_keyframe():
+  publisher = VideoPublisher({0: FakeDecoder.layout}, server_factory=FakeServer)
+  asked = []
+  from unittest.mock import Mock
+  factory = Mock(side_effect=lambda *a, **k: FakeDecoder(*a))
+  pipe = VideoPipe(publisher, 0, 4, 2, decoder_factory=factory, request_keyframe=lambda: asked.append(1),
+                   log=lambda m: None, shown=False)
+  try:
+    pipe.config(b"\0\0\0\x01\x67s")
+    pipe.submit(b"\0\0\0\x01\x65i")
+    assert pipe.queue.empty() and pipe.pushed == 0 and not asked
+    pipe.show(True)
+    assert asked == [1]  # without waiting for a picture: a still phone screen sends none
+    pipe.submit(b"\0\0\0\x01\x41p")
+    assert pipe.pushed == 0
+    pipe.submit(b"\0\0\0\x01\x65i")
+    assert _wait(lambda: pipe.published == 1)
+    pipe.show(True)
+    assert asked == [1]
+  finally:
+    pipe.close()
+
+
+def test_hiding_lifts_every_finger_and_drops_late_touches():
+  from types import SimpleNamespace
+  from openpilot.starpilot.system.phone_projection.daemon import route_touches
+  sent, pictures = [], []
+  runner = SimpleNamespace(touch=lambda touches: sent.extend(t.kind for t in touches), show_picture=pictures.append)
+  down = Touch("down", 0, 0.5, 0.5)
+  route_touches(runner, [down], shown=True, show=True)
+  route_touches(runner, [down], shown=True, show=False)
+  route_touches(runner, [down], shown=False, show=False)
+  assert sent == ["down", "down", "cancel"] and pictures == [True, False, False]

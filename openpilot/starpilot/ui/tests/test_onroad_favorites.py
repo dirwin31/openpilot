@@ -376,7 +376,7 @@ class TestOnroadFavorites(unittest.TestCase):
   def test_phone_screen_action_pauses_and_resumes_only_while_enabled(self):
     from unittest.mock import patch
     from openpilot.starpilot.ui import runtime_app
-    from openpilot.starpilot.favorites.actions import PHONE_SCREEN
+    from openpilot.starpilot.favorites.actions import PHONE_PICTURE, PHONE_SCREEN
     from openpilot.starpilot.system.phone_projection import settings as phone_settings
     session = runtime_app.StarShellSession.__new__(runtime_app.StarShellSession)
     self.enterContext(patch.object(session, 'selected', 'star', create=True))
@@ -389,12 +389,20 @@ class TestOnroadFavorites(unittest.TestCase):
     flags = {'enabled': True, 'paused': False}
     self.enterContext(patch.object(phone_settings, 'enabled', lambda: flags['enabled']))
     self.enterContext(patch.object(phone_settings, 'session_paused', lambda: flags['paused']))
+    picture = {'show_screen': True}
+    self.enterContext(patch.object(phone_settings, 'load', lambda: phone_settings.Settings(show_screen=picture['show_screen'])))
+    self.enterContext(patch.object(phone_settings, 'update', lambda **changes: picture.update(changes) or True))
     self.enterContext(patch.object(phone_settings, 'set_session_paused', lambda paused: flags.update(paused=paused) or True))
     with patch.object(runtime_app, 'ui_state', native):
+      hide = session.native_favorite_actions(Mock(), Mock())[PHONE_PICTURE]
+      assert hide.available and hide.state_label == 'On' and hide.invoke()
+      assert not picture['show_screen'] and not flags['paused']  # hidden, still connected
+      assert session.native_favorite_actions(Mock(), Mock())[PHONE_PICTURE].state_label == 'Off'
       action = session.native_favorite_actions(Mock(), Mock())[PHONE_SCREEN]
       assert action.available and action.state_label == 'On'
       assert action.invoke() and flags['paused']
       paused = session.native_favorite_actions(Mock(), Mock())[PHONE_SCREEN]
+      assert not session.native_favorite_actions(Mock(), Mock())[PHONE_PICTURE].available
       assert paused.state_label == 'Off' and paused.token != action.token
       assert paused.invoke() and not flags['paused']
       flags['enabled'] = False

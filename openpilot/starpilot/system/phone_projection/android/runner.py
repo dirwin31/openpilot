@@ -217,7 +217,8 @@ class AndroidAutoRunner:
     with self.lock:
       if self.pipe is None:
         width, height = android_mode(self.ctx.panel)[1]
-        self.pipe = VideoPipe(self.ctx.publisher, ANDROID_STREAM, width, height, request_keyframe=self._keyframe, log=self.ctx.log)
+        self.pipe = VideoPipe(self.ctx.publisher, ANDROID_STREAM, width, height, request_keyframe=self._keyframe, log=self.ctx.log,
+                              shown=self.ctx.settings().show_screen)
     self.ctx.audio.request(self.ctx.settings().audio == "music")
     self._set("active", f"{self.phone or 'Android phone'} connected")
 
@@ -343,6 +344,11 @@ class AndroidAutoRunner:
       else:
         contacts = [(*px(x, y), s) for s, (x, y) in before.items() if s != slot] + [(*px(touch.x, touch.y), slot)]
         session.send_touch(TOUCH_UP if not after else POINTER_UP, contacts, len(contacts) - 1)
+
+  def show_picture(self, shown: bool) -> None:
+    pipe = self.pipe
+    if pipe is not None:
+      pipe.show(shown)
 
   def frames(self) -> int:
     pipe = self.pipe

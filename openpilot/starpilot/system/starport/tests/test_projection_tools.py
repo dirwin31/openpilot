@@ -63,6 +63,8 @@ def test_phone_screen_page_sends_the_web_payloads():
   assert tools.phone_write(PHONE, "preferredPhone", "iPhone") == \
     ("/api/phone-projection", {"preferredPhone": {"kind": "iphone", "address": "C0:2C:5C:34:CB:DD"}})
   assert tools.phone_write(PHONE, "preferredPhone", "None") == ("/api/phone-projection", {"preferredPhone": None})
+  assert rows["showScreen"]["value"] == "On"
+  assert tools.phone_write(PHONE, "showScreen", "Off") == ("/api/phone-projection", {"showScreen": False})
   assert tools.phone_write(PHONE, "audio", "Phone") == ("/api/phone-projection", {"audio": "phone"})
   assert not rows_by_key(tools.phone_rows({**PHONE, "enabled": False}))["side"]["available"]
 

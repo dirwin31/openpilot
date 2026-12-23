@@ -10,7 +10,7 @@ and it can be read back without stalling the renderer.
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, suppress
 import gc
 import json
 import math
@@ -201,15 +201,13 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     from openpilot.starpilot.system.starport.identity import certificate_days_left
     render_layer = saved_render_layer(ui_state.params)
     from openpilot.starpilot.system.starport.projection_layout_runtime import ProjectionLayoutWatcher, comma_display_seed, split_display_seed
-    from openpilot.starpilot.system.phone_projection.car_split import RELOAD_PHONE_LAYOUT, car_split
+    from openpilot.starpilot.system.phone_projection.car_split import RELOAD_PHONE_LAYOUT, car_split, publish_target
     phone_split = car_split(geometry, (request.left, request.top))
+    try:
+      publish_target(geometry, (request.left, request.top))
+    except OSError as error:
+      print(f"car view could not publish the phone size: {error}", flush=True)
     if phone_split:
-      from openpilot.starpilot.system.phone_projection import ipc as projection_ipc
-      try:
-        if projection_ipc.read_target() != phone_split.target:
-          projection_ipc.write_target(phone_split.target)
-      except OSError as error:
-        print(f"car view could not publish the phone size: {error}", flush=True)
       print(f"car view phone half: {phone_split.phone}", flush=True)
     from openpilot.starpilot.system.phone_projection.car_split import car_layout
     canvas = geometry.logical_width, geometry.logical_height
@@ -451,9 +449,10 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         if car_split(geometry, (request.left, request.top)) != phone_split:
           return RELOAD_PHONE_LAYOUT  # rebuild with the full or split layout and its matching touch coordinates
       placement.maintain(now)  # once a second: pins graphics-driver threads, re-pins after power saving
-      if phone_split and now - target_touched > 5.0:
-        target_touched = now  # keeps the phone size alive while the car shows its own screens too
-        projection_ipc.touch_target()
+      if now - target_touched > 5.0:
+        target_touched = now  # keeps the phone size alive while the car shows its own screens or hides the phone
+        with suppress(OSError):
+          publish_target(geometry, (request.left, request.top))
       with guard:
         pending = producer.pending_request(now)
         if refresh and pending != request:

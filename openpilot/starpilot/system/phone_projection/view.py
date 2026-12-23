@@ -154,6 +154,10 @@ class PhoneView:
   def split(self, rect: Rect) -> tuple[Rect, Rect] | None:
     """(comma rect, phone rect) while a phone is showing, else None and the comma keeps the whole screen."""
     self.refresh()
+    if self.status.get("shown") is False:  # connected but hidden: no reconnect hold, and the next show slides in
+      self.shown_at = None
+      self.pressed.clear()  # projectiond lifts these on the phone
+      return None
     now = time.monotonic()
     if self.status.get("state") == "active":
       if self.shown_at is None:

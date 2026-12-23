@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from openpilot.starpilot.system.phone_projection import settings as projection_settings
+from openpilot.starpilot.system.phone_projection import ipc, settings as projection_settings
 from openpilot.starpilot.system.phone_projection.layout import Rect
 
 
@@ -77,9 +77,25 @@ def car_layout(geometry, side: str, origin: tuple[int, int] = (0, 0)) -> CarSpli
   return CarSplit(comma, Rect(x0, y0, phone_w, y1 - y0), geometry.logical_width, geometry.logical_height, scale, left, top, side)
 
 
-def car_split(geometry, origin: tuple[int, int] = (0, 0), settings: projection_settings.Settings | None = None) -> CarSplit | None:
-  """The split for this car geometry, or None while phone projection is off."""
-  settings = settings or projection_settings.load()
+def _connected_split(geometry, origin: tuple[int, int], settings: projection_settings.Settings) -> CarSplit | None:
   if not settings.enabled or projection_settings.session_paused():
     return None
   return car_layout(geometry, settings.side, origin)
+
+
+def car_split(geometry, origin: tuple[int, int] = (0, 0), settings: projection_settings.Settings | None = None) -> CarSplit | None:
+  """The split for this car geometry, or None while phone projection is off or its picture is hidden."""
+  settings = settings or projection_settings.load()
+  return _connected_split(geometry, origin, settings) if settings.show_screen else None
+
+
+def publish_target(geometry, origin: tuple[int, int] = (0, 0), settings: projection_settings.Settings | None = None,
+                   path=ipc.TARGET_PATH) -> None:
+  """Keep the phone's size fresh for projectiond, hidden or not: a size that expires restarts it and drops the phone."""
+  split = _connected_split(geometry, origin, settings or projection_settings.load())
+  if split is None:
+    return
+  if ipc.read_target(path) == split.target:
+    ipc.touch_target(path)
+  else:
+    ipc.write_target(split.target, path)

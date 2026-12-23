@@ -288,7 +288,8 @@ class CarPlayRunner:
     with self.lock:
       if self.pipe is None:
         width, height = carplay_size(self.ctx.panel)
-        self.pipe = VideoPipe(self.ctx.publisher, CARPLAY_STREAM, width, height, request_keyframe=self._keyframe, log=self.ctx.log)
+        self.pipe = VideoPipe(self.ctx.publisher, CARPLAY_STREAM, width, height, request_keyframe=self._keyframe, log=self.ctx.log,
+                              shown=self.ctx.settings().show_screen)
       self.pipe.config(avcc_to_annexb(data))
 
   def on_video_frame(self, data: bytes) -> None:
@@ -458,6 +459,11 @@ class CarPlayRunner:
       slot, down = result
       contacts = [(s, x * width, y * height, True) for s, (x, y) in self.touches.active().items() if s != slot]
       session.send_touch(contacts + [(slot, touch.x * width, touch.y * height, down)])
+
+  def show_picture(self, shown: bool) -> None:
+    pipe = self.pipe
+    if pipe is not None:
+      pipe.show(shown)
 
   def frames(self) -> int:
     pipe = self.pipe

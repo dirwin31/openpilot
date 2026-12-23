@@ -167,7 +167,9 @@ def phone_rows(status: dict) -> list[dict]:
   enabled = bool(status.get("enabled"))
   phones = _phones(status)
   preferred = next((name for name, p in phones.items() if p and p["address"] == status.get("preferredPhone")), "None")
-  rows = [switch("enabled", "Phone Screen", enabled, reason="Shows CarPlay or Android Auto from your phone."),
+  rows = [switch("enabled", "Phone Screen", enabled, reason="Connects CarPlay or Android Auto from your phone."),
+          switch("showScreen", "Show phone picture", status.get("showScreen", True), available=enabled,
+                 reason="Off keeps the phone connected. For its directions, turn on Use phone navigation."),
           select("preferredPhone", "Phone", preferred, list(phones), available=enabled, picker=True),
           select("side", "Side", SIDES.get(status.get("side"), "Left"), [SIDES[s] for s in status.get("sides", SIDES) if s in SIDES],
                  available=enabled),
@@ -180,7 +182,7 @@ def phone_rows(status: dict) -> list[dict]:
 
 
 def phone_write(status: dict, key: str, value) -> tuple[str, dict]:
-  if key in ("enabled", "onroadDisconnect"):
+  if key in ("enabled", "showScreen", "onroadDisconnect"):
     return "/api/phone-projection", {key: _on(value)}
   if key == "preferredPhone":
     phones = _phones(status)

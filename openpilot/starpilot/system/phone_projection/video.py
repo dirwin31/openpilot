@@ -66,7 +66,8 @@ class VideoPipe:
 
   def __init__(self, publisher: VideoPublisher, stream: int, width: int, height: int, *, hevc: bool = False,
                decoder_factory: Callable[..., HardwareDecoder] = HardwareDecoder, request_keyframe: Callable[[], None] | None = None,
-               log: Callable[[str], None] = print):
+               log: Callable[[str], None] = print, shown: bool = True):
+    self.shown = shown
     self.publisher, self.stream, self.width, self.height, self.hevc = publisher, stream, width, height, hevc
     self.decoder_factory, self.request_keyframe, self.log = decoder_factory, request_keyframe, log
     self.queue: queue.Queue[bytes | None] = queue.Queue()
@@ -86,7 +87,22 @@ class VideoPipe:
     """Parameter sets ride with the next picture, the way the decoder expects them."""
     self.pending_config = self.last_config = annexb
 
+  def show(self, shown: bool) -> None:
+    """Hidden, pictures are dropped before the decoder; shown again, it starts from a new keyframe."""
+    if shown == self.shown:
+      return
+    if not shown:
+      self.shown = False
+      return
+    self.awaiting_keyframe = False  # a wait from before it was hidden would give up at once
+    try:
+      self._wait_for_keyframe("shown again")
+    finally:
+      self.shown = True
+
   def submit(self, access_unit: bytes) -> None:
+    if not self.shown:
+      return
     if self.pending_config:
       access_unit, self.pending_config = self.pending_config + access_unit, b""
     if self.queue.qsize() >= QUEUE_LIMIT:

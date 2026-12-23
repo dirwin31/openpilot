@@ -22,7 +22,7 @@ from openpilot.starpilot.system.phone_projection.runtime import Context
 from openpilot.starpilot.system.phone_projection.video import ANDROID_STREAM, CARPLAY_STREAM, VideoPublisher
 
 STATUS_INTERVAL = 1.0
-SETTINGS_INTERVAL = 2.0
+SETTINGS_INTERVAL = 0.5  # the show/hide toggle should feel immediate
 SHUTDOWN_TIMEOUT = 5.0
 
 
@@ -58,6 +58,15 @@ def forward_input(send, *args) -> None:
     log(f"phone input not sent: {type(error).__name__}: {error}")
 
 
+def route_touches(active, pending: list, shown: bool, show: bool) -> None:
+  """Forward touches while the picture shows. Hiding lifts every finger, and touches the screens still send are dropped."""
+  if pending and shown:
+    forward_input(active.touch, pending)
+  if shown and not show:
+    forward_input(active.touch, [ipc.Touch("cancel", 0, 0, 0)])
+  forward_input(active.show_picture, show)
+
+
 def ensure_audio_libraries() -> None:
   """The music server's client library ships in the Spotify bundle; load it like the music relays do."""
   library = str(music_library_dir())
@@ -88,7 +97,7 @@ class SettingsCache:
 
 
 def build_status(settings, panel, runners, active) -> dict:
-  status = {"enabled": settings.enabled, "side": settings.side, "audio": settings.audio, "panel": list(panel),
+  status = {"enabled": settings.enabled, "shown": settings.show_screen, "side": settings.side, "audio": settings.audio, "panel": list(panel),
             "kind": "", "state": "waiting", "message": "", "phone": ""}
   carplay, android = runners.get("carplay"), runners.get("android")
   for runner in (carplay, android):
@@ -147,6 +156,7 @@ def main() -> int:
   log(f"projectiond started panel={panel[0]}x{panel[1]} side={settings().side} audio={settings().audio}")
   last_status = 0.0
   active = None
+  shown = settings().show_screen
 
   def media(action: str) -> None:
     control = getattr(active, "media", None)
@@ -163,8 +173,13 @@ def main() -> int:
       active = next((r for r in runners.values() if r.active), None)
       ctx.showing = active.kind if active is not None else ""
       pending = touches.drain(replay_picture, media)
-      if pending and active is not None:
-        forward_input(active.touch, pending)
+      show = settings().show_screen
+      if active is not None:
+        route_touches(active, pending, shown, show)
+      if show != shown:
+        shown = show
+        last_status = 0.0  # tell the screens now
+        log(f"phone picture {'shown' if shown else 'hidden'}")
       now = time.monotonic()
       if now - last_status >= STATUS_INTERVAL:
         last_status = now

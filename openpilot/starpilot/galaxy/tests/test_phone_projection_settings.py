@@ -232,3 +232,12 @@ def test_audio_route_reports_music_source_write_failure(tmp_path, monkeypatch):
   monkeypatch.setattr(preferences, "save", fail)
   with pytest.raises(OSError, match="source write failed"):
     phone_projection.save({"audio": "music"}, root=tmp_path / "pp", music_layout=Layout(tmp_path / "soloist"))
+
+
+def test_phone_picture_hides_without_disconnecting(tmp_path):
+  phone_projection.save({"enabled": True}, root=tmp_path)
+  assert phone_projection.snapshot(Reader({}), root=tmp_path)["showScreen"]
+  value = phone_projection.save({"showScreen": False}, root=tmp_path)
+  assert value["enabled"] and not value["showScreen"] and not value["sessionPaused"]
+  with pytest.raises(ValueError):
+    phone_projection.save({"showScreen": "off"}, root=tmp_path)

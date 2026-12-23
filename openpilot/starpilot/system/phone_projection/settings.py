@@ -22,6 +22,7 @@ class Settings:
   iphone: str = ""    # preferred iPhone Bluetooth address; empty picks any paired iPhone
   android: str = ""   # preferred Android phone; empty accepts any paired phone
   car_only: tuple[str, ...] = ()  # phones the comma leaves alone while the car is off
+  show_screen: bool = True  # off: the phone stays connected (directions, music) and StarPilot keeps the whole screen
 
   onroad_disconnect: bool = False
   preferred_kind: str = ""
@@ -64,7 +65,8 @@ def validate(values: dict) -> Settings:
   return Settings(enabled=bool(values.get("enabled", False)), side=side if side in SIDES else "right",
                   audio=audio if audio in AUDIO_ROUTES else "phone", iphone=iphone if preferred == "iphone" else "",
                   preferred_kind=preferred, android=android if preferred == "android" else "",
-                  car_only=tuple(car_only), onroad_disconnect=values.get("onroad_disconnect") is True)
+                  car_only=tuple(car_only), onroad_disconnect=values.get("onroad_disconnect") is True,
+                  show_screen=values.get("show_screen") is not False)
 
 
 def load(root: Path = ROOT) -> Settings:
