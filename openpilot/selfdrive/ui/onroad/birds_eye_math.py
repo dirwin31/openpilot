@@ -461,6 +461,34 @@ def smooth(previous: np.ndarray | None, current: np.ndarray, alpha: float) -> np
   return out
 
 
+def turns_off(points: np.ndarray) -> bool:
+  """Whether a path (N, 2) turns so far that its lateral offset per forward distance (resample_line) loses part of
+  it: a stretch steeper than TURN_SLOPE, or doubling back."""
+  d = np.diff(points, axis=0)
+  steep = np.abs(d[:, 1]) > TURN_SLOPE * d[:, 0]
+  return float(np.hypot(d[steep, 0], d[steep, 1]).sum()) > TURN_MIN_M
+
+
+def path_along(points: np.ndarray, start: float, end: float) -> tuple[np.ndarray, np.ndarray] | None:
+  """(distances, (M, 2) rows) every PATH_STEP metres along a path from `start`, to where it passes `end` metres
+  ahead of the car or to its own end (at most MAX_PATH_M); None when nothing is left."""
+  s = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(points, axis=0).T))))
+  keep = np.concatenate(([True], np.diff(s) > 1e-4))
+  points, s = points[keep], s[keep]
+  past = np.flatnonzero(points[:, 0] > end)
+  stop = min(float(s[-1]), MAX_PATH_M)
+  if past.size:
+    i = past[0]
+    if i == 0:
+      return None
+    x0, x1 = points[i - 1:i + 1, 0]
+    stop = min(stop, float(s[i - 1] + (s[i] - s[i - 1]) * (end - x0) / (x1 - x0)))
+  if stop - start < 0.1:
+    return None
+  rows = np.append(np.arange(start, stop - 1e-3, PATH_STEP), stop)
+  return rows, np.stack([np.interp(rows, s, points[:, k]) for k in (0, 1)], axis=1)
+
+
 # ---- strip drawing ------------------------------------------------------------------------------
 
 def strip_points(left: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -657,6 +685,11 @@ def closing_speed_label(v_rel: float, metric: bool = True, minimum: float = 0.5)
   value = round(v_rel * (KPH_PER_MPS if metric else MPH_PER_MPS))
   return f"{value:+d} {'km/h' if metric else 'mph'}"
 
+
+TURN_SLOPE = 1.5   # metres sideways per metre ahead: a path steeper than this is drawn along its own points
+TURN_MIN_M = 2.0   # m: ... once this much of it is (a stopped car's path is noise)
+PATH_STEP = 0.75   # m between the rows of a path drawn that way
+MAX_PATH_M = 100.0
 
 CURVE_MARK = 0.01  # 1/m: path points tighter than this get a brighter outer edge
 

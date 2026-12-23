@@ -331,6 +331,8 @@ MAP_JUMP_AGREE_M = 1.5         # ... within this of itself ...
 MAP_JUMP_CONFIRM_S = 1.0       # ... for this long
 SLAB_MARGIN = 0.3              # m: the car's map-colored road reaches this far past its ego lane lines
 MAP_LANE_ROOM, MAP_LANE_KEEP_ROOM = 0.75, 0.45  # lane widths of room before the edge: to add a map lane, to keep it
+SLAB_MAX_WIDTH = 6.5           # m: lane lines further apart than this are not one lane: no highlight there
+SLAB_TURN_SLOPE = 0.35         # a path leaving the lane at more than this (20 degrees) is a turn, not a lane change
 SLAB_EASE = 0.3                # its sides move this share of the way to each new model frame's
 GPU_MAP_ALIGN_RATE = 0.3      # per frame: the GPU map's road catches up with the car within a few frames
 MAP_NEAR, MAP_NEAR_STEP = 80.0, 20.0  # m: segments considered when lining the map up, and how often they're re-picked
@@ -445,6 +447,7 @@ class CurveMark:
 class BirdsEyeScene:
   grid: np.ndarray = field(default_factory=lambda: bem.sample_grid())
   path: np.ndarray | None = None          # lateral offset per grid point, NaN where absent
+  path_points: np.ndarray | None = None   # the model's own (N, 2) path points: a sharp turn has no offset per distance
   path_accel: np.ndarray | None = None
   plan_accel: np.ndarray | None = None    # longitudinalPlan accels on the grid: what the planner will command
   stop_d: float | None = None             # where the model plans to stop (camera frame x), once it has persisted
@@ -512,6 +515,14 @@ def model_lines(model, grid):
   probs = np.nan_to_num(_floats(model.laneLineProbs)[:4])
   stds = _floats(model.roadEdgeStds)[:2]
   return path, path_accel, lanes, _padded(probs, 4), edges, _padded(stds, 2, 1.0)
+
+
+def _path_points(model) -> np.ndarray | None:
+  """The model's path as (N, 2) car-frame points, None when there are too few or any is not finite."""
+  x, y = _floats(model.position.x), _floats(model.position.y)
+  n = min(x.size, y.size)
+  points = np.stack((x[:n], y[:n]), axis=1).astype(np.float64)
+  return points if n >= 2 and np.isfinite(points).all() else None
 
 
 def _line_ystd(line, grid) -> np.ndarray | None:
@@ -1683,6 +1694,8 @@ class BirdsEyeRenderer(Widget):
     if model is not None:
       path, accel, lanes, probs, edges, stds = model_lines(model, scene.grid)
       scene.path = bem.smooth(scene.path, path, SMOOTHING) if scene.valid else path
+      points = _path_points(model)
+      scene.path_points = bem.smooth(scene.path_points, points, SMOOTHING) if scene.valid and points is not None else points
       scene.path_accel = accel
       scene.lanes = [bem.smooth(old, new, SMOOTHING) for old, new in zip(scene.lanes, lanes, strict=False)] \
         if scene.valid and len(scene.lanes) == len(lanes) else lanes
@@ -2473,7 +2486,7 @@ class BirdsEyeRenderer(Widget):
     self._map_lane_count = self._map_lanes()
     style = self.road_style
     arrays = (scene.grid, *scene.lanes, *scene.edges, scene.lane_probs, scene.lane_stds, scene.edge_stds,
-              *scene.lane_ystds, *scene.edge_ystds)
+              *scene.lane_ystds, *scene.edge_ystds, scene.path_points)
     fill = self._own_road_fill()
     map_edges = self._map_vis >= 0.5 and self._map_matched
     key = (reference.key, self.opacity, self.road_fill, style.get('laneLines'), tuple(map(id, arrays)), reach,
@@ -2495,7 +2508,7 @@ class BirdsEyeRenderer(Widget):
   def _road_pair(self, scene, fill=(ROAD, 215), map_edges: bool = False) -> list:
     """Bounds of the model road fill. Over a matched map road, the fill is limited to the ego lane highlight."""
     if map_edges or not self.road_fill:
-      return self._steady_lane_pair(scene) if fill != (ROAD, 215) else []
+      return self._lane_until_turn(scene, self._steady_lane_pair(scene)) if fill != (ROAD, 215) else []
     if len(scene.edges) == 2:
       return list(zip(scene.edges, self._ystds(scene.edge_ystds, 2), strict=True))
     lanes = self._ystds(scene.lane_ystds, 4)
@@ -2529,6 +2542,32 @@ class BirdsEyeRenderer(Widget):
       sides = [np.where(np.isfinite(h) & np.isfinite(s), h + (s - h) * SLAB_EASE, s) for h, s in zip(held, sides, strict=True)]
     self._slab_sides = sides
     return [(sides[0], pair[0][1]), (sides[1], pair[1][1])]
+
+  @staticmethod
+  def _lane_until_turn(scene, pair) -> list:
+    """The highlighted lane, ended where the car's path turns out of it and where its lines are too far apart to be a
+    lane. In a junction the model's lines run straight on or fan out, and the highlight stood across the turn."""
+    if len(pair) != 2:
+      return pair
+    (a, a_std), (b, b_std) = pair
+    grid, gone = scene.grid, b - a > SLAB_MAX_WIDTH
+    points, ok = scene.path_points, np.isfinite(a) & np.isfinite(b)
+    if points is not None and np.count_nonzero(ok) >= 2:
+      x, y = points.T
+      outside = (y < np.interp(x, grid[ok], a[ok])) | (y > np.interp(x, grid[ok], b[ok]))
+      d = np.diff(points, axis=0)
+      turning = np.flatnonzero(outside[1:] & (np.abs(d[:, 1]) > SLAB_TURN_SLOPE * d[:, 0]) & (np.abs(d).max(axis=1) > 0.05))
+      if turning.size:
+        gone |= grid >= max(float(x[turning[0] + 1]), EGO_FRONT)
+    if not gone.any():
+      return pair
+    # Kept: the unbroken stretch the car stands on.
+    out, ahead = np.flatnonzero(gone), int(np.searchsorted(grid, 0.0))
+    first = int(np.searchsorted(out, ahead))
+    a = a.copy()
+    a[:out[first - 1] + 1 if first else 0] = np.nan
+    a[out[first] if first < out.size else a.size:] = np.nan
+    return [(a, a_std), (b, b_std)]
 
   @staticmethod
   def _ystds(ystds, n) -> list:
@@ -2770,7 +2809,7 @@ class BirdsEyeRenderer(Widget):
     build = lambda: self._build_path(scene, reference, end)  # noqa: E731
     if scene.engaged and mode == 'rainbow':  # animated: rebuilt every frame
       return build()
-    arrays = (scene.grid, scene.path, self._accel(scene), scene.path_curvature)
+    arrays = (scene.grid, scene.path, self._accel(scene), scene.path_curvature, scene.path_points)
     key = (reference.key, self.opacity, tuple(map(id, arrays)), end, self._throttle_blend, scene.engaged, scene.experimental,
            mode, style.get('path'))
     return self._cached('path', key, build, keep=arrays)
@@ -2810,7 +2849,18 @@ class BirdsEyeRenderer(Widget):
     strip is within PATH_ALPHA_STEP / 2 of the smooth alpha); per-row colour modes keep per-vertex quads."""
     grid, ys_all = scene.grid, scene.path
     x0 = EGO_FRONT - 0.5
-    if _native_path is not None and not SOFT_ENDS:  # the same rows and sides in one native pass
+    heading = None
+    if scene.path_points is not None and bem.turns_off(scene.path_points):
+      # A sharp turn: rows along the path itself, xs being the distance driven. Only a lead or a stop cuts it short.
+      along = bem.path_along(scene.path_points, x0, end if end < scene.draw_distance - 0.25 else math.inf)
+      if along is None:
+        return NO_PATH
+      xs, centre = along
+      fade = 0.0
+      ok = np.ones(xs.size, dtype=bool)
+      left, right = bem.ribbon_sides(centre, self._half_width(PATH_WIDTH, PATH_MIN_PX, centre[:, 0], reference), ok)
+      heading = math.atan2(centre[-1, 1] - centre[-2, 1], centre[-1, 0] - centre[-2, 0])
+    elif _native_path is not None and not SOFT_ENDS:  # the same rows and sides in one native pass
       view = reference.view
       rows = _native_path(grid, ys_all, x0, end, PATH_WIDTH, PATH_MIN_PX, view.matrix[3][0], view.matrix[3][3], view.focal,
                           bem.NEAR_DEPTH)
@@ -2852,6 +2902,8 @@ class BirdsEyeRenderer(Widget):
       groups = [(s, e, a) for s, e, a in bem.alpha_groups(factor, PATH_ALPHA_STEP) if a * 255 >= 1.0]
       strips = _strips(bem.strip_points(left, right), [(s, e) for s, e, _ in groups], [(*rgb, 255 * a) for _, _, a in groups])
     edge = self._curve_edge(scene, xs, left, right, factor)
+    if heading is not None:
+      return PathDraw(strips, quads, edge, (float(centre[-1, 0]), float(centre[-1, 1]), heading))
     heading = math.atan2(ys[-1] - ys[-2], xs[-1] - xs[-2])
     return PathDraw(strips, quads, edge, (float(xs[-1]), float(ys[-1]), heading))
 

@@ -445,6 +445,57 @@ def test_the_highlighted_lane_stays_narrow_and_glides_to_new_sides():
   assert 1.7 + ber.SLAB_MARGIN < b[0] < 2.2 + ber.SLAB_MARGIN
 
 
+def _turning_scene(points, lanes=(-5.2, -1.7, 1.8, 5.3)):
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  scene = ber.BirdsEyeScene()
+  scene.lanes = [np.full(scene.grid.shape, float(y)) for y in lanes]
+  scene.path_points = np.asarray(points, dtype=np.float64)
+  scene.path = bem.resample_line(scene.path_points[:, 0], scene.path_points[:, 1], scene.grid, extend_back=False)
+  return ber, scene
+
+
+def _arc(radius, degrees, side=1):
+  a = np.radians(np.linspace(0.0, degrees, 33))
+  return np.stack((radius * np.sin(a), side * radius * (1 - np.cos(a))), axis=1)
+
+
+@pytest.mark.parametrize('side', [1, -1])
+def test_the_highlighted_lane_ends_where_the_path_turns_out_of_it(side):
+  ber, scene = _turning_scene(_arc(8.0, 90.0, side))
+  pair = ber.BirdsEyeRenderer._lane_until_turn(scene, ber.BirdsEyeRenderer._lane_pair(scene))
+  shown = scene.grid[np.isfinite(pair[0][0])]
+  assert shown[0] == scene.grid[0] and 3.0 < shown[-1] < 8.0
+
+
+def test_the_highlighted_lane_stays_through_a_lane_change_and_a_bend_it_follows():
+  x = np.linspace(0.0, 80.0, 33)
+  for points in (np.stack((x, 3.5 * np.clip(x / 40.0, 0, 1)), axis=1), np.stack((x[:1].repeat(33), x[:1].repeat(33)), axis=1)):
+    ber, scene = _turning_scene(points)
+    pair = ber.BirdsEyeRenderer._lane_pair(scene)
+    assert ber.BirdsEyeRenderer._lane_until_turn(scene, pair) is pair
+  ber, scene = _turning_scene(_arc(60.0, 60.0))
+  scene.lanes = [scene.path + y for y in (-5.2, -1.7, 1.8, 5.3)]
+  pair = ber.BirdsEyeRenderer._lane_pair(scene)
+  assert ber.BirdsEyeRenderer._lane_until_turn(scene, pair) is pair
+
+
+def test_lines_too_far_apart_to_be_a_lane_are_not_highlighted():
+  ber, scene = _turning_scene([(0.0, 0.0), (50.0, 0.0)], lanes=(-9.0, -5.0, 5.0, 9.0))
+  pair = ber.BirdsEyeRenderer._lane_until_turn(scene, ber.BirdsEyeRenderer._lane_pair(scene))
+  assert not np.isfinite(pair[0][0]).any()
+
+
+def test_the_path_is_drawn_through_a_turn_that_doubles_back():
+  ber, scene = _turning_scene(_arc(4.0, 150.0))
+  scene.valid = True
+  view = ber.BirdsEyeRenderer(text=SimpleNamespace())
+  end = view._build_path(scene, view._reference(1000.0, 60.0), scene.draw_distance).end
+  assert end[:2] == pytest.approx((4.0 * math.sin(math.radians(150)), 4.0 * (1 - math.cos(math.radians(150)))), abs=0.05)
+  assert not bem.turns_off(_arc(60.0, 40.0)) and not bem.turns_off(np.zeros((33, 2)))
+  _, rows = bem.path_along(_arc(20.0, 90.0), 1.0, 10.0)
+  assert rows[-1, 0] == pytest.approx(10.0), 'a lead or a stop ahead still cuts it'
+
+
 def test_a_map_lane_once_shown_needs_less_room_to_stay():
   from types import SimpleNamespace
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
