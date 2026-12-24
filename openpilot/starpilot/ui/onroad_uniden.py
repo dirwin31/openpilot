@@ -5,6 +5,7 @@ import time
 from openpilot.starpilot.ui.raylib import rl
 
 from openpilot.starpilot.ui.presentation import FontRole
+from openpilot.starpilot.ui.render_target import software_renderer
 from openpilot.starpilot.ui.shell import ShellMode
 from openpilot.starpilot.ui.onroad_customization import PALETTE, UNIDEN_SCALE_RANGE, UNIDEN_WIDGET, offset, widget_palette
 from openpilot.starpilot.uniden.feed import DetectorFeed
@@ -309,20 +310,34 @@ class UnidenWidget:
     finally:
       rl.rl_pop_matrix()
 
-  def _offline(self, state, config, x, y):
+  def _offline(self, state, config, x, y, slot='card'):
     width, height = OFFLINE_SIZE
     palette = widget_palette({'palette': PALETTE, **state.customization}, 'large', UNIDEN_WIDGET)
     fill = hex_color(palette['cardFill'])
-    rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), .5, 12,
-                              rl.Color(fill.r, fill.g, fill.b, round(fill.a * (100 - config.get('transparency', 8)) / 100)))
-    outline(x, y, width, height, hex_color(palette['cardBorder']))
-    self.fonts.draw('DETECTOR OFFLINE', FontRole.SEMI_BOLD, 26, x + 24, y + 13, rl.Color(255, 186, 78, 255))
+    fill = rl.Color(fill.r, fill.g, fill.b, round(fill.a * (100 - config.get('transparency', 8)) / 100))
+    border = hex_color(palette['cardBorder'])
+
+    def draw():
+      rl.draw_rectangle_rounded(rl.Rectangle(x, y, width, height), .5, 12, fill)
+      outline(x, y, width, height, border)
+      self.fonts.draw('DETECTOR OFFLINE', FontRole.SEMI_BOLD, 26, x + 24, y + 13, rl.Color(255, 186, 78, 255))
+
+    if not software_renderer():
+      draw()
+      return
+    # The software car view blits the steady badge from a cache; the card and the border each keep their own.
+    caches = self.__dict__.setdefault('_offline_caches', {})
+    if slot not in caches:
+      from openpilot.starpilot.ui.retained import Retained
+      caches[slot] = Retained()
+    key = (x, y, (fill.r, fill.g, fill.b, fill.a), (border.r, border.g, border.b, border.a))
+    caches[slot].draw(key, (x - 6, y - 6, width + 12, height + 12), draw)
 
   def render_border(self, state, width, height):
     """Frame the view for a live Ka, K or Laser alert, on top of the engagement border and any openpilot alert."""
     data = self.feed.snapshot()
     if data.get('offline') and data.get('config', {}).get('enabled') and self.placement(state) is None:
-      self._offline(state, data['config'], (width - OFFLINE_SIZE[0]) / 2, BADGE_TOP)
+      self._offline(state, data['config'], (width - OFFLINE_SIZE[0]) / 2, BADGE_TOP, 'border')
     config = data.get('config', {})
     alert = threat(shown_alerts(data.get('alerts', []), config), config.get('border_bands', ())) if data.get('connected') else None
     still = state.customization.get('reduceMotion')
