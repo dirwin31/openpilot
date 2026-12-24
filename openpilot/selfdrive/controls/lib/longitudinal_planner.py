@@ -53,6 +53,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 from openpilot.starpilot.car.tesla import dash_speed as tesla_dash_speed
+from openpilot.starpilot.car.honda import open_road as honda_open_road
 
 A_CRUISE_MAX_VALS = np.array([1.6, 1.2, 0.8, 0.6])
 A_CRUISE_MAX_BP = np.array([0., 10.0, 25., 40.])
@@ -200,6 +201,7 @@ class LongitudinalPlanner:
     self.vehicle_cost_owner = planner_cost_owner(CP)
     self.lead_takeoff = LeadTakeoff()
     self.traffic_coast = TrafficCoast(self.dt) if traffic_coast_supported(CP) else None
+    self.open_road_release = honda_open_road.OpenRoadRelease() if honda_open_road.eligible(CP) else None
     self.button_cruise = highlander_cruise_owner(CP, dt)
     self.vehicle_far_follow = far_follow_owner(CP, dt)
     self.vision_stop_buffer = vision_stop_owner(CP)
@@ -497,6 +499,12 @@ class LongitudinalPlanner:
       if cruise_profile is not None:
         cruise_profile = replace(cruise_profile, cruise_brake_magnitude=max(cruise_profile.cruise_brake_magnitude,
                                                                           NAVIGATION_BRAKE_MAGNITUDE))
+    stop_brake = self.force_stop_plan.brake_magnitude_mps2
+    if stop_brake is not None and not force_decel:
+      # A committed stop must remain reachable with a soft cruise profile.
+      global_floor = min(global_floor, -stop_brake)
+      if cruise_profile is not None:
+        cruise_profile = replace(cruise_profile, cruise_brake_magnitude=max(cruise_profile.cruise_brake_magnitude, stop_brake))
     if selected_acceleration is not None and cruise_profile is not None:
       # The selected curve owns acceleration; following/jerks retain their owner.
       cruise_profile = replace(cruise_profile, acceleration_max=selected_acceleration)
@@ -684,7 +692,16 @@ class LongitudinalPlanner:
       candidates.append((stop_target, LongitudinalPlanSource.cruise, False))
     if self.force_stop_plan.model_sign_accel is not None:
       candidates.append((self.force_stop_plan.model_sign_accel, LongitudinalPlanSource.cruise, False))
-    if e2e_active:
+    model_open_road = False
+    if self.open_road_release is not None:
+      path_x = sm['modelV2'].position.x
+      model_open_road = self.open_road_release.step(
+        experimental=bool(e2e_active),
+        blocked=bool(reset_state or self.fcw or sm['carState'].standstill or sm['controlsState'].forceDecel or curve_offset < 0.0 or
+                     self.force_stop_plan.forcing or self.force_stop_plan.should_stop or output_should_stop_mpc),
+        v_ego=v_ego, path_end_m=float(path_x[-1]) if len(path_x) == ModelConstants.IDX_N else None,
+        model_accel=float(sm['modelV2'].action.desiredAcceleration), model_stop=bool(output_should_stop_e2e))
+    if e2e_active and not model_open_road:
       candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])

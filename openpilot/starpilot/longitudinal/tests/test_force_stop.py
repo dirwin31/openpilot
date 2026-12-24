@@ -709,6 +709,20 @@ class ForceStopTests(unittest.TestCase):
     self.assertAlmostEqual(approach_ceiling(tune, 100., .65, False, 10.), speeds[distances.index(100.)])
     self.assertAlmostEqual(approach_ceiling(vehicle_tune('OTHER'), 60., .65, True, 20.), math.sqrt(1.3 * 54))
 
+  def test_civic_requests_the_steady_braking_a_committed_stop_needs(self):
+    def brake(fingerprint, speed, horizon=50., **changes):
+      policy, plan = EnhancedStop(), None
+      for i in range(1, 21):
+        frame = StopFrame(i * 50_000_000, speed, horizon, True, False, False, False, True, False, False, False, 0., 0., False, 0., False, 0.,
+                          actuator_delay_s=.35, **changes)
+        plan = policy.step(frame, vehicle_tune(fingerprint))
+      return plan.brake_magnitude_mps2
+    self.assertIsNone(brake('OTHER', 12.))
+    self.assertGreater(brake('HONDA_CIVIC_2022', 12.), 1.2)
+    self.assertLess(brake('HONDA_CIVIC_2022', 7.), 1.2)
+    self.assertEqual(brake('HONDA_CIVIC_2022', 25.), 2.)
+    self.assertIsNone(brake('HONDA_CIVIC_2022', 12., resume_requested=True))
+
   def test_lightning_ceiling_drops_gradually_but_never_above_a_safe_stop(self):
     tune = vehicle_tune('FORD_F_150_LIGHTNING_MK1')
     for tick in range(15):
