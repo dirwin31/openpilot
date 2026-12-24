@@ -304,6 +304,18 @@ def test_phone_distance_is_compared_after_the_distance_driven_since_it_was_seen(
   assert stopped.resolve(phone(distanceMeters=190, observed=NOW - 6_000_000_000), speed=0., now_ns=NOW).status == 'mapNoNearbyJunction'
 
 
+def test_a_shown_distance_that_is_rounded_down_is_matched_at_the_real_one():
+  local_map = LocalMapCorroborator()
+  update(local_map, packet([branch(90, 480)]))
+  assert local_map.resolve(phone(distanceMeters=321.9)).status == 'mapNoNearbyJunction'
+  result = local_map.resolve(phone(distanceMeters=321.9, junctionMeters=482.8))
+  assert (result.status, result.distance) == ('mapAligned', 480)
+  # A side street where the shown distance puts the turn is not the one meant.
+  local_map.reset()
+  update(local_map, packet([branch(90, 320)]))
+  assert local_map.resolve(phone(distanceMeters=321.9, junctionMeters=482.8)).status == 'mapNoNearbyJunction'
+
+
 def test_confirmed_junction_is_carried_while_a_live_map_loses_the_road():
   local_map = LocalMapCorroborator()
   update(local_map, packet([branch(90, 100)]))
