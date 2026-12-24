@@ -109,7 +109,7 @@ class CarOnlyKeeper:
       if self.wifi.get(address) != mac:
         self.wifi[address] = mac
         _save(self.wifi_path, self.wifi)
-        self.log(f"car only: {address} uses {mac} on the hotspot")
+        self.log("car only: learned a phone's hotspot address")
 
   def tick(self) -> None:
     with self.lock:
@@ -121,7 +121,7 @@ class CarOnlyKeeper:
     self.car_on = self.ignition.on()
     held = frozenset() if self.car_on else frozenset(settings.car_only)
     if held != self.held:
-      self.log(f"car only: car {'on' if self.car_on else 'off'}, holding back {sorted(held) or 'no phones'}")
+      self.log(f"car only: car {'on' if self.car_on else 'off'}, holding back {len(held)} phones")
     self.held = held
     devices = None
     if held != self.blocked or self.clock() - self.phones_at >= PHONES_S:
@@ -148,7 +148,7 @@ class CarOnlyKeeper:
         elif not want:
           self.blocked.discard(address)
       except Exception as error:
-        self.log(f"car only: could not {'block' if want else 'unblock'} {address}: {error}")
+        self.log(f"car only: could not {'block' if want else 'unblock'} a phone: {type(error).__name__}")
     if self.blocked != before:
       _save(self.blocked_path, sorted(self.blocked))
 

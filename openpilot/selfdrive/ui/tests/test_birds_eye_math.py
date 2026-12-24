@@ -447,7 +447,7 @@ def test_software_renderer_fills_the_same_car_faces_as_one_triangle_list(monkeyp
   [batch], _ = ber.BirdsEyeRenderer._cars(view, [(40.0, 0.0, 0.0)], mesh, palette)
   [op] = _draw_ops(batch)
   assert op[0] is ber._cpu_triangles, 'one fill call for the whole car'
-  # The same faces in the same painter order, each fanned from its first vertex in its own colour.
+  # The same faces in the same painter order, each fanned from its first vertex in its own color.
   points, colors = [], []
   for face, rgba in zip(sorted(_drawn_faces(fans, 0, mesh)), _fan_colors(fans), strict=True):
     polygon = screens[0, mesh.starts[face]:mesh.starts[face + 1]]
@@ -1064,8 +1064,7 @@ def test_label_position_is_filtered_and_whole_pixels():
 
 
 def test_a_turned_car_body_is_rigid_on_the_road():
-  # 2026-11-09: on a curve the flat lead glyph was drawn as a parallelogram, because the old view was wider sideways
-  # than forward. The body is now turned in meters on the road and only then goes through the camera.
+  # The body is turned in meters on the road, then goes through the camera.
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   stream = SimpleNamespace(x=0.0, y=0.0, width=1280.0, height=720.0)
   view = bem.view_params(stream, bem.DEFAULT_CONFIG)

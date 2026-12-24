@@ -261,7 +261,7 @@ def route_pieces(lines, parts, step: float, oneway=None) -> list:
 
 
 def route_offset_at_car(lines) -> float | None:
-  """Sideways metres (car frame, right positive) of the route where it passes the car heading the car's way, or None.
+  """Sideways meters (car frame, right positive) of the route where it passes the car heading the car's way, or None.
 
   `lines` are car-frame (x forward, y right) polylines; the nearest crossing of x = 0 within ROUTE_LOCK_Y and
   ROUTE_LOCK_ANGLE counts."""
@@ -287,7 +287,7 @@ def route_offset_at_car(lines) -> float | None:
 
 
 def shift_near_car(line: np.ndarray, offset: float) -> np.ndarray:
-  """The car-frame route moved `offset` metres left (so a route at y = offset runs through the car), in full up to
+  """The car-frame route moved `offset` meters left (so a route at y = offset runs through the car), in full up to
   ROUTE_LOCK_HOLD ahead and eased out by ROUTE_LOCK_FADE."""
   delta = np.diff(line, axis=0)
   along = np.r_[0., np.cumsum(np.linalg.norm(delta, axis=1))]

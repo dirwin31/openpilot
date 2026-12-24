@@ -367,7 +367,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
     raylib = "StarPort's GPU Raylib" if extension_for(rl.__file__) else "installed Raylib"
     print(f"car view pipeline: {pipeline}, {raylib}", flush=True)
     print(f"car view content: {stream_content}", flush=True)
-    # For drive logs: margins used to cost the display engine and the widget caches (the screen buffer must match).
+    # For drive logs: the display engine needs the screen buffer to match the visible size.
     screen = 'direct' if software and readback.direct else 'copied'
     sizes = f"{request.width}x{request.height}, visible {geometry.width}x{geometry.height} at scale {geometry.scale:.3f}"
     print(f"car view frame: {sizes}, margins {request.margin_w}x{request.margin_h}, screen buffer {screen}", flush=True)

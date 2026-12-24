@@ -70,7 +70,7 @@ def test_car_view_falls_back_to_software_raylib_without_spending_a_restart(tmp_p
   monkeypatch.setenv('STARPORT_GPU_RAYLIB', '1')
   monkeypatch.setattr(gpu_kit, 'environment', lambda base: {**base, 'STARPORT_TEST_GPU': '1'})
   events = []
-  script = "import os, sys, time; sys.exit(3) if os.environ.get('STARPORT_TEST_GPU') else time.sleep(60)"
+  script = "import os, sys, time; sys.exit(1) if os.environ.get('STARPORT_TEST_GPU') else time.sleep(60)"
   source = view.ViewSource('car', FrameRequest(1280, 720, 0, 0, 33_333), lambda event, **fields: events.append((event, fields)),
                            car_path=str(tmp_path / 'frame'), touch_path=str(tmp_path / 'touch'),
                            control_path=f"/tmp/aa-control-{uuid.uuid4().hex}.sock",
@@ -79,7 +79,7 @@ def test_car_view_falls_back_to_software_raylib_without_spending_a_restart(tmp_p
     assert source.gpu_raylib and source.process is not None
     source.process.wait(timeout=10)
     source.check(100.0)
-    assert ('car_view_software', {'reason': 'renderer exited with 3'}) in events
+    assert ('car_view_software', {'reason': 'renderer exited with 1'}) in events
     assert not source.gpu_raylib and not source.restarts and source.view == 'car'
     assert source.process.poll() is None
   finally:

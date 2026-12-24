@@ -195,7 +195,7 @@ def _controls(features, keys, values, scale: float) -> list[tuple[int, float, fl
       continue
     x = (geometry[1] >> 1) ^ -(geometry[1] & 1)
     y = (geometry[2] >> 1) ^ -(geometry[2] & 1)
-    if 0 <= x < EXTENT / scale and 0 <= y < EXTENT / scale:  # the buffer's copies belong to the neighbour tile
+    if 0 <= x < EXTENT / scale and 0 <= y < EXTENT / scale:  # the buffer's copies belong to the neighbor tile
       out.append((cls, x * scale, y * scale))
   return out
 

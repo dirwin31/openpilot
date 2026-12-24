@@ -70,7 +70,7 @@ def split(rect: Rect, side: str) -> tuple[Rect, Rect]:
 
 
 def fit(width: float, height: float, rect: Rect) -> Rect:
-  """The largest width:height picture centred in rect."""
+  """The largest width:height picture centered in rect."""
   if width <= 0 or height <= 0 or rect.width <= 0 or rect.height <= 0:
     return rect
   scale = min(rect.width / width, rect.height / height)
@@ -79,7 +79,7 @@ def fit(width: float, height: float, rect: Rect) -> Rect:
 
 
 def snap(rect: Rect) -> Rect:
-  """rect on even output pixels, so the picture and its half-resolution colour land on whole pixels."""
+  """rect on even output pixels, so the picture and its half-resolution color land on whole pixels."""
   x0, y0 = _even(rect.x), _even(rect.y)
   return Rect(x0, y0, _even(rect.x + rect.width) - x0, _even(rect.y + rect.height) - y0)
 

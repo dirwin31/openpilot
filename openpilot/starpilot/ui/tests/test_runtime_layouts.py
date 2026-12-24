@@ -64,6 +64,7 @@ class TestOptInLayouts(unittest.TestCase):
          patch.object(runtime_app.MainLayout, "__init__", parent_init), \
          patch.object(runtime_app, "button_item"), \
          patch.object(runtime_app, "text_item"), \
+         patch.object(runtime_app.StarMainLayout, "_add_phone_screen"), \
          patch.object(runtime_app, "StarShellSession", return_value=session):
       layout = runtime_app.StarMainLayout()
       navigate = session.set_navigation.call_args.kwargs

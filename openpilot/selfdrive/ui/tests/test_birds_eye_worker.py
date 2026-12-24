@@ -67,7 +67,7 @@ def test_route_is_smoothed_without_moving_its_ends_or_a_straight_line():
   (points, dash), = bew.route_pieces([straight], (), 2.0)
   np.testing.assert_allclose(points[:, 1], 0.0, atol=1e-9)
   assert dash.any() and not dash.all()
-  noisy = straight + rng.uniform(-0.55, 0.55, straight.shape) * [0.0, 1.0]  # route points quantized to about a metre
+  noisy = straight + rng.uniform(-0.55, 0.55, straight.shape) * [0.0, 1.0]  # route points quantized to about a meter
   (points, _), = bew.route_pieces([noisy], (), 2.0)
   np.testing.assert_allclose(points[[0, -1]], noisy[[0, -1]], atol=1e-9)
   wiggle = np.abs(np.diff(points[:, 1], 2))[5:-5].max()

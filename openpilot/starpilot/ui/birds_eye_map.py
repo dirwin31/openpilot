@@ -1,6 +1,6 @@
 """The road network under the 3D drive render: StarPilot's road-line tiles, placed by GPS.
 
-Each tile's lines are built once, in metres north and east of its corner, and placed every frame by a pose, so the
+Each tile's lines are built once, in meters north and east of its corner, and placed every frame by a pose, so the
 map glides with the car without being rebuilt. Tiles come from disk only; navtilesd downloads them.
 """
 
@@ -51,8 +51,8 @@ BUILDING_LIGHT = (-0.5, -0.6, 0.62)  # (north, east, up) toward the light: walls
 class Anchor:
   x: float                # world tile units of the frame's origin (a tile's top-left corner)
   y: float
-  meters: float           # metres per tile here
-  lines: tuple            # (road class, (N, 2) metres north/east of the origin)
+  meters: float           # meters per tile here
+  lines: tuple            # (road class, (N, 2) meters north/east of the origin)
   segments: np.ndarray    # (M, 2, 2) every line's segments, for alignment
   drawn: object = None    # the renderer's draw data, built with the geometry off the render thread
   info: tuple = ()        # per line (road_tiles flags, layer), parallel to lines; empty for old tiles and the route
@@ -74,7 +74,7 @@ class Anchor:
 
 def local_lines(tiles, ax: float, ay: float, meters: float, radius: float = math.inf, info: list | None = None,
                 names: list | None = None) -> list:
-  """(road class, (N, 2) north/east metres) for each tile line with a point within `radius` of the origin.
+  """(road class, (N, 2) north/east meters) for each tile line with a point within `radius` of the origin.
 
   With `info`, each line's (flags, layer) from the tile is appended to it, parallel to the result (0, 0 for tiles
   without them). A turn or slip lane (STREET_LINK) comes back as a STREET: only ramps keep the link style."""
@@ -148,7 +148,7 @@ def street_labels(lines, names) -> StreetLabels:
 
 
 def tile_anchor(tile) -> Anchor:
-  """One tile's lines in metres from its top-left corner, with their flags and the one-way segments."""
+  """One tile's lines in meters from its top-left corner, with their flags and the one-way segments."""
   latitude, _ = lat_lon(tile.key.x + 0.5, tile.key.y + 0.5, tile.key.z)
   meters = meters_per_tile(latitude, tile.key.z)
   info: list = []
@@ -164,7 +164,7 @@ def tile_anchor(tile) -> Anchor:
 
 
 def route_anchor(route, ax: float, ay: float, reach: float = ROUTE_REACH_M) -> Anchor:
-  """The route's runs within `reach` of world tile point (ax, ay), in metres north and east of it."""
+  """The route's runs within `reach` of world tile point (ax, ay), in meters north and east of it."""
   points = np.asarray(route, dtype=np.float64).reshape(-1, 2)
   n = float(1 << DATA_ZOOM)
   sin_lat = np.sin(np.radians(np.clip(points[:, 0], -85.05112878, 85.05112878)))
@@ -201,7 +201,7 @@ def segments_of(lines) -> np.ndarray:
 
 
 def to_car(points, north: float, east: float, bearing: float, lateral: float = 0.0, turn: float = 0.0) -> np.ndarray:
-  """North/east metres -> the car frame (x forward, y right), turned by `turn` and shifted `lateral` right."""
+  """North/east meters -> the car frame (x forward, y right), turned by `turn` and shifted `lateral` right."""
   if _native_to_car is not None:
     return _native_to_car(points, north, east, bearing, lateral, turn)
   m = pose_matrix(north, east, bearing, lateral, turn)
@@ -284,7 +284,7 @@ def _ear_clip(points: np.ndarray) -> list[tuple[int, int, int]]:
 @dataclass(eq=False)
 class BuildingMesh:
   key: tuple                  # (z, x, y) of its z15 tile
-  frame: Anchor               # the tile's frame: positions are metres north/east of its top-left corner
+  frame: Anchor               # the tile's frame: positions are meters north/east of its top-left corner
   positions: np.ndarray       # float32 (V, 3): north, east, up
   colors: np.ndarray          # uint8 (V, 4)
   gpu: object = None          # the renderer's uploaded buffers
@@ -421,9 +421,9 @@ class MapUnderlay:
     self._keys: tuple = ()
     self._keys_at = -math.inf
     self._building = False
-    self._car: tuple | None = None   # (world x, world y, metres ahead north, metres ahead east, bearing) this frame
+    self._car: tuple | None = None   # (world x, world y, meters ahead north, meters ahead east, bearing) this frame
     self._blend_key: tuple | None = None   # the fix the correction below was taken against
-    self._blend: tuple = (0.0, 0.0, 0.0)  # (metres north, metres east, when): shown minus that fix's own position
+    self._blend: tuple = (0.0, 0.0, 0.0)  # (meters north, meters east, when): shown minus that fix's own position
     self._blend_from: tuple | None = None  # (world x, world y, speed, course, fix time) to dead-reckon that fix to now
     self._route: tuple = ((), None)  # (route, its Anchor)
     self.building_reader: BuildingReader | None = None

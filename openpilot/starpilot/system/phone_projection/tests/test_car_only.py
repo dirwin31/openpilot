@@ -86,6 +86,21 @@ def test_keeper_blocks_car_only_phones_while_the_car_is_off(tmp_path):
   assert k.held_back() == frozenset() and k.bluez.calls[-1] == ("/org/bluez/hci0/dev_AA", False) and holds[-1] == []
 
 
+def test_logs_never_carry_a_phone_address(tmp_path, monkeypatch):
+  from openpilot.starpilot.system.phone_projection import car_only
+  k, lines = keeper(tmp_path, [False], []), []
+  k.log = lines.append
+  monkeypatch.setattr(car_only, "wifi_address", lambda ip: "6a:11:22:33:44:55")
+
+  def refuse(path, blocked):
+    raise OSError(f"{path} {PHONE}")
+
+  monkeypatch.setattr(k.bluez, "set_blocked", refuse)
+  k.remember_wifi(PHONE, "172.31.254.12")
+  k.tick()
+  assert len(lines) == 3 and not any(text in line for line in lines for text in (PHONE, "6a:11", "dev_AA"))
+
+
 def test_keeper_releases_phones_it_blocked_before_a_restart(tmp_path):
   car_on, holds = [False], []
   k = keeper(tmp_path, car_on, holds)

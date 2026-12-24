@@ -74,7 +74,8 @@ class ProjectionBluetoothHttpTest(unittest.TestCase):
     self.access = GalaxyAccessOwner(self.root / 'access')
     self.assertTrue(self.access.configure('password123', lambda: True))
     self.bluetooth, self.starport = Bluetooth(), AA()
-    self.native_layout = SimpleNamespace(snapshot=lambda: {'document': default_document(), 'editable': True, 'revision': 'native'})
+    self.native_layout = SimpleNamespace(params=self.params, parked=lambda: self.parked, vehicle_params=lambda: None,
+      snapshot=lambda: {'document': default_document(), 'editable': True, 'revision': 'native'})
     self.server = make_server(port=0, owner=self.access, projection_layout=self.layout, layouts=self.native_layout,
       starport_setup=SimpleNamespace(enabled=lambda: self.params.enabled),
       starport_client=self.starport, bluetooth=self.bluetooth)

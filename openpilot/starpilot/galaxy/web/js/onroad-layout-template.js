@@ -39,12 +39,12 @@ export const ONROAD_LAYOUT_TEMPLATE = `
       <GxNotice v-if="mode === 'local' && state.data && !state.data.editable && !state.data.reason" tone="warn">Park the vehicle and reload to edit. If it stays unavailable, reload saved settings.</GxNotice>
       <div class="gx-layout__targets">
         <nav class="gx-layout__tabs gx-layout__segment gx-segmented" aria-label="Layout target">
-          <button class="gx-btn gx-btn--tonal" :aria-pressed="!projection" :disabled="!!state.drag" @click="$emit('target', commaTarget)">Comma</button>
-          <button class="gx-btn gx-btn--tonal" :aria-pressed="projection" :disabled="!!state.drag" @click="$emit('target', split ? 'projection-phone' : 'projection')">StarPort</button>
+          <button type="button" class="gx-btn gx-btn--tonal" :aria-pressed="!projection" :disabled="!!state.drag" @click="$emit('target', commaTarget)">Comma</button>
+          <button type="button" class="gx-btn gx-btn--tonal" :aria-pressed="projection" :disabled="!!state.drag" @click="$emit('target', split ? 'projection-phone' : 'projection')">StarPort</button>
         </nav>
         <nav v-if="showArrangement" class="gx-layout__tabs gx-layout__segment gx-segmented" aria-label="Screen arrangement">
-          <button class="gx-btn gx-btn--tonal" :aria-pressed="!split" :disabled="!!state.drag" @click="$emit('target', projection ? 'projection' : 'device')">Full screen</button>
-          <button class="gx-btn gx-btn--tonal" :aria-pressed="split" :disabled="!!state.drag" @click="$emit('target', projection ? 'projection-phone' : 'device-phone')"><i class="bi bi-phone" aria-hidden="true"></i> With phone screen</button>
+          <button type="button" class="gx-btn gx-btn--tonal" :aria-pressed="!split" :disabled="!!state.drag" @click="$emit('target', projection ? 'projection' : 'device')">Full screen</button>
+          <button type="button" class="gx-btn gx-btn--tonal" :aria-pressed="split" :disabled="!!state.drag" @click="$emit('target', projection ? 'projection-phone' : 'device-phone')"><i class="bi bi-phone" aria-hidden="true"></i> With phone screen</button>
         </nav>
         <div v-if="mode === 'local' && state.data && state.draft && !projection && !split && availableProfiles.length" class="gx-layout__tabs gx-layout__segment gx-segmented" role="group" aria-label="Layout size">
           <button v-for="tab in [{id:'large',label:'Big'}, {id:'compact',label:'Small'}].filter(tab => availableProfiles.includes(tab.id))" :key="tab.id" class="gx-btn gx-btn--tonal" type="button"

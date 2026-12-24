@@ -35,7 +35,7 @@ def _screen_buffer(width: int, height: int) -> np.ndarray | None:
     screen = getattr(getattr(rl, "cpu", None), "screen", None)
   except ImportError:
     screen = None
-  if screen is not None:  # Raylib post116 (AGNOS 20.8.3) hands out the buffer itself and no longer exports swGetColorBuffer
+  if screen is not None:  # Raylib post116 (AGNOS 20.8.3) hands out the buffer itself
     try:
       buffer = screen()
     except RuntimeError:

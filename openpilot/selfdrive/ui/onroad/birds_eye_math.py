@@ -435,7 +435,7 @@ YARDS_PER_METER = 1.09361
 
 
 def distance_label(d_rel: float, metric: bool = True) -> str:
-  """The radar gap (dRel, ego front bumper to lead rear bumper) as printed, with no offset: metres or yards."""
+  """The radar gap (dRel, ego front bumper to lead rear bumper) as printed, with no offset: meters or yards."""
   if metric:
     return f"{max(0.0, d_rel):.0f} m"
   return f"{max(0.0, d_rel) * YARDS_PER_METER:.0f} yd"
@@ -470,7 +470,7 @@ def turns_off(points: np.ndarray) -> bool:
 
 
 def path_along(points: np.ndarray, start: float, end: float) -> tuple[np.ndarray, np.ndarray] | None:
-  """(distances, (M, 2) rows) every PATH_STEP metres along a path from `start`, to where it passes `end` metres
+  """(distances, (M, 2) rows) every PATH_STEP meters along a path from `start`, to where it passes `end` meters
   ahead of the car or to its own end (at most MAX_PATH_M); None when nothing is left."""
   s = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(points, axis=0).T))))
   keep = np.concatenate(([True], np.diff(s) > 1e-4))
@@ -503,7 +503,7 @@ def strip_points(left: np.ndarray, right: np.ndarray) -> np.ndarray:
 def ring_strip(poly: np.ndarray, thickness: float) -> np.ndarray:
   """A closed outline of a convex (or simple) polygon as one triangle strip: (2(n+1), 2) float32.
 
-  The stroke is centred on the edges and mitred at the corners, so every edge is `thickness` wide."""
+  The stroke is centered on the edges and mitred at the corners, so every edge is `thickness` wide."""
   p = np.asarray(poly, dtype=np.float64)
   e_in = p - np.roll(p, 1, axis=0)
   e_out = np.roll(p, -1, axis=0) - p
@@ -520,7 +520,7 @@ def ring_strip(poly: np.ndarray, thickness: float) -> np.ndarray:
 
 
 def end_fade_length(start: float, end: float, fraction: float = 0.25, low: float = 4.0, high: float = 12.0) -> float:
-  """Length of the soft end of a line drawn from start to end: `fraction` of it, clipped to [low, high] metres and
+  """Length of the soft end of a line drawn from start to end: `fraction` of it, clipped to [low, high] meters and
   never longer than the line."""
   return max(0.0, min(max(fraction * (end - start), low), high, end - start))
 
@@ -543,7 +543,7 @@ def std_end(grid: np.ndarray, y_std: np.ndarray | None, limit: float = LINE_STD_
 
 def line_rows(grid: np.ndarray, ys: np.ndarray, end: float, start: float, step: float = 0.75, top: float = math.inf):
   """Rows to draw a resampled line up to `end` with a soft end: its grid rows before the fade, then every `step`
-  metres over the fade (bem.end_fade_length from `start`, the view's bottom), the last row exactly at the end.
+  meters over the fade (bem.end_fade_length from `start`, the view's bottom), the last row exactly at the end.
 
   Returns (xs, lateral, valid, end, fade length) or None with nothing to draw. The end is also cut at the line's
   own data (no fade when that is the grid's end, or when the whole fade is beyond `top`, the view's top edge);
@@ -686,7 +686,7 @@ def closing_speed_label(v_rel: float, metric: bool = True, minimum: float = 0.5)
   return f"{value:+d} {'km/h' if metric else 'mph'}"
 
 
-TURN_SLOPE = 1.5   # metres sideways per metre ahead: a path steeper than this is drawn along its own points
+TURN_SLOPE = 1.5   # meters sideways per meter ahead: a path steeper than this is drawn along its own points
 TURN_MIN_M = 2.0   # m: ... once this much of it is (a stopped car's path is noise)
 PATH_STEP = 0.75   # m between the rows of a path drawn that way
 MAX_PATH_M = 100.0
@@ -723,6 +723,6 @@ def yaw_rate(model) -> float | None:
 
 
 def segment_quad(x: float, y: float, heading: float, along: float, across: float) -> np.ndarray:
-  """Car-frame corners (4, 2) of a bar centred at (x, y): `along` metres in the heading, `across` metres across it."""
+  """Car-frame corners (4, 2) of a bar centered at (x, y): `along` meters in the heading, `across` meters across it."""
   half = np.array([(along / 2, -across / 2), (along / 2, across / 2), (-along / 2, across / 2), (-along / 2, -across / 2)])
   return rotate_offsets(half, x, y, heading)
