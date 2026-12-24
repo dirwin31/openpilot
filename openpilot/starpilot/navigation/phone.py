@@ -15,7 +15,7 @@ LEASE_NS = 15_000_000_000
 STEP_NS = 600_000_000_000   # an iPhone step the map confirmed lasts until its junction is passed, at most this long
 UNMATCHED_STEP_NS = 300_000_000_000   # an iPhone step the map cannot place (ramps, exits) shows until the next prompt, at most this long
 MAX_RETIRED_SESSIONS = 256
-FIELDS = {'session', 'sequence', 'active', 'ageMs', 'instruction', 'maneuverType', 'maneuverModifier', 'distanceMeters',
+FIELDS = {'session', 'sequence', 'active', 'ageMs', 'instruction', 'maneuverType', 'maneuverModifier', 'distanceMeters', 'junctionMeters',
           'roadName', 'exitNumber', 'destination', 'source', 'remainingMeters', 'remainingSeconds', 'untilPassed', 'ancsLink', 'lanes'}
 TOTAL_LIMITS = {'remainingMeters': 20_000_000, 'remainingSeconds': 604_800}
 TYPES = {'', 'turn', 'continue', 'on ramp', 'off ramp', 'fork', 'merge', 'roundabout', 'arrive'}
@@ -126,10 +126,10 @@ def validate_payload(payload):
     raise ValueError('Navigation observation expired')
   text = payload.get('instruction', '')
   kind, modifier = payload.get('maneuverType', ''), payload.get('maneuverModifier', '')
-  distance = payload.get('distanceMeters')
+  distances = [payload[key] for key in ('distanceMeters', 'junctionMeters') if payload.get(key) is not None]
   if (not isinstance(text, str) or len(text) > 500 or (active and not text.strip()) or
       not isinstance(kind, str) or kind not in TYPES or not isinstance(modifier, str) or modifier not in MODIFIERS or
-      (distance is not None and (type(distance) not in (int, float) or not math.isfinite(distance) or not 0 <= distance <= 1_000_000))):
+      any(type(distance) not in (int, float) or not math.isfinite(distance) or not 0 <= distance <= 1_000_000 for distance in distances)):
     raise ValueError('Invalid navigation instruction')
   for key, limit in TOTAL_LIMITS.items():
     value = payload.get(key)
@@ -348,10 +348,9 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
     diagnostics['mapReason'] = resolved.reason
     diagnostics['detail'] = (phone.get('maneuverType', ''), phone.get('maneuverModifier', ''), phone.get('distanceMeters'),
                              resolved.kind, resolved.side, round(resolved.distance))
-  from openpilot.starpilot.navigation.wire import DISPLAY_ONLY_SOURCES, PHONE_CONTROL_AGE_NS
+  from openpilot.starpilot.navigation.wire import PHONE_CONTROL_AGE_NS
   # Control needs a fresh observation and a map-confirmed junction, and runs on that junction's distance and fix time.
-  controlled = bool(resolved.control and phone.get('source') not in DISPLAY_ONLY_SOURCES and
-                    drive_id > 0 and drive_id <= resolved.anchor_ns <= now_ns and
+  controlled = bool(resolved.control and drive_id > 0 and drive_id <= resolved.anchor_ns <= now_ns and
                     drive_id <= phone['observed'] <= now_ns <= phone['observed'] + (STEP_NS if until_passed else PHONE_CONTROL_AGE_NS))
   observed = phone['observed']
   exit_distance = None
@@ -367,7 +366,7 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
     # Unconfirmed guidance still counts down between the phone's updates, and ends once the turn is well behind.
     from openpilot.starpilot.navigation.wire import PHONE_PASSED_SLACK_M
     driven = local_map.driven_since(observed, speed=speed, now_ns=now_ns)
-    if driven is not None and driven > instruction['distanceMeters'] + PHONE_PASSED_SLACK_M:
+    if driven is not None and driven > phone.get('junctionMeters', instruction['distanceMeters']) + PHONE_PASSED_SLACK_M:
       return rejected('passedManeuver')
     if driven is not None:
       instruction = {**instruction, 'distanceMeters': max(0., instruction['distanceMeters'] - driven)}

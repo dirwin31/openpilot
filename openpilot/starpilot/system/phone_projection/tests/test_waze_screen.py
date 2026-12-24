@@ -177,6 +177,34 @@ def test_a_step_shows_after_two_reads_and_its_distance_at_once(unit):
   assert unit.see(Turn('right', 161., 'Maple Hollow Dr'))['distanceMeters'] == 161.
 
 
+def miles(tenths):
+  return Turn('right', tenths * 160.9344, 'Maple Hollow Dr')
+
+
+def test_a_mile_reading_that_just_changed_is_a_tenth_short(unit):
+  unit.see(miles(4))
+  assert 'junctionMeters' not in unit.see(miles(4))   # anywhere from 0.4 to 0.5 miles
+  phone = unit.see(miles(3))
+  assert (phone['distanceMeters'], phone['junctionMeters']) == (482.8, 643.7)
+  later = unit.see(miles(3), Arrival(1448., 240.))    # new totals do not lose it
+  assert (later['junctionMeters'], later['remainingSeconds']) == (643.7, 240)
+  assert 'junctionMeters' not in unit.see(miles(1))   # a tenth went unseen: when it changed is not known
+  assert 'junctionMeters' not in unit.see(Turn('right', 152.4, 'Maple Hollow Dr'))   # feet
+  assert 'junctionMeters' not in unit.see(Turn('left', 321.9, 'Zephyr Rd'))
+  assert 'junctionMeters' not in unit.see(Turn('left', 160.9344, 'Zephyr Rd'))       # a new step, then its second read
+
+
+def test_the_real_distance_is_not_sent_again_after_a_long_stop(unit):
+  unit.see(miles(4))
+  unit.see(miles(4))
+  assert unit.see(miles(3))['junctionMeters'] == 643.7
+  unit.clock.now += 120_000_000_000
+  unit.guidance._keep_alive()
+  assert unit.read() is None
+  phone = unit.see(miles(3))
+  assert phone['distanceMeters'] == 482.8 and 'junctionMeters' not in phone
+
+
 def test_one_odd_read_changes_nothing(unit):
   unit.see(MAPLE)
   unit.see(MAPLE)
@@ -286,20 +314,21 @@ def test_a_companion_app_pausing_between_prompts_keeps_its_place(unit):
   assert unit.see(MAPLE) is None
 
 
-# ---- never acting ---------------------------------------------------------------------------------------------
+# ---- acting ---------------------------------------------------------------------------------------------------
 class Messages(NS):
   def __getitem__(self, service):
     return self.data[service]
 
 
-@pytest.mark.parametrize('source, acts', [('wazeScreen', False), ('waze', True), ('carPlay', True)])
-def test_a_step_read_off_the_screen_is_shown_but_never_acted_on(tmp_path, source, acts):
+@pytest.mark.parametrize('verdict, acts', [('mapAligned', True), ('mapInferred', True), ('mapUnavailable', False),
+                                           ('mapNoNearbyJunction', False), ('mapDifferentDirection', False), ('mapAmbiguous', False)])
+def test_a_step_read_off_the_screen_is_acted_on_only_where_the_map_confirms_it(tmp_path, verdict, acts):
   now = time.monotonic_ns()
   drive = now - 60_000_000_000
   publisher = PhoneNavigationPublisher(path=tmp_path / 'phone.json', mono_clock=lambda: now)
-  publisher.publish({'session': 's', 'sequence': 1, 'active': True, 'ageMs': 0, 'source': source, 'instruction': 'Maple Hollow Dr',
+  publisher.publish({'session': 's', 'sequence': 1, 'active': True, 'ageMs': 0, 'source': 'wazeScreen', 'instruction': 'Maple Hollow Dr',
                      'maneuverType': 'turn', 'maneuverModifier': 'right', 'distanceMeters': 30.})
-  local_map = NS(resolve=lambda phone, **k: Resolution('mapAligned', 'turn', 'right', 30., now - 100), driven_since=lambda *a, **k: 0.)
+  local_map = NS(resolve=lambda phone, **k: Resolution(verdict, 'turn', 'right', 30., now - 100), driven_since=lambda *a, **k: 0.)
   nav = select_navigation({'status': 'noDestination'}, read_phone_navigation(now, publisher.path), now_ns=now, drive_id=drive, local_map=local_map)
   assert nav['status'] == 'guiding' and nav['instruction']['distanceMeters'] == 30.
   assert nav['controlValid'] is acts

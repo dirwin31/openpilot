@@ -42,6 +42,7 @@ ARROW_LEAD = .06
 CARDINALS = ('NORTH', 'SOUTH', 'EAST', 'WEST')
 WORD_GAP = .28    # in capital heights
 METERS = {'mi': 1609.344, 'ft': .3048, 'km': 1000., 'm': 1.}
+TENTH_MILE = 160.9344
 
 
 @dataclass(frozen=True)
@@ -460,13 +461,22 @@ READ_EVERY_S = 1.
 MAX_ERRORS = 5       # failed reads in a row
 
 
+def junction_distance(before: float, now: float) -> float | None:
+  """Waze drops the rest of a tenth of a mile, so as 0.3 mi becomes 0.2 the turn is still 0.3 away. Feet are not cut."""
+  tenths = now / TENTH_MILE
+  if abs(before - now - TENTH_MILE) > 1. or abs(tenths - round(tenths)) > .01:
+    return None
+  return before
+
+
 class WazeGuidance(HeadUnitGuidance):
-  """Waze's steps as phone guidance. WAZE_SCREEN_SOURCE is display only: navigation shows it and never acts on it."""
+  """Waze's steps as phone guidance. Navigation acts on a turn only once the comma's own map confirms it."""
   def __init__(self, publisher=None, log: Callable[[str], None] = print, trace=None, **kwargs):
     super().__init__(publisher, source=WAZE_SCREEN_SOURCE, log=log, **kwargs)
     self.trace = trace
     self.turn: Turn | None = None
     self.pending: Turn | None = None
+    self.junction: float | None = None   # the turn's real distance, when more is known than Waze shows
     self.gone_since: int | None = None
     self.totals: tuple[dict, int] = ({}, 0)   # and when they were read
 
@@ -498,8 +508,10 @@ class WazeGuidance(HeadUnitGuidance):
       same = self.turn is not None and (turn.arrow, turn.road) == (self.turn.arrow, self.turn.road)
       if same and turn.distance == self.turn.distance:
         self.pending = None
-        self._read_totals(screen.arrival)
         if self.published is None:   # expired at a long stop, or another app had the handoff
+          self.junction = None       # true when the reading changed, not now
+        self._read_totals(screen.arrival)
+        if self.published is None:
           self._publish()
         else:
           self._publish_totals()
@@ -514,6 +526,7 @@ class WazeGuidance(HeadUnitGuidance):
 
   def _accept(self, turn: Turn, arrival: Arrival | None, new: bool) -> None:
     kind, modifier = MANEUVERS.get(turn.arrow, ('', ''))
+    self.junction = None if new else junction_distance(self.turn.distance, turn.distance)
     self.turn = turn
     self.step = {'maneuverType': kind, 'maneuverModifier': modifier,
                  'roadName': '' if kind == 'arrive' else turn.road,   # the destination's name stays on the phone
@@ -536,7 +549,9 @@ class WazeGuidance(HeadUnitGuidance):
     if arrival is not None:
       self.totals = {'remainingMeters': round(arrival.meters), 'remainingSeconds': round(arrival.seconds)}, self.clock()
     totals, read = self.totals
-    self.position = {'distanceMeters': round(self.turn.distance, 1), **(totals if self.clock() - read <= TOTALS_S * 1e9 else {})}
+    self.position = {'distanceMeters': round(self.turn.distance, 1),
+                     **({} if self.junction is None else {'junctionMeters': round(self.junction, 1)}),
+                     **(totals if self.clock() - read <= TOTALS_S * 1e9 else {})}
 
   def _publish_totals(self) -> None:
     """New totals beside an unchanged distance, which keeps its time: navigation counts it down from when it was read."""
@@ -553,6 +568,8 @@ class WazeGuidance(HeadUnitGuidance):
 
   def payload(self) -> dict:
     fields = super().payload()
+    if 'distanceMeters' in fields and 'junctionMeters' in self.position:
+      fields['junctionMeters'] = self.position['junctionMeters']
     if not self.step.get('maneuverType') and not self.step.get('roadName'):
       fields['instruction'] = 'Next turn'
     if self.step.get('lanes'):

@@ -194,7 +194,7 @@ class LocalMapCorroborator:
   def resolve(self, phone, *, speed=None, now_ns=None):
     """Find the junction the phone means. Phone distances are rounded and seconds old; the junction's is neither."""
     kind, side = phone.get('maneuverType', ''), phone.get('maneuverModifier', '')
-    distance = phone.get('distanceMeters')
+    distance = phone.get('junctionMeters', phone.get('distanceMeters'))   # the shown one may be rounded down
     key = (phone.get('session'), phone.get('source'), phone.get('instruction', ''), phone.get('roadName', ''), kind, side)
     now_ns = phone['observed'] if now_ns is None else now_ns
     self._drive(speed, now_ns)
