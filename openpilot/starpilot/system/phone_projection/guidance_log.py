@@ -170,7 +170,7 @@ class GuidanceLog:
       self._image(message_id, image)
 
   def picture(self, png: bytes) -> None:
-    """A turn arrow off the screen that was not recognized, to learn it later."""
+    """A turn arrow or street name off the screen that was not recognized, to learn it later."""
     self._image(0, png)
 
   def _image(self, message_id: int, image: bytes) -> None:

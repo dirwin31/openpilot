@@ -90,6 +90,38 @@ def test_reads_the_arrival_card(dark):
   assert read_screen(picture(dark=dark)).arrival == Arrival(pytest.approx(.9 * MILE), 240.)
   assert read_screen(picture(dark=dark, card=('6:38', '1 h 5 min  52 mi'))).arrival == Arrival(pytest.approx(52 * MILE), 3900.)
   assert read_screen(picture(dark=dark, card=None)).arrival is None
+  for minutes, miles in ((12, 5), (13, 13), (15, 15), (21, 18)):   # the gap after a 1 is nearly as wide as a space
+    assert read_screen(picture(dark=dark, card=('6:38', f'{minutes} min  {miles} mi'))).arrival == Arrival(pytest.approx(miles * MILE), 60. * minutes)
+
+
+def with_road(draw):
+  """The usual picture with the street row drawn by draw(image) in full range."""
+  image = np.zeros((H, W), np.uint8)
+  draw(image)
+  return np.maximum(picture(road=' '), np.rint(image * (219 / 255) + 16).astype(np.uint8))
+
+
+@pytest.mark.parametrize('small', [27, 28, 30, 33])
+@pytest.mark.parametrize('word', ['North', 'South', 'East', 'West'])
+def test_reads_a_direction_in_small_capitals(word, small):
+  def draw(image):   # freeway signs write a large N, then ORTH smaller on the same line
+    text(image, 60, 165, word[0], 37)
+    left = int(np.nonzero(image.any(0))[0].max()) + 4
+    text(image, left, 165 + 37 - small, word[1:].upper(), small)
+    text(image, int(np.nonzero(image.any(0))[0].max()) + 16, 165, 'HOV', 37)
+  turn = read_screen(with_road(draw)).turn
+  assert turn.road == f'{word} HOV' and turn.unread == ()
+
+
+@pytest.mark.parametrize('first', [True, False])
+def test_a_sign_beside_a_street_name_does_not_lose_the_name(first):
+  def draw(image):
+    text(image, 130 if first else 60, 165, 'Maple Hollow', 37)
+    left = 60 if first else int(np.nonzero(image.any(0))[0].max()) + 20
+    cv2.rectangle(image, (left, 160), (left + 48, 206), 255, 3)
+    text(image, left + 12, 173, '93', 20)
+  turn = read_screen(with_road(draw)).turn
+  assert turn.road == 'Maple Hollow' and len(turn.unread) == 1   # kept as a picture to learn from
 
 
 def test_reads_lanes_and_drops_them_all_when_one_is_unknown():
@@ -164,6 +196,29 @@ def test_an_unchanged_distance_keeps_its_first_time_and_survives_a_long_stop(uni
   assert unit.see(MAPLE)['distanceMeters'] == 322.
 
 
+def test_totals_follow_the_card_while_the_distance_stands_still(unit):
+  unit.see(MAPLE)
+  first = unit.see(MAPLE, Arrival(16093., 960.))
+  later = unit.see(MAPLE, Arrival(14484., 900.), seconds=20)
+  assert (later['remainingMeters'], later['remainingSeconds']) == (14484, 900)
+  assert abs(later['observed'] - first['observed']) < 1000   # the countdown to the turn does not start again
+  unit.clock.now += 5_000_000_000
+  unit.guidance._keep_alive()
+  assert abs(unit.read()['observed'] - first['observed']) < 1000 and unit.read()['remainingSeconds'] == 900
+  assert unit.see(MAPLE)['sequence'] == later['sequence']    # nothing new, nothing sent
+  assert 'remainingSeconds' not in unit.see(MAPLE, seconds=61)
+
+
+def test_new_totals_do_not_interrupt_real_phone_guidance(unit):
+  unit.see(MAPLE)
+  unit.see(MAPLE, Arrival(1448., 240.))
+  carplay = g.CarPlayGuidance(publisher=unit.publisher, log=lambda m: None, timer=Timer, mono_clock=lambda: unit.clock.now)
+  carplay.step, carplay.position = {'maneuverType': 'turn', 'maneuverModifier': 'left', 'roadName': 'Zephyr Rd'}, {'distanceMeters': 90}
+  carplay._publish()
+  for seconds in (180., 120.):
+    assert unit.see(MAPLE, Arrival(1300., seconds))['source'] == 'carPlay'
+
+
 def test_the_box_may_hide_briefly_and_ends_the_step_when_gone(unit):
   unit.see(MAPLE)
   unit.see(MAPLE)
@@ -192,6 +247,18 @@ def test_the_arrival_time_outlasts_a_card_that_could_not_be_read(unit):
   unit.see(MAPLE, Arrival(1448., 240.))
   assert unit.see(Turn('right', 161., 'Maple Hollow Dr'))['remainingSeconds'] == 240
   assert 'remainingSeconds' not in unit.see(Turn('right', 61., 'Maple Hollow Dr'), seconds=90)
+
+
+def test_an_unread_street_is_saved_once_but_never_a_destination(unit):
+  saved = []
+  unit.guidance.trace = NS(event=lambda *a, **k: None, distance_due=lambda: False, picture=saved.append, steps=0, published=0)
+  row = np.full((40, 90), 200, np.uint8)
+  for _ in range(3):
+    unit.see(Turn('right', 322., 'Hollow Dr', unread=(row,)))
+  assert len(saved) == 1
+  for _ in range(3):
+    unit.see(Turn('arrive', 161., 'Grandma', unread=(row,)))
+  assert len(saved) == 1
 
 
 def test_the_destination_stays_on_the_phone(unit):

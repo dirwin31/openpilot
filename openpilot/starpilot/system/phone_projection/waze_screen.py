@@ -39,6 +39,8 @@ ARROW = 40
 ARROW_MIN = .88
 FLAG_MIN = .75    # the arrival flag has much more detail than an arrow, and nothing else comes near it
 ARROW_LEAD = .06
+CARDINALS = ('NORTH', 'SOUTH', 'EAST', 'WEST')
+WORD_GAP = .28    # in capital heights
 METERS = {'mi': 1609.344, 'ft': .3048, 'km': 1000., 'm': 1.}
 
 
@@ -49,6 +51,7 @@ class Turn:
   road: str = ''
   lanes: tuple = ()             # (direction, lit) left to right
   unknown: np.ndarray | None = field(default=None, compare=False, repr=False)   # the picture of an arrow not recognised
+  unread: tuple = field(default=(), compare=False, repr=False)                  # and of rows that were not read in full
 
 
 @dataclass(frozen=True)
@@ -160,8 +163,8 @@ def _letters_in(glyph, drop: float, cap: float, weight: str, depth: int = 0) -> 
   return best[1]
 
 
-def read_line(image, weight: str = 'Bold') -> str:
-  """The text in one row of lettering, or '' when any letter is unclear."""
+def _boxes(image) -> list[list[int]]:
+  """[left, top, right, bottom] of every letter in a row."""
   boxes: list[list[int]] = []
   for x, y, w, h, _ in components(image, INK):
     last = boxes[-1] if boxes else None
@@ -169,21 +172,71 @@ def read_line(image, weight: str = 'Bold') -> str:
       boxes[-1] = [min(last[0], x), min(last[1], y), max(last[2], x + w), max(last[3], y + h)]
     else:
       boxes.append([x, y, x + w, y + h])
+  return boxes
+
+
+def _measure(boxes) -> tuple[int, float]:
+  """The top of a row's letters and the height of its capitals."""
+  top = min(b[1] for b in boxes)
+  return top, float(np.median([b[3] for b in boxes])) - top
+
+
+def _words(boxes, cap: float) -> list[list[list[int]]]:
+  words: list[list[list[int]]] = []
+  for box in boxes:
+    if words and box[0] - words[-1][-1][2] <= cap * WORD_GAP:
+      words[-1].append(box)
+    else:
+      words.append([box])
+  return words
+
+
+def _cardinal(image, word, weight: str) -> str:
+  """"North" as freeway signs write it, a large N and then small capitals; '' for any other word."""
+  if len(word) not in (4, 5):
+    return ''
+  (x0, y0, x1, y1), rest = word[0], word[1:]
+  small, slack = float(np.median([b[3] - b[1] for b in rest])), max(2., .06 * (y1 - y0))
+  top, bottom = float(np.median([b[1] for b in rest])), float(np.median([b[3] for b in rest]))
+  if (not .6 <= small / (y1 - y0) <= .95 or abs(bottom - y1) > slack or
+      any(abs(b[1] - top) > slack or abs(b[3] - bottom) > slack for b in rest)):
+    return ''
+  text = _letters_in(image[y0:y1, x0:x1], 0., y1 - y0, weight)
+  for left, up, right, down in rest:
+    text += _letters_in(image[up:down, left:right], up - top, small, weight)
+  text = text.upper().replace('0', 'O')
+  return text.capitalize() if text in CARDINALS else ''
+
+
+def read_line(image, weight: str = 'Bold') -> str:
+  """The text in one row of lettering, or '' when any letter is unclear."""
+  boxes = _boxes(image)
   if not boxes:
     return ''
-  top = min(b[1] for b in boxes)
-  cap = float(np.median([b[3] for b in boxes])) - top
+  top, cap = _measure(boxes)
   if cap < 12:
     return ''
-  text, previous = '', None
-  for x0, y0, x1, y1 in boxes:
-    found = _letters_in(image[y0:y1, x0:x1], y0 - top, cap, weight)
-    if not found:
+  text = []
+  for word in _words(boxes, cap):
+    letters_read = [] if (found := _cardinal(image, word, weight)) else [
+      _letters_in(image[y0:y1, x0:x1], y0 - top, cap, weight) for x0, y0, x1, y1 in word]
+    if not found and not all(letters_read):
       return ''
-    if previous is not None and x0 - previous > cap * .28:
-      text += ' '
-    text, previous = text + found, x1
-  return re.sub(r'\bl(?=[a-z-])', 'I', text)   # a capital I and a small l are the same bar; no street word starts with a small l
+    text.append(found or ''.join(letters_read))
+  return re.sub(r'\bl(?=[a-z-])', 'I', ' '.join(text))   # a capital I and a small l are the same bar; no street word starts with a small l
+
+
+def read_road(row) -> tuple[str, bool]:
+  """A row of a street name and whether all of it was read. A sign or word at either end that cannot be read is left out."""
+  if text := read_line(row):
+    return text, True
+  boxes = _boxes(row)
+  words = _words(boxes, _measure(boxes)[1]) if boxes else []
+  if len(words) > 1:
+    for part in (row[:, words[1][0][0]:], row[:, :words[-2][-1][2]]):
+      if text := read_line(part):
+        return text, False
+  return '', False
 
 
 def _units(text: str) -> str:
@@ -359,16 +412,20 @@ def read_turn(area, w: int, h: int) -> Turn | None:
   distance = parse_distance(read_line(head[:, words[1][0]:]))
   if distance is None:
     return None   # "Proceed to route" and anything else that is not a turn
-  lanes, road = (), []
+  lanes, road, unread = (), [], []
   for start, end in rows[1:]:
     row = image[start:end]
     if found := _lanes(row):
       lanes = found
-    elif text := read_line(row):
-      road.append(text)
+    else:
+      text, whole = read_road(row)
+      if text:
+        road.append(text)
+      if not whole:
+        unread.append(row.copy())
   mark = head[:, words[0][0]:words[0][1]]
   arrow = read_arrow(mark)
-  return Turn(arrow, distance, ' '.join(road).replace(' •', '').strip(), lanes, None if arrow else mark.copy())
+  return Turn(arrow, distance, ' '.join(road).replace(' •', '').strip(), lanes, None if arrow else mark.copy(), tuple(unread))
 
 
 # ---- the arrival card -----------------------------------------------------------------------------------------
@@ -377,7 +434,8 @@ def read_arrival(image) -> Arrival | None:
     image = 255 - image
   image = np.where(image > 175, image, 0).astype(np.uint8)   # drops map labels under the card
   lines = [read_line(image[a:b], 'Regular') for a, b in runs((image > INK).any(1), min_len=12, min_gap=4)]
-  text = _units(lines[-1].replace('•', ' ')) if len(lines) >= 2 else ''
+  # The gap after a 1 can pass for a space: "13" reads as "1 3".
+  text = _units(re.sub(r'(?<=\d) (?=\d)', '', lines[-1]).replace('•', ' ')) if len(lines) >= 2 else ''
   found = re.fullmatch(r'(?:(\d+)\s*hr?\s*)?(\d+)\s*min\s+(\d+(?:\.\d+)?)\s*(mi|ft|km|m)', text.strip())
   if found is None:
     return None
@@ -440,8 +498,11 @@ class WazeGuidance(HeadUnitGuidance):
       same = self.turn is not None and (turn.arrow, turn.road) == (self.turn.arrow, self.turn.road)
       if same and turn.distance == self.turn.distance:
         self.pending = None
+        self._read_totals(screen.arrival)
         if self.published is None:   # expired at a long stop, or another app had the handoff
           self._publish()
+        else:
+          self._publish_totals()
         return
       if not same or turn.distance > self.turn.distance:
         # A new step, or one that moved away: shown once two reads agree, since the box may be mid-change.
@@ -453,27 +514,42 @@ class WazeGuidance(HeadUnitGuidance):
 
   def _accept(self, turn: Turn, arrival: Arrival | None, new: bool) -> None:
     kind, modifier = MANEUVERS.get(turn.arrow, ('', ''))
-    # Lanes and totals only change along with the distance: navigation counts the distance down from when it was sent.
     self.turn = turn
     self.step = {'maneuverType': kind, 'maneuverModifier': modifier,
                  'roadName': '' if kind == 'arrive' else turn.road,   # the destination's name stays on the phone
                  'lanes': [{'active': lit, 'directions': [direction], 'activeDirection': direction if lit else ''}
                            for direction, lit in turn.lanes]}
-    if arrival is not None:
-      self.totals = {'remainingMeters': round(arrival.meters), 'remainingSeconds': round(arrival.seconds)}, self.clock()
-    totals, read = self.totals
-    self.position = {'distanceMeters': round(turn.distance, 1), **(totals if self.clock() - read <= TOTALS_S * 1e9 else {})}
+    self._read_totals(arrival)
     if self.trace is not None and (new or self.trace.distance_due()):
       self.trace.steps += new
       self._note('waze_step' if new else 'waze_distance', **self.step, **self.position)
-      if new and turn.unknown is not None:
-        ok, png = cv2.imencode('.png', turn.unknown)
-        if ok:
-          self.trace.picture(png.tobytes())
+      if new:
+        for picture in (turn.unknown, *(turn.unread if kind != 'arrive' else ())):   # nor is the destination's name saved
+          if picture is not None and (png := cv2.imencode('.png', picture))[0]:
+            self.trace.picture(png[1].tobytes())
     was = self.published is not None
     self._publish()
     if self.published is not None and not was and self.trace is not None:
       self.trace.published += 1
+
+  def _read_totals(self, arrival: Arrival | None) -> None:
+    if arrival is not None:
+      self.totals = {'remainingMeters': round(arrival.meters), 'remainingSeconds': round(arrival.seconds)}, self.clock()
+    totals, read = self.totals
+    self.position = {'distanceMeters': round(self.turn.distance, 1), **(totals if self.clock() - read <= TOTALS_S * 1e9 else {})}
+
+  def _publish_totals(self) -> None:
+    """New totals beside an unchanged distance, which keeps its time: navigation counts it down from when it was read."""
+    from openpilot.starpilot.navigation.phone import observation_limit
+    old, observed = self.published
+    fields = {**self.payload(), 'session': self.session, 'sequence': old['sequence'], 'active': True}
+    age = self.clock() - observed
+    if fields == old or age > observation_limit(fields):
+      return
+    self.sequence += 1
+    fields['sequence'] = self.sequence
+    # Refused when another app has taken the handoff; the next read goes through _publish, which waits for it.
+    self.published = (fields, observed) if self._send(fields, age / 1e6) else None
 
   def payload(self) -> dict:
     fields = super().payload()
