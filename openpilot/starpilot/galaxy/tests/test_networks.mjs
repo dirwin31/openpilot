@@ -37,7 +37,11 @@ globalThis.fetch = async (_url, options) => { sent.push(options?.body ? JSON.par
 await vm.move(1, -1)
 assert.deepEqual(sent.at(-1), { action: 'order', uuids: [second, first] })
 assert.equal(vm.move(0, -1), undefined)
+const delays = [], realTimeout = globalThis.setTimeout
+globalThis.setTimeout = (fn, ms, ...rest) => { delays.push(ms); return realTimeout(fn, ms, ...rest) }
 await vm.moveUplink(2, -1)
+globalThis.setTimeout = realTimeout
+assert.ok(delays.includes(60000), 'ranking Wi-Fi first can join a network, so it gets the long timeout')
 assert.deepEqual(sent.at(-1), { action: 'uplinks', order: ['wifi', 'bluetooth', 'cellular'] })
 assert.equal(vm.moveUplink(2, 1), undefined)
 assert.equal(vm.uplinkDetail('wifi'), 'Connected to Home.')

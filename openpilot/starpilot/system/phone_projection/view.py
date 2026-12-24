@@ -23,7 +23,7 @@ SLIDE_SECONDS = 0.25
 
 
 HIGHP = "#version 330 core\n" if cameraview.platform.system() == "Darwin" else "#version 300 es\nprecision highp float;\n"
-# Full precision and no colour change: thin phone text must land on exact texels.
+# Full precision and no color change: thin phone text must land on exact texels.
 PHONE_VERTEX_SHADER = HIGHP + """
 in vec3 vertexPosition;
 in vec2 vertexTexCoord;

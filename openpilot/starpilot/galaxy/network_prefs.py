@@ -468,10 +468,13 @@ class NetworkSettings:
       elif action == 'prefer' and set(payload) == {'action', 'value'} and payload['value'] in ('wifi', 'cellular'):
         self._save_prefs({**prefs, 'order': with_preferred(prefs['order'], payload['value'])})
         apply_preference(self.root, self.cli)
-      elif action == 'uplinks' and set(payload) == {'action', 'order'} and valid_order(payload['order']):
-        self._save_prefs({**prefs, 'order': list(payload['order'])})
-        apply_preference(self.root, self.cli)
         if payload['value'] == 'wifi' and (moving := self._move_up(permitted, background)) is not None:
+          return moving
+      elif action == 'uplinks' and set(payload) == {'action', 'order'} and valid_order(payload['order']):
+        ranked = {**prefs, 'order': list(payload['order'])}
+        self._save_prefs(ranked)
+        apply_preference(self.root, self.cli)
+        if preferred(ranked) == 'wifi' and (moving := self._move_up(permitted, background)) is not None:
           return moving
       elif action == 'pauseHotspot' and set(payload) == {'action', 'value'} and type(payload['value']) is bool:
         self._save_prefs({**prefs, 'pauseHotspot': payload['value']})

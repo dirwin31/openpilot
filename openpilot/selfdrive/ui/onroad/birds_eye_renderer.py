@@ -14,7 +14,7 @@ and the overlay card in the StarPilot widget wash.
 Drawing cost: a frame issues O(ribbons) C calls, not O(vertices). Each road edge, lane line and the road fill is
 one single-coloured DrawTriangleStrip per valid run (each line ends at its own distance, bem.line_rows) and the
 path is one strip, both ending in a hard cut; with SOFT_ENDS on (it is off) a few constant-alpha strips step
-through a soft end instead. Only the per-row colour modes (experimental accel tint, rainbow, colour gradient) replay per-vertex
+through a soft end instead. Only the per-row color modes (experimental accel tint, rainbow, color gradient) replay per-vertex
 quads, for the path alone. A car is one DrawTriangleFan per face that looks toward the camera (about ten).
 """
 from collections.abc import Callable
@@ -174,7 +174,7 @@ class _Gpu3d:
     return value.value
 
   def upload(self, positions: np.ndarray, colors: np.ndarray) -> tuple:
-    """(vao, position vbo, colour vbo, vertex count) for a triangle list."""
+    """(vao, position vbo, color vbo, vertex count) for a triangle list."""
     positions = np.ascontiguousarray(positions, dtype=np.float32)
     colors = np.ascontiguousarray(colors, dtype=np.uint8)
     vao = self.load_vao()
@@ -263,7 +263,7 @@ STOP_LINE_FRAMES = 3          # model frames a planned stop must persist before 
 STOP_LINE_DEPTH = 1.2         # m, the line's depth along the road
 STOP_LINE_PX = 30             # its least depth on screen, so it reads far away
 STOP_LINE = (240, 242, 248)
-PLAN_TINT_MIN = 0.4           # m/s^2: a plan braking less than this leaves the path one colour
+PLAN_TINT_MIN = 0.4           # m/s^2: a plan braking less than this leaves the path one color
 PLAN_TINT_FULL = 2.0          # m/s^2: braking this hard turns the path fully warm
 PLAN_SLOW = np.array((255, 176, 46))
 NAV_ARROW = (250, 251, 255)
@@ -340,7 +340,7 @@ MAP_BEHIND = 25.0             # m of map kept behind the camera
 PREVIEW_S = 2.0           # s: the lead preview's horizon (leadsV3 points are at t = 0, 2 .. 10 s)
 PREVIEW_MIN = (1.5, 0.5)  # m: the preview is drawn only once the lead moves this far ahead/behind or across
 # Lines narrower than this many pixels are widened to it: what the far end of the view shows. Near the car the
-# metre widths are wider anyway.
+# meter widths are wider anyway.
 LANE_MIN_PX = 3.0
 EGO_LANE_MIN_PX = 3.5
 EDGE_MIN_PX = 3.5
@@ -404,7 +404,7 @@ PATH_GLOW_SPREAD, PATH_GLOW_ALPHA = 2.4, 0.22  # the path's halo: this many time
 SHADOW_GROW, SHADOW_SOFT, SHADOW_RADIUS = 0.12, 0.35, 0.55  # m: a car's soft shadow beyond its body, its blur, its corners
 GPU_SHADOW_ALPHA = 150
 PREVIEW_ALPHA = 160
-UNDERGLOW = (0.55, 0.45, 0.9, 85)  # m beyond the ego's body, its blur, its corner rounding, alpha: the path colour, engaged
+UNDERGLOW = (0.55, 0.45, 0.9, 85)  # m beyond the ego's body, its blur, its corner rounding, alpha: the path color, engaged
 BRAKE_GLOW = (0.9, 0.8, 1.1, 70)   # m half length and half width of the red light a braking car throws behind it, blur, alpha
 GPU_ROUTE_WIDTH, GPU_ROUTE_ALPHA = 1.3, 150  # m: a thin line like a navigation app's, see-through
 GPU_ROUTE_RGB, GPU_ROUTE_CASING = (130, 185, 255), (80, 130, 215)
@@ -850,20 +850,20 @@ def _points(pts: np.ndarray):
 
 
 def _strip(pts: np.ndarray, rgba) -> tuple:
-  """One DrawTriangleStrip call: interleaved [L0, R0, L1, R1, ..] points in one colour."""
+  """One DrawTriangleStrip call: interleaved [L0, R0, L1, R1, ..] points in one color."""
   ptr, n = _points(pts)
   return _raw.DrawTriangleStrip, ptr, n, _ccolor(rgba)
 
 
 def _fan(pts: np.ndarray, rgba) -> tuple:
-  """One DrawTriangleFan call: a convex polygon in one colour."""
+  """One DrawTriangleFan call: a convex polygon in one color."""
   ptr, n = _points(pts)
   return _raw.DrawTriangleFan, ptr, n, _ccolor(rgba)
 
 
 def _strips(points: np.ndarray, runs, colors) -> list:
   """DrawTriangleStrip ops over row runs [(lo, hi)] of one ribbon's interleaved points (bem.strip_points), each in
-  its own colour. All share one buffer: each op's pointer is an offset into it, and the buffer itself rides along
+  its own color. All share one buffer: each op's pointer is an offset into it, and the buffer itself rides along
   as a trailing no-op entry so the pointers stay valid as long as the op list lives."""
   if not runs:
     return []
@@ -886,7 +886,7 @@ def _cpu_triangles(points: np.ndarray, colors: np.ndarray) -> None:
 
 
 def _cpu_fan(points: np.ndarray, rgba) -> tuple:
-  """A screen-space convex polygon in one colour, filled by Raylib's CPU span filler (software renderer only)."""
+  """A screen-space convex polygon in one color, filled by Raylib's CPU span filler (software renderer only)."""
   r, g, b = (int(v) for v in rgba[:3])  # as _ccolor rounds
   a = int(max(0, min(255, round(rgba[3]))))
   return _cpu_polygon, points, _solid((a << 24) | (b << 16) | (g << 8) | r)
@@ -919,7 +919,7 @@ def _run(ops) -> None:
     any(starmap(_call, ops))  # every call returns None, so any() just drains the iterator in C
 
 
-# Per-vertex quads, kept for the path's per-row colour modes only. Each quad is color0, vertex0, vertex1, color1,
+# Per-vertex quads, kept for the path's per-row color modes only. Each quad is color0, vertex0, vertex1, color1,
 # vertex2, vertex3, so a ribbon row fades along its length.
 Layer = list
 EMPTY: Layer = []
@@ -986,8 +986,8 @@ def _op_vertices(ops, kind: float = beg.FLAT, parameter: float = 0.0) -> list:
   for op in ops or ():
     function = op[0]
     if function is _raw.DrawTriangleStrip or function is _raw.DrawTriangleFan:
-      colour = op[3]
-      rgba = (colour.r, colour.g, colour.b, colour.a)
+      color = op[3]
+      rgba = (color.r, color.g, color.b, color.a)
       points = _op_array(op)
       parts.append(beg.ribbon(points, rgba, kind, parameter) if function is _raw.DrawTriangleStrip else beg.fan(points, rgba))
   return parts
@@ -995,7 +995,7 @@ def _op_vertices(ops, kind: float = beg.FLAT, parameter: float = 0.0) -> list:
 
 def _gpu_ribbon(left: np.ndarray, right: np.ndarray, valid: np.ndarray, rgb, alpha, kind: float = beg.FLAT,
                 spread: float = 1.0) -> list:
-  """A ribbon's unbroken runs as vertex arrays, its alpha (scalar or per row) and colour (rgb (3,) or per row (N, 3))
+  """A ribbon's unbroken runs as vertex arrays, its alpha (scalar or per row) and color (rgb (3,) or per row (N, 3))
   interpolated smoothly along it on the GPU, so a soft end is one strip instead of stepped constant-alpha pieces.
   spread > 1 widens it about its middle (the path's halo)."""
   n = left.shape[0]
@@ -1009,8 +1009,8 @@ def _gpu_ribbon(left: np.ndarray, right: np.ndarray, valid: np.ndarray, rgb, alp
   parts = []
   for lo, hi in bem.valid_runs(ok):
     if hi - lo >= 2:
-      colours = np.repeat(rows[lo:hi], 2, axis=0)
-      parts.append(beg.ribbon(bem.strip_points(left[lo:hi], right[lo:hi]), colours, kind))
+      colors = np.repeat(rows[lo:hi], 2, axis=0)
+      parts.append(beg.ribbon(bem.strip_points(left[lo:hi], right[lo:hi]), colors, kind))
   return parts
 
 
@@ -1244,22 +1244,22 @@ def _tile_pick(tile: _TileTriangles, shown: np.ndarray) -> tuple:
   return pick
 
 
-_tile_palettes: dict = {}  # (tile layer keys, id(colours), above) -> (colours, palette, deck flags, deck palette)
+_tile_palettes: dict = {}  # (tile layer keys, id(colors), above) -> (colors, palette, deck flags, deck palette)
 
 
-def _tile_palette(keys: tuple, colours: dict, fallback, above: int) -> tuple:
+def _tile_palette(keys: tuple, colors: dict, fallback, above: int) -> tuple:
   """A tile's packed colors per layer key, which keys are bridge decks above level `above`, and their see-through
-  colors. The colours dict is rebuilt whenever the map's alpha changes, so a palette is kept until then."""
-  slot = (keys, id(colours), above)
+  colors. The colors dict is rebuilt whenever the map's alpha changes, so a palette is kept until then."""
+  slot = (keys, id(colors), above)
   held = _tile_palettes.get(slot)
-  if held is None or held[0] is not colours:
+  if held is None or held[0] is not colors:
     if len(_tile_palettes) >= 64:
       _tile_palettes.clear()
-    palette = np.array([_packed_color(colours.get(key, fallback)) for key in keys], np.uint32)
+    palette = np.array([_packed_color(colors.get(key, fallback)) for key in keys], np.uint32)
     alpha = (palette >> 24) * MAP_OVERPASS_ALPHA
     see_through = (palette & 0xFFFFFF) | (alpha.astype(np.uint32) << 24)
     over = np.array([key // MAP_DECK_KEY > above for key in keys], np.uint8)
-    held = _tile_palettes[slot] = (colours, palette, over, see_through)
+    held = _tile_palettes[slot] = (colors, palette, over, see_through)
   return held[1:]
 
 
@@ -1323,13 +1323,13 @@ def _software() -> bool:
 
 SKIRT, ROOF_HEIGHT = 0.3, 1.42  # meters above the road: the sills and the roof
 DECK_NOSE, DECK_COWL, DECK_REAR, DECK_TAIL = 0.66, 0.86, 0.9, 0.78  # the deck's height: nose, windscreen, rear window, tail
-BODY, GLASS, LIGHT = 0, 1, 2                  # a face's part: which palette entry colours it
+BODY, GLASS, LIGHT = 0, 1, 2                  # a face's part: which palette entry colors it
 AMBIENT, DIFFUSE = 0.56, 0.5                  # flat shading: a face is AMBIENT + DIFFUSE * max(0, normal . light)
 LIGHT_DIRECTION = np.array([-0.35, -0.3, 0.9]) / np.linalg.norm([-0.35, -0.3, 0.9])  # toward the light: above, behind, left
 
 
 class CarMesh(NamedTuple):
-  """A low-poly car centred at the origin (x forward, y right, z up), faces in painter order for a camera above:
+  """A low-poly car centered at the origin (x forward, y right, z up), faces in painter order for a camera above:
   body walls, tail lights, deck, cabin walls, roof. Every face is a convex polygon."""
   vertices: np.ndarray   # (V, 3)
   parts: tuple           # per face: BODY, GLASS or LIGHT
@@ -1360,7 +1360,7 @@ def _car_deck(u):
 
 @lru_cache(maxsize=8)
 def _car_plan(length: float, width: float) -> np.ndarray:
-  """The rounded footprint (N, 2), centred, in car_outline's vertex order: nose, left flank, tail, right flank."""
+  """The rounded footprint (N, 2), centered, in car_outline's vertex order: nose, left flank, tail, right flank."""
   u = np.sin(np.linspace(1.0, -1.0, 12) * math.pi / 2)
   w = _car_width(u, width / 2)
   return np.concatenate((np.column_stack((u * length / 2, -w)), np.column_stack((u[::-1] * length / 2, w[::-1]))))
@@ -1510,7 +1510,7 @@ class RoadDraw(NamedTuple):
 
 
 class PathDraw(NamedTuple):
-  """Cached path ops in meters on the ground: constant-alpha strips (or per-vertex quads in a per-row colour
+  """Cached path ops in meters on the ground: constant-alpha strips (or per-vertex quads in a per-row color
   mode), the curvature edge, and where the path ends (car frame x, y, heading) for the stop bar."""
   strips: list
   quads: Layer
@@ -2169,7 +2169,7 @@ class BirdsEyeRenderer(Widget):
     return self._cached('gpu_path', key, build, keep=arrays)
 
   def _build_gpu_path(self, scene, reference: Reference, end: float):
-    """_build_path's ribbon with its colour per row and its soft end per vertex, plus its halo."""
+    """_build_path's ribbon with its color per row and its soft end per vertex, plus its halo."""
     grid, ys_all = scene.grid, scene.path
     x0 = EGO_FRONT - 0.5
     runs = bem.valid_runs(np.isfinite(ys_all) & (grid >= x0) & (grid <= end))
@@ -2325,7 +2325,7 @@ class BirdsEyeRenderer(Widget):
       parts += [beg.fan(self._preview_link(x, y, px, py), _rgba(rgb, 90 * a)),
                 beg.shape_quad(px, py, heading, body, _rgba(rgb, PREVIEW_ALPHA * a), beg.OUTLINE, reach=0.2)]
     ego = (EGO_FRONT - EGO_LENGTH / 2, 0.0, 0.0)
-    if scene.engaged:  # the car floats on a glow of the path's colour
+    if scene.engaged:  # the car floats on a glow of the path's color
       grow, blur, radius, alpha = UNDERGLOW
       rgb = self._path_rgb_alpha(scene)[0]
       parts.append(beg.shape_quad(*ego, (EGO_LENGTH / 2 + grow, EGO_WIDTH / 2 + grow, radius + grow), _rgba(rgb, alpha * a),
@@ -2456,7 +2456,7 @@ class BirdsEyeRenderer(Widget):
 
   @staticmethod
   def _rows(rgb, alpha, n: int) -> np.ndarray:
-    """(n, 4) per-row RGBA of one colour (rgb (3,) or (n, 3)) at one alpha."""
+    """(n, 4) per-row RGBA of one color (rgb (3,) or (n, 3)) at one alpha."""
     rows = np.empty((n, 4))
     rows[:, :3] = rgb
     rows[:, 3] = alpha
@@ -2518,7 +2518,7 @@ class BirdsEyeRenderer(Widget):
   def _lane_pair(scene) -> list:
     """The map-colored road under the car where the fill is otherwise off: the ego lane only, SLAB_MARGIN past its
     two lines and never past the road edges. Always the ego lane, however sure the model is of its lines or the
-    outer ones, so the highlight never jumps out to a neighbouring lane or the edges and back. Without the model's
+    outer ones, so the highlight never jumps out to a neighboring lane or the edges and back. Without the model's
     lane lines at all, nothing."""
     lanes = scene.lanes
     if len(lanes) != 4:
@@ -2673,7 +2673,7 @@ class BirdsEyeRenderer(Widget):
     (with SOFT_ENDS off, a hard cut there: one strip per unbroken line).
 
     Each line stops at min(reach, where its own yStd passes bem.LINE_STD_LIMIT, its data end) and fades out over its
-    last bem.end_fade_length metres as a few constant-alpha strips (LINE_ALPHA_STEP), unless that soft end starts
+    last bem.end_fade_length meters as a few constant-alpha strips (LINE_ALPHA_STEP), unless that soft end starts
     beyond the reference zoom's top edge, where it could not be seen."""
     grid = scene.grid
     start, top = self.config.x_min, reference.view.x_max if SOFT_ENDS or ROAD_SOFT_ENDS else -math.inf
@@ -2737,14 +2737,14 @@ class BirdsEyeRenderer(Widget):
     """_build_road's ops from one native pass (_ribbon.ribbon_strips): the same rows, sides, soft-end groups and
     strips, all in one shared point buffer."""
     grid = scene.grid
-    ribbons, colours = [], []
+    ribbons, colors = [], []
     if pair:
       (a, a_std), (b, b_std) = pair
       ribbons.append((a, b, min(reach, bem.std_end(grid, a_std), bem.std_end(grid, b_std)), 0.0, 0.0, fill[1] * self.opacity))
-      colours.append(fill[0])
+      colors.append(fill[0])
     for offsets, width, min_px, rgb, alpha, ystd in styles:
       ribbons.append((offsets, None, min(reach, bem.std_end(grid, ystd)), width, min_px, alpha))
-      colours.append(rgb)
+      colors.append(rgb)
     depth = reference.view.matrix[3]
     points, item, first, count, alpha = _native_strips(grid, ribbons, start, TAIL_STEP, top, depth[0], depth[3],
                                                        reference.view.focal, LINE_ALPHA_STEP, THIN_SOFT_ENDS)
@@ -2752,7 +2752,7 @@ class BirdsEyeRenderer(Widget):
     road_ops: list = []
     line_ops: list = []
     for i, f, n, a in zip(item.tolist(), first.tolist(), count.tolist(), alpha.tolist(), strict=True):
-      (road_ops if i == road else line_ops).append((strip, base + 8 * f, n, _ccolor((*colours[i], a))))
+      (road_ops if i == road else line_ops).append((strip, base + 8 * f, n, _ccolor((*colors[i], a))))
     for ops in (road_ops, line_ops):
       if ops:
         ops.append((_keep, points))
@@ -2815,7 +2815,7 @@ class BirdsEyeRenderer(Widget):
     return self._cached('path', key, build, keep=arrays)
 
   def _per_vertex_path(self, scene) -> bool:
-    """True in the path colour modes that need a colour per row: rainbow, colour gradient, experimental accel tint."""
+    """True in the path color modes that need a color per row: rainbow, color gradient, experimental accel tint."""
     from openpilot.starpilot.ui.road_colors import path_mode
     if not scene.engaged:
       return False
@@ -2843,10 +2843,10 @@ class BirdsEyeRenderer(Widget):
 
   def _build_path(self, scene, reference: Reference, end: float) -> PathDraw:
     """The path from just ahead of the ego to `end` as a ground-plane ribbon in meters, ending softly over its last
-    bem.end_fade_length metres.
+    bem.end_fade_length meters.
 
     Single-colour modes step that fade through constant-alpha strips (rows every TAIL_STEP in the fade, so each
-    strip is within PATH_ALPHA_STEP / 2 of the smooth alpha); per-row colour modes keep per-vertex quads."""
+    strip is within PATH_ALPHA_STEP / 2 of the smooth alpha); per-row color modes keep per-vertex quads."""
     grid, ys_all = scene.grid, scene.path
     x0 = EGO_FRONT - 0.5
     heading = None
@@ -3749,10 +3749,10 @@ class BirdsEyeRenderer(Widget):
     a = int(MAP_ALPHA * self.opacity * self._map_vis)
     if self._map_colours[0] != a:
       self._map_colours = a, {key: _ccolor(_rgba(map_key_rgb(key), a)) for key in MAP_KEYS}
-    colours = self._map_colours[1]
-    fallback = colours[4]
+    colors = self._map_colours[1]
+    fallback = colors[4]
     if ground is not None:
-      self._map_decks = self._map_tiles_cpu(placed, lateral, turn, x_max, ground, colours, fallback,
+      self._map_decks = self._map_tiles_cpu(placed, lateral, turn, x_max, ground, colors, fallback,
                                             above=self._map_level if self._map_road is not None else 0,
                                             clip=self._ground_clip)
       return
@@ -3770,7 +3770,7 @@ class BirdsEyeRenderer(Widget):
         if not shown.any():
           continue
         calls, strip = cells.calls, _raw.DrawTriangleStrip
-        ops = [(strip, ptr, n, colours.get(key, fallback))
+        ops = [(strip, ptr, n, colors.get(key, fallback))
                for ptr, n, key in map(calls.__getitem__, np.flatnonzero(shown[cells.cell_of]).tolist())]
         placed_camera = outer @ pose_matrix(*pose, lateral=lateral, turn=turn)
         _raw.rlSetMatrixModelview(_CMatrix(*placed_camera.astype(np.float32).ravel().tolist()))
@@ -3780,7 +3780,7 @@ class BirdsEyeRenderer(Widget):
       _raw.rlSetMatrixModelview(camera)
 
   @staticmethod
-  def _map_tiles_cpu(placed, lateral: float, turn: float, x_max: float, ground: bem.ViewParams, colours, fallback,
+  def _map_tiles_cpu(placed, lateral: float, turn: float, x_max: float, ground: bem.ViewParams, tile_colors, fallback,
                      above: int = MAP_DECK_LEVELS, clip: tuple | None = None) -> '_CpuFill | None':
     """_map_tiles for the software renderer, whose matrix stack rlSetMatrixModelview never reaches: each tile's
     vertices go through the camera and its pose on the CPU once a frame, and the cells in view are filled as one
@@ -3804,7 +3804,7 @@ class BirdsEyeRenderer(Widget):
         vertices, index, keys = _tile_pick(tile, shown)
         if not len(index):
           continue
-        palette, over, see_through = _tile_palette(tile.keys, colours, fallback, above)
+        palette, over, see_through = _tile_palette(tile.keys, tile_colors, fallback, above)
         points, colors, deck_points, deck_colors = _native_map_tile(
           np.ascontiguousarray(vertices, np.float32), index, keys, ground.matrix @ car, clip, palette, over, see_through)
         if len(deck_points):
@@ -3828,7 +3828,7 @@ class BirdsEyeRenderer(Widget):
         index, keys = _on_screen(pixels, index, keys, clip)
         if not len(index):
           continue
-      palette = np.array([_packed_color(colours.get(key, fallback)) for key in tile.keys], np.uint32)
+      palette = np.array([_packed_color(tile_colors.get(key, fallback)) for key in tile.keys], np.uint32)
       over = np.array([key // MAP_DECK_KEY > above for key in tile.keys], bool)[keys]
       if over.any():
         alpha = (palette >> 24) * MAP_OVERPASS_ALPHA
@@ -3873,7 +3873,7 @@ class BirdsEyeRenderer(Widget):
           self._route_dense = ('unsnapped', key), bew.route_pieces(lines, (), ROUTE_STEP), anchor
     placed = [(to_car(points, *pose, lateral, turn), dash) for points, dash in self._route_dense[1]]
     # While the car follows the route, the route near it runs through the car's lane: the route and the map's roads
-    # can be metres apart (a divided highway is two lines), and that is not the car being off the route.
+    # can be meters apart (a divided highway is two lines), and that is not the car being off the route.
     target = bew.route_offset_at_car([car for car, _ in placed])
     now = self.clock()
     fresh = self._route_lock_at is None or now - self._route_lock_at > 1.0
@@ -3975,7 +3975,7 @@ class BirdsEyeRenderer(Widget):
         centre = self._ribbon_centre(scene, x, centre, self._map_road[0])
         target = (centre - (y + (x - model_x) * math.tan(angle)), 0.0)
     else:  # the GPU map, or no model road: the road at the car itself, nearest to its GPS position (curves can't
-      # swap it for a neighbour the way a match 12 m ahead can)
+      # swap it for a neighbor the way a match 12 m ahead can)
       road = road_at(segments, x=0.0, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, oneway=oneway, index=True)
       if road is not None:
         y, angle, i = road
@@ -4152,7 +4152,7 @@ class BirdsEyeRenderer(Widget):
       rgb = bem.lead_color(lead.d_rel, lead.v_rel if math.isfinite(lead.v_rel) else 0.0)
       alpha = 255 * (1.0 if lead.radar else 0.7) * self.opacity
       lit = lead.braking or (scene.hard_brake and lead is leads[-1][0])
-      body = tuple(int(round(c / 8) * 8) for c in rgb)  # coarse steps keep the colour cache warm as the distance changes
+      body = tuple(int(round(c / 8) * 8) for c in rgb)  # coarse steps keep the color cache warm as the distance changes
       palettes.append(((body, round(alpha)), (LEAD_GLASS, round(alpha)), (EGO_BRAKE if lit else LEAD_LIGHT, round(alpha))))
       rgbs.append(rgb)
     # Poses snap to LEAD_POSE_STEP, so a lead holding its place reuses last frame's projected body.

@@ -20,9 +20,9 @@ import platform
 import numpy as np
 
 # One vertex layout for everything, 11 float32 columns (44 bytes): position x, y, z; the colour's four bytes packed
-# into one column; (across, along) for ribbons or local metres for shapes; (kind, kind parameter); normal for lit
+# into one column; (across, along) for ribbons or local meters for shapes; (kind, kind parameter); normal for lit
 # meshes. Plain float32 rows, not a structured dtype: numpy joins those many times faster.
-COLUMNS, COLOUR = 11, 3
+COLUMNS, COLOR = 11, 3
 POS, UV, KIND, NORMAL = slice(0, 3), slice(4, 6), slice(6, 8), slice(8, 11)
 FLAT, PATH, GLOW, SOFT, OUTLINE = 0.0, 1.0, 2.0, 3.0, 4.0   # ground kinds (the kind column)
 MODE_GROUND, MODE_BUILDING, MODE_CAR = 0.0, 1.0, 2.0         # per draw (uniform)
@@ -92,7 +92,7 @@ void main() {
       // ribbons: across is -1 at one side and +1 at the other; fans carry 0 and skip this
       float a = abs(vUV.x);
       float w = fwidth(vUV.x);
-      if (w > 0.0) c.a *= clamp((1.0 - a) / w + 0.5, 0.0, 1.0);  // anti-aliased, centred on the true edge
+      if (w > 0.0) c.a *= clamp((1.0 - a) / w + 0.5, 0.0, 1.0);  // anti-aliased, centered on the true edge
       if (kind > 0.5) {
         // the path: brighter down its middle, and while engaged a pulse of chevrons flowing ahead
         float f = fract((vUV.y - a * 1.4 - params.x * params.y) / 9.0);
@@ -182,8 +182,8 @@ def pack_rows(rgba: np.ndarray) -> np.ndarray:
 
 
 def set_colour(v: np.ndarray, rgba) -> None:
-  """Write the colour column through a uint32 view, so the packed bits are never read as a float."""
-  v.view(np.uint32)[..., COLOUR] = pack(rgba) if np.ndim(rgba) == 1 else pack_rows(rgba)
+  """Write the color column through a uint32 view, so the packed bits are never read as a float."""
+  v.view(np.uint32)[..., COLOR] = pack(rgba) if np.ndim(rgba) == 1 else pack_rows(rgba)
 
 
 def ribbon(points: np.ndarray, rgba, kind: float = FLAT, parameter: float = 0.0) -> np.ndarray:
@@ -219,7 +219,7 @@ def fan(points: np.ndarray, rgba) -> np.ndarray:
 def shape_quad(x: float, y: float, heading: float, size: tuple[float, float, float], rgba, kind: float,
                parameter: float = 0.0, reach: float = 0.0) -> np.ndarray:
   """Four vertices covering a rounded rectangle of size (half length, half width, corner radius) on the road, reach
-  metres beyond it for a soft edge. uv is the local position in metres and the normal carries the size, so the
+  meters beyond it for a soft edge. uv is the local position in meters and the normal carries the size, so the
   fragment shader draws the shape exactly, whatever the quad."""
   half_length, half_width = size[0] + reach, size[1] + reach
   local = np.array([(-half_length, -half_width), (-half_length, half_width), (half_length, -half_width),

@@ -272,7 +272,7 @@ class NetworkPanelTests(unittest.TestCase):
     session._on_destination_change = Mock()
     session._snapshot_cache = None
     session.sidebar_expanded = True
-    object.__setattr__(session, "view", NS(render=Mock(), settings=NS(render_rail=Mock())))
+    object.__setattr__(session, "view", NS(render=Mock(), onroad=None, settings=NS(render_rail=Mock())))
     session.notice = ""
     session.network_layer = Mock(return_value=True)
     session._emit(ShellRequest("settings", SettingsAction(SettingsActionKind.REQUEST_DESTINATION,
@@ -309,7 +309,7 @@ class NetworkPanelTests(unittest.TestCase):
     session._mode = ShellMode.SETTINGS
     session.profile = runtime_app.Profile.LARGE
     object.__setattr__(session, "input", NS(cancel=Mock()))
-    object.__setattr__(session, "view", NS(render=Mock(), settings=NS(render_rail=Mock())))
+    object.__setattr__(session, "view", NS(render=Mock(), onroad=None, settings=NS(render_rail=Mock())))
     object.__setattr__(session, "fonts", NS(draw=Mock()))
     session._on_destination_change = Mock()
     session.notice = ""

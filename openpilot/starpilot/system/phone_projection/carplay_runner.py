@@ -50,9 +50,9 @@ SPEECH_APP_STATE, SPEECH_SPEAKING, ENTITY_CONTROLLER = 1, 1, 1
 SPEECH_STREAM = "carplay-speech"
 
 
-def phone_speaking(params) -> bool | None:
+def phone_speaking(modes) -> bool | None:
   """Whether a modesChanged says the iPhone is speaking (a navigation prompt or Siri); None when it does not say."""
-  states = params.get("appStates") if isinstance(params, dict) else None
+  states = modes.get("appStates") if isinstance(modes, dict) else None
   for state in states if isinstance(states, list) else []:
     if isinstance(state, dict) and state.get("appStateID") == SPEECH_APP_STATE:
       return state.get("entity") == ENTITY_CONTROLLER and state.get("speechMode") == SPEECH_SPEAKING

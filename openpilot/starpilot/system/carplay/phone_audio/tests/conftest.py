@@ -201,6 +201,10 @@ def aac_units():
   def encode(rate):
     source = f"aevalsrc=0.5*sin(2*PI*1000*t)|0.5*sin(2*PI*3000*t):s={rate}:d=0.5"
     command = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source, "-c:a", "aac", "-b:a", "160k", "-f", "adts", "-"]
-    return split_adts(subprocess.run(command, capture_output=True, check=True).stdout)
+    result = subprocess.run(command, capture_output=True)
+    if b"'lavfi'" in result.stderr:
+      raise pytest.skip.Exception("this ffmpeg build has no tone generator") from None
+    result.check_returncode()
+    return split_adts(result.stdout)
 
   return {rate: encode(rate) for rate in (44100, 48000)}

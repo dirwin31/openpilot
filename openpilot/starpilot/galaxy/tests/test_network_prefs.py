@@ -137,6 +137,15 @@ def test_preferring_wifi_moves_up_to_the_top_saved_network_in_range(tmp_path):
   assert joins(calls) == [['--wait', '15', 'connection', 'up', 'uuid', PHONE, 'ifname', 'wlan0']]
 
 
+def test_ranking_wifi_above_cellular_also_moves_up(tmp_path):
+  calls = []
+  made = NetworkSettings(tmp_path, NetworkManagerCli(in_range_run(calls)), Mock(), link=lambda: {'link': 'wifi'})
+  made.apply({'action': 'uplinks', 'order': ['cellular', 'bluetooth', 'wifi']}, lambda: True)
+  assert joins(calls) == []
+  made.apply({'action': 'uplinks', 'order': ['bluetooth', 'wifi', 'cellular']}, lambda: True)
+  assert joins(calls) == [['--wait', '15', 'connection', 'up', 'uuid', PHONE, 'ifname', 'wlan0']]
+
+
 def test_reorder_moves_up_but_never_while_android_auto_is_on(tmp_path):
   calls = []
   run = in_range_run(calls)

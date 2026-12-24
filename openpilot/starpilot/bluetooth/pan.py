@@ -31,7 +31,6 @@ from openpilot.starpilot.bluetooth.owner import (
   ADAPTER, BLUEZ, DEVICE, BluetoothRejected, BluetoothUnavailable, normalized_address,
 )
 from openpilot.starpilot.bluetooth.radio_preference import RadioPreference
-from openpilot.starpilot.storage import starpilot_storage_root
 
 NAP_UUID = '00001116-0000-1000-8000-00805f9b34fb'
 IAP2_UUID = '00000000-deca-fade-deca-deafdecacafe'
@@ -189,6 +188,7 @@ def read_uplink_order() -> list[str]:
 
 
 def config_path(root: Path | None = None) -> Path:
+  from openpilot.starpilot.storage import starpilot_storage_root  # the updater imports this module without the hardware layer
   base = starpilot_storage_root() if root is None else Path(root)
   return base / 'bluetooth-pan.json'
 

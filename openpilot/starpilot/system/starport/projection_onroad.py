@@ -751,7 +751,7 @@ class ProjectionOnroad:
     self.fonts.draw('Ready when driving', self.native.font_role.MEDIUM, 55, text_x + 5, middle + 20, rl.Color(222, 204, 255, 255))
 
   def _standby_stacked(self, logo, purple):
-    """A narrow view (beside a phone screen): logo above the text, both centred and scaled to fit."""
+    """A narrow view (beside a phone screen): logo above the text, both centered and scaled to fit."""
     rl = self.native.rl
     roles = self.native.font_role
     inner = self.width - 320

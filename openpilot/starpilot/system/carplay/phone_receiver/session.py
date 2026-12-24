@@ -285,8 +285,8 @@ class Session:
       self._modes_changed(params)
     self._notify(self._host.command, kind, params)
 
-  def _modes_changed(self, params: dict[str, Any]) -> None:
-    states = params.get("appStates")
+  def _modes_changed(self, modes: dict[str, Any]) -> None:
+    states = modes.get("appStates")
     for state in states if isinstance(states, list) else ():
       if not isinstance(state, dict) or state.get("appStateID") != PHONE_CALL_STATE:
         continue

@@ -113,7 +113,8 @@ while IFS= read -r -d '' f; do
   if [[ -f $f ]]; then
     ALL_FILES+=("$f")
     # Vendored third-party sources keep their upstream indentation.
-    if [[ $f == *.py && $f != openpilot/starpilot/galaxy_bluetooth/vendor/* ]]; then
+    if [[ $f == *.py && $f != openpilot/starpilot/galaxy_bluetooth/vendor/* &&
+          $f != openpilot/starpilot/system/starport/gpu_raylib/raylib_nb/* ]]; then
       PYTHON_FILES+=("$f")
     fi
   fi

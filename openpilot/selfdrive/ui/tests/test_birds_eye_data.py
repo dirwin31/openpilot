@@ -38,7 +38,7 @@ def test_ring_strip_is_a_closed_stroke_of_the_given_width():
   ring = bem.ring_strip(square, 2.0)
   assert ring.shape == (10, 2) and np.allclose(ring[:2], ring[-2:]), 'closed: the first pair repeats'
   outer, inner = ring[0:8:2], ring[1:8:2]
-  # Centred on the edges: one point of each corner pair lies 1 px outside the square, the other 1 px inside.
+  # Centered on the edges: one point of each corner pair lies 1 px outside the square, the other 1 px inside.
   spans = sorted([np.ptp(outer[:, 0]), np.ptp(inner[:, 0])])
   assert spans == pytest.approx([8.0, 12.0])
 
@@ -165,7 +165,7 @@ def test_stopped_lane_lines_reach_on_and_fade_while_the_path_stays_short():
     far = max(_op_points(op)[:, 0].max() for op in _draw_ops(ops))
     assert far == pytest.approx(ber.ROAD_MIN_REACH, abs=0.6), 'the road reaches on past the 10 m the camera view draws'
   alphas = {op[3].a for op in _draw_ops(road.lines)}
-  assert len(alphas) > 2, 'each line fades out over its last metres in a few steps instead of cutting off'
+  assert len(alphas) > 2, 'each line fades out over its last meters in a few steps instead of cutting off'
   path = view._path_draw(view.scene, reference)
   strips = _draw_ops(path.strips)
   assert len(strips) == 1, 'the path is one strip of one alpha'

@@ -51,7 +51,7 @@ class Turn:
   distance: float | None = None
   road: str = ''
   lanes: tuple = ()             # (direction, lit) left to right
-  unknown: np.ndarray | None = field(default=None, compare=False, repr=False)   # the picture of an arrow not recognised
+  unknown: np.ndarray | None = field(default=None, compare=False, repr=False)   # the picture of an arrow not recognized
   unread: tuple = field(default=(), compare=False, repr=False)                  # and of rows that were not read in full
 
 
@@ -135,7 +135,7 @@ def _match(glyph, drop: float, cap: float, weight: str) -> tuple[float, str]:
 
 
 def _letters_in(glyph, drop: float, cap: float, weight: str, depth: int = 0) -> str:
-  """The letter in a shape, or the letters when neighbours such as "kw" touch; '' when unclear."""
+  """The letter in a shape, or the letters when neighbors such as "kw" touch; '' when unclear."""
   score, char = _match(glyph, drop, cap, weight)
   if score >= GLYPH_MIN:
     return char

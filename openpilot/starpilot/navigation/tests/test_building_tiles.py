@@ -134,7 +134,7 @@ def test_mesh_has_walls_and_a_roof_shaded_by_side():
   assert len(set(walls.tolist())) > 1, "walls facing the light are brighter than the others"
   assert (mesh.colors[:, :3].max(axis=1) <= max(BUILDING_ROOF)).all(), "muted: nothing brighter than the roofs"
   north, east = mesh.positions[:, 0], mesh.positions[:, 1]
-  assert (north <= 0).all() and (east >= 0).all(), "metres south/east of the tile's top-left corner"
+  assert (north <= 0).all() and (east >= 0).all(), "meters south/east of the tile's top-left corner"
 
 
 def test_stop_signs_lights_and_yields_decode_store_and_reach_the_mesh():
@@ -143,7 +143,7 @@ def test_stop_signs_lights_and_yields_decode_store_and_reach_the_mesh():
     (700, 800, {"class": "traffic_signals", "type": "traffic_signals"}),
     (900, 100, {"class": "yield_sign", "type": "yield_sign"}),
     (50, 50, {"class": "turning_circle", "type": "turning_circle"}),        # not a traffic control
-    (EXTENT + 20, 100, {"class": "stop_sign", "type": "stop_sign"}),        # the neighbour tile's, in the buffer
+    (EXTENT + 20, 100, {"class": "stop_sign", "type": "stop_sign"}),        # the neighbor tile's, in the buffer
   ])
   buildings, controls = bt.decode_mvt_details(data)
   assert len(buildings) == 1

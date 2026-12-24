@@ -93,7 +93,10 @@ def audio_config(rate: int, channels: int) -> bytes:
   return field(1, rate) + field(2, 16) + field(3, channels)
 
 
-def service_discovery_response(cfg: HeadUnitConfig, ch: Channels = Channels()) -> bytes:
+DEFAULT_CHANNELS = Channels()
+
+
+def service_discovery_response(cfg: HeadUnitConfig, ch: Channels = DEFAULT_CHANNELS) -> bytes:
   services = []
   sensors = field(1, field(1, SENSOR_DRIVING_STATUS)) + field(1, field(1, SENSOR_NIGHT))
   services.append(field(1, ch.sensors) + field(2, sensors))
@@ -143,7 +146,7 @@ def touch_event(action: int, pointers: list[tuple[int, int, int]], action_index:
 
 class HeadUnitSession:
   def __init__(self, sock, cfg: HeadUnitConfig, sink, log: Callable[[str], None] = print, *,
-               certificate: str | Path, private_key: str | Path, channels: Channels = Channels(),
+               certificate: str | Path, private_key: str | Path, channels: Channels = DEFAULT_CHANNELS,
                handshake_timeout: float = 15.0):
     self.sock, self.cfg, self.sink, self.log, self.ch = sock, cfg, sink, log, channels
     self.handshake_timeout = handshake_timeout
