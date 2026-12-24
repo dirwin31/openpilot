@@ -4,11 +4,12 @@ from __future__ import annotations
 import threading
 import time
 
+from openpilot.starpilot.system.phone_projection.pace import FramePace
 from openpilot.starpilot.system.starport.frame_source import FORMAT_NV12
 
 WRITEBACK_LEAD_NS = 7_000_000
 MAX_HOLD_NS = 100_000_000
-MAX_SCENE_AGE_NS = 180_000_000
+MAX_SCENE_AGE_NS = 500_000_000  # phone pictures stop joining a road scene this old, so a stalled renderer still shows as stalled
 RETRY_NS = 1_000_000_000  # a failed refresh rests this long, doubling with each failure in a row
 MAX_RETRY_NS = 30_000_000_000
 
@@ -28,9 +29,10 @@ class RetainedPhone:
     self.readback, self.producer, self.request = readback, producer, request
     self.condition = threading.Condition(readback.lock)
     self.interval = request.interval_us * 1000
-    self.due = self.expires = self.last_phone = self.last_full = 0
+    self.due = self.last_phone = self.last_full = 0
     self.last_extra = 0
     self.period = 50_000_000
+    self.expected = self.overdue = 0  # when the next full frame should come, and when it is late
     self.hold_until = 0
     self.snapshot = self.stream = self.layout = None
     self.cabin = self.cabin_index = self.cabin_shape = None
@@ -38,6 +40,7 @@ class RetainedPhone:
     self.cabin_updates = 0
     self.stop = threading.Event()
     self.extra = self.unique = self.missed = 0
+    self.drawn = FramePace()
     self.failures = 0  # refreshes that failed in a row
     self.resume_at = 0  # monotonic_ns before which a failed refresh worker stays idle
     self.thread = threading.Thread(target=self._run, name="phone-plane", daemon=True)
@@ -54,7 +57,9 @@ class RetainedPhone:
     return submitted if self.last_extra >= captured or (self.last_phone and submitted - captured <= MAX_HOLD_NS) else captured
 
   def fresh(self, captured):
-    return captured > self.last_extra or time.monotonic_ns() - captured <= MAX_HOLD_NS
+    """Whether to show a finished full frame. Phone pictures may have gone out while it was drawn; it is still a newer
+    road scene than theirs."""
+    return captured > self.last_extra or time.monotonic_ns() - captured <= MAX_SCENE_AGE_NS
 
   def close(self):
     with self.condition:
@@ -124,27 +129,33 @@ class RetainedPhone:
         return
     self.cabin_index, self.cabin_shape, self.cabin_id = index, shape, frame.frame_id
 
-  def retain(self, camera, timestamp, captured, submitted, *, rendered=False):
+  def retain(self, camera, timestamp, captured, submitted):
     elapsed = submitted - self.last_full
     if 0 < elapsed < MAX_SCENE_AGE_NS:
       self.period = (self.period * 3 + elapsed) // 4
+    self.expected = submitted + self.period - self.interval // 2
+    self.overdue = submitted + self.period + self.interval // 4
     self.last_full = submitted
     self.due = max(self.due, submitted) + self.interval
     if (not timestamp and self.cabin_index is None) or self.readback.broken or self.readback.misses or self.stop.is_set():
       return
     if submitted < self.resume_at:
       return
-    self.unique += bool(timestamp and timestamp != self.last_phone)
+    if timestamp and timestamp != self.last_phone:
+      self.unique += 1
+      self.drawn.tick(submitted / 1e9)
     self.last_phone = timestamp or 0
     self.stream = camera.stream_type if timestamp else None
     self.snapshot = self.compositor.retain()
-    # A slow bird's-eye draw can consume the entire camera hold budget before submission.
-    self.hold_until = min(captured + MAX_SCENE_AGE_NS, submitted + MAX_HOLD_NS) if rendered else captured + MAX_HOLD_NS
-    self.expires = min(self.hold_until, submitted + self.period - self.interval // 2)
+    # latch() ends this when the next full frame is ready. The car shows this road scene until then either way, so stopping
+    # sooner only freezes the phone.
+    self.hold_until = captured + MAX_SCENE_AGE_NS
     self.condition.notify()
 
   def stats(self):
-    counts = {"phone_only_frames": self.extra, "unique_phone_frames": self.unique, "phone_refresh_misses": self.missed}
+    _, stalls, longest = self.drawn.take()
+    counts = {"phone_only_frames": self.extra, "unique_phone_frames": self.unique, "phone_refresh_misses": self.missed,
+              "phone_stalls": stalls, "phone_longest_ms": longest}
     if self.cabin is not None:
       counts["driver_refresh_frames"] = self.cabin_updates
       self.cabin_updates = 0
@@ -206,13 +217,19 @@ class RetainedPhone:
         self.extra += 1
       if self.stream is not None and 0 in updates:
         self.unique += 1
+        self.drawn.tick(now / 1e9)
         self.last_phone = client.timestamp_eof
       self.due = max(self.due, now) + self.interval
     else:
       self.missed += 1
 
-  def target(self):
-    return max(self.last_full + self.interval * 3 // 4, self.due - self.interval // 4)
+  def target(self, now=0):
+    """When the next phone picture may go out. The next full frame brings the phone's newest picture itself, so the time
+    around it is left free: a refresh there would spend the frame budget on a picture shown twice and hold up the full
+    frame. Once that frame is late, the phone goes on without it. A picture may go out up to one interval ahead of the
+    budget, so it is shown soon after it arrives; the average still stays within the requested frame rate."""
+    target = max(max(self.last_full, self.last_extra) + self.interval * 3 // 4, self.due - self.interval)
+    return self.overdue if self.expected <= max(target, now) < self.overdue else target
 
   def _run(self):
     client = stream = None
@@ -220,9 +237,9 @@ class RetainedPhone:
       while not self.stop.is_set():
         try:
           now = time.monotonic_ns()
-          target = self.target()
+          target = self.target(now)
           start = target - min(WRITEBACK_LEAD_NS, self.interval // 4)
-          if self.snapshot is None or now >= self.expires or target >= self.expires:
+          if self.snapshot is None or now >= self.hold_until or target >= self.hold_until:
             self.condition.wait()
           elif now < start:
             self.condition.wait((start - now) / 1e9)
@@ -233,7 +250,7 @@ class RetainedPhone:
               self.pause()
           else:
             self._refresh(client, now, present_at=target)
-            if self.snapshot is not None and self.target() == target:
+            if self.snapshot is not None and self.target(now) == target:
               self.condition.wait(0.002)
         except (OSError, RuntimeError, ValueError) as error:
           client = stream = None  # connect again after the rest

@@ -605,7 +605,7 @@ def run(frames_path: str, touch_path: str | None = None, control_path: str | Non
         if not readback.asynchronous:
           published = publish_readback()
           if refresh and published:
-            refresh.retain(phone_camera, timestamp, captured_ns, submission, rendered=rendered)
+            refresh.retain(phone_camera, timestamp, captured_ns, submission)
       done = time.monotonic()
       load.finish(done - frame_began, submission - captured_ns)
       if layers:

@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from openpilot.starpilot.system.phone_projection.decoder import DecoderError, FrameLayout, HardwareDecoder, split_nals
 from openpilot.starpilot.system.phone_projection.ipc import VIPC_NAME
+from openpilot.starpilot.system.phone_projection.pace import FramePace
 
 # VisionIPC stream slots: the UIs read the one the status file names.
 CARPLAY_STREAM = 0
@@ -20,6 +21,7 @@ OUTPUT_WAIT_MS = 10  # after a picture goes in, how long to wait for it to come 
 IDLE_WAIT = 0.5
 OUTPUT_POLL = 0.02
 OUTPUT_POLL_SECONDS = 0.25  # pictures still owed this long after the last push never come; stop polling for them
+PACE_SECONDS = 30.0
 
 
 def is_keyframe(access_unit: bytes, hevc: bool = False) -> bool:
@@ -80,6 +82,8 @@ class VideoPipe:
     self.last_frame = self.last_push = 0.0
     self.error = ""
     self.picture_size: tuple[int, int] | None = None
+    self.arrived, self.decoded = FramePace(), FramePace()
+    self.pace_since = 0.0
     self.thread = threading.Thread(target=self._run, name="projection-video", daemon=True)
     self.thread.start()
 
@@ -98,11 +102,15 @@ class VideoPipe:
     try:
       self._wait_for_keyframe("shown again")
     finally:
+      self.arrived.reset()
+      self.decoded.reset()
+      self.pace_since = 0.0
       self.shown = True
 
   def submit(self, access_unit: bytes) -> None:
     if not self.shown:
       return
+    self._pace(time.monotonic())
     if self.pending_config:
       access_unit, self.pending_config = self.pending_config + access_unit, b""
     if self.queue.qsize() >= QUEUE_LIMIT:
@@ -119,6 +127,17 @@ class VideoPipe:
       if self.last_config and not access_unit.startswith(self.last_config):
         access_unit = self.last_config + access_unit
     self.queue.put(access_unit)
+
+  def _pace(self, now: float) -> None:
+    """Every PACE_SECONDS, log how evenly pictures came from the phone and left the decoder."""
+    self.arrived.tick(now)
+    if not self.pace_since:
+      self.pace_since = now
+    elif now - self.pace_since >= PACE_SECONDS:
+      counts = (f"{name} {count} pictures, {stalls} stalls, longest {longest} ms"
+                for name, (count, stalls, longest) in (("arrived", self.arrived.take()), ("decoded", self.decoded.take())))
+      self.log(f"projection video pace: {now:.1f}, {now - self.pace_since:.0f} s: {'; '.join(counts)}")
+      self.pace_since = now
 
   def _wait_for_keyframe(self, reason: str) -> None:
     """Drop everything queued; pictures that refer to dropped ones would show as corrupt."""
@@ -208,6 +227,7 @@ class VideoPipe:
       self.log(f"projection video: phone sends {size[0]}x{size[1]} (asked for {self.width}x{self.height})")
     if self.publisher.send(self.stream, layout, frame):
       self.published += 1
+      self.decoded.tick(self.last_frame)
       self.mismatched = 0
       self.error = ""
     else:
