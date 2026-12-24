@@ -1,5 +1,6 @@
 """Large onroad projection with navigation and drive-bookmark actions."""
 
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
@@ -12,6 +13,7 @@ from openpilot.starpilot.system.starport.projection_geometry import FALLBACK_VIE
 from openpilot.starpilot.system.starport.projection_map_lease import MapLeaseWriter
 from openpilot.starpilot.drive_state.forward import FORWARD_GEARS
 from openpilot.starpilot.system.starport.projection_notifications import ProjectionNotificationFeed, ToastPainter, toast_visible
+from openpilot.starpilot.system.starport.projection_stream_lease import StreamLeaseWriter
 
 CERTIFICATE_NOTICE_NS = 10_000_000_000  # how long the expiry heads-up stays at the start of a drive
 BOOKMARK_NOTICE_NS = 2_000_000_000  # how long "Bookmark Saved" stays after the drive is bookmarked
@@ -162,7 +164,8 @@ class ProjectionOnroad:
   """Separate renderer with projected actions; native UIState stays read-only."""
 
   def __init__(self, *, dependencies=None, viewport=None, customization=None, certificate_days=None, native_focus=None,
-               layout_watcher=None, reconnect_notice=""):
+               layout_watcher=None, reconnect_notice="", streaming: Callable[[], bool] | None = None,
+               stream_lease_path: str | None = None):
     viewport = FALLBACK_VIEWPORT if viewport is None else viewport
     self.width, self.height = viewport
     self.customization = customization
@@ -192,6 +195,13 @@ class ProjectionOnroad:
     if native.ui_state.projection_read_only is not True:
       raise RuntimeError('Projection UIState must be read-only')
     self._resources = ExitStack()
+    # Kept fresh while the car screen is really being sent this view's drive; the comma's own screen slows down
+    # on it. Only the car display process passes `streaming`, so nothing else writes the lease.
+    self._streaming: Callable[[], bool] | None = streaming
+    self._stream_lease: StreamLeaseWriter | None = None
+    if streaming is not None:
+      self._stream_lease = StreamLeaseWriter(stream_lease_path) if stream_lease_path else StreamLeaseWriter()
+      self._resources.callback(self._stream_lease.release)
     try:
       self.fonts = native.fonts(native.profile.LARGE, native.font_directory(), headless_context=True)
       self._resources.callback(self.fonts.close)
@@ -557,6 +567,10 @@ class ProjectionOnroad:
   def render(self):
     ui = self.native.ui_state
     self.camera_stream = None
+    # A drawn frame is not yet a shown one: the lease follows frames the car's connection accepted in the last second.
+    lease, streaming = getattr(self, '_stream_lease', None), getattr(self, '_streaming', None)
+    if ui.started and lease is not None and streaming is not None and streaming():
+      lease.touch()  # at most one utime a second
     if ui.started:
       now_ns = time.monotonic_ns()
       timer_enabled = bool((self.customization or {}).get('widgets', {}).get('stopped_timer', {}).get('enabled', False))
