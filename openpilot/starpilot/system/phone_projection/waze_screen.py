@@ -31,10 +31,13 @@ BOX_INSET = .0172
 CARD = (.74, .86, .035, .40)   # top, bottom, left, right
 BOX_AREA = (.40, .60)          # the turn box is somewhere in this much of the height and width
 FULL_RANGE = np.clip(np.rint((np.arange(256) - 16) * 255 / 219), 0, 255).astype(np.uint8)   # phone video is 16-235
-CHARS = string.ascii_letters + string.digits + ".-&'/•:"
+CHARS = string.ascii_letters + string.digits + ".-&'/•:›"   # "»" is two of the last
 TWO_PART = 'ij:'
 GLYPH = 24
 GLYPH_MIN = .45   # a letter that matches worse than this makes its line unreadable
+SHIELD_MIN = 46   # route signs stand taller than lettering
+DIGIT_MIN, DIGIT_LEAD = .65, .06   # signs use a narrower font, so a digit must also beat every other digit
+ROUTE_MIN = .9
 ARROW = 40
 ARROW_MIN = .88
 FLAG_MIN = .75    # the arrival flag has much more detail than an arrow, and nothing else comes near it
@@ -227,8 +230,88 @@ def read_line(image, weight: str = 'Bold') -> str:
   return re.sub(r'\bl(?=[a-z-])', 'I', ' '.join(text))   # a capital I and a small l are the same bar; no street word starts with a small l
 
 
+# ---- route signs ----------------------------------------------------------------------------------------------
+def _outline(solid):
+  out = cv2.resize(solid.astype(np.float32), (GLYPH, GLYPH), interpolation=cv2.INTER_AREA).ravel()
+  out -= out.mean()
+  return out / (np.linalg.norm(out) + 1e-6)
+
+
+US_SIGN = ((.50, .05), (.40, .08), (.28, .08), (.19, .00), (.04, .17), (.09, .30), (.02, .48), (.01, .64), (.08, .79),
+           (.22, .88), (.38, .92), (.50, 1.))   # the left half, from the top: pointed ears, a waist, a round foot
+INTERSTATE_SIGN = ((.50, .05), (.33, .06), (.15, .00), (.04, .20), (.00, .42), (.05, .62), (.16, .78), (.32, .90), (.50, 1.))
+
+
+@functools.lru_cache(maxsize=2)
+def _sign_outline(half):
+  half = list(half)
+  points = half + [(1. - x, y) for x, y in half[-2:0:-1]]
+  image = np.zeros((240, 240), np.uint8)
+  cv2.fillPoly(image, [np.round(np.array(points) * 239).astype(np.int32)], 1)
+  return _outline(image)
+
+
+def _number(image) -> str:
+  """The one to three digits on a route sign, or '' when any is unclear."""
+  h = image.shape[0]
+  digits = [c for c in components(image, INK) if c[3] >= .28 * h]
+  if not 1 <= len(digits) <= 3 or any(abs(c[3] - digits[0][3]) > .06 * h or abs(c[1] - digits[0][1]) > .06 * h for c in digits):
+    return ''
+  if abs(digits[0][0] + digits[-1][0] + digits[-1][2] - image.shape[1]) > .16 * image.shape[1]:   # off center: a digit was missed
+    return ''
+  known = [i for i, char in enumerate(CHARS) if char.isdigit()]
+  text = ''
+  for *_, glyph in digits:
+    scores = letters('Bold')[0][known] @ _vector(glyph)
+    second, best = np.argsort(scores)[-2:]
+    if scores[best] < DIGIT_MIN or scores[best] - scores[second] < DIGIT_LEAD:
+      return ''
+    text += CHARS[known[best]]
+  return '' if text.startswith('0') else text
+
+
+def read_shield(sign) -> str:
+  """"I-11" or "US-95" for a route sign, only the number for another kind, or '' when it is not one or is unclear."""
+  h, w = sign.shape
+  contours, _ = cv2.findContours((sign > GREY).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+  solid = cv2.drawContours(np.zeros((h, w), np.uint8), contours, -1, 1, -1)
+  if solid.mean() < .6:
+    return ''
+  inside = cv2.erode(cv2.copyMakeBorder(solid, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0),
+                     np.ones((3, 3), np.uint8), iterations=max(2, round(.07 * h)))[1:-1, 1:-1] > 0
+  if not inside.any():
+    return ''
+  white = np.median(sign[inside]) > 200
+  number = _number(np.where(inside, 255 - sign if white else sign, 0).astype(np.uint8))
+  if not number:
+    return ''
+  kind, half = ('US', US_SIGN) if white else ('I', INTERSTATE_SIGN)
+  return f'{kind}-{number}' if float(_outline(solid) @ _sign_outline(half)) >= ROUTE_MIN else number
+
+
+def read_shields(row) -> tuple[str, np.ndarray]:
+  """The route signs in a row, and the row without them or the solid tab that says which side an exit is on."""
+  names, rest = [], row.copy()
+  for x, y, w, h, pixels in components(row, GREY, SHIELD_MIN):
+    name = read_shield(row[y:y + h, x:x + w]) if .8 <= w / h <= 1.7 else ''
+    if name or w > 1.7 * h and (pixels > 0).mean() > .95:
+      rest[y:y + h, x:x + w] = 0
+    if name:
+      names.append(name)
+  return ' / '.join(names), rest
+
+
 def read_road(row) -> tuple[str, bool]:
-  """A row of a street name and whether all of it was read. A sign or word at either end that cannot be read is left out."""
+  """A row of a street name with its route signs first ("US-95 North"), and whether all of it was read."""
+  signs, rest = read_shields(row)
+  if not (rest > INK).any():
+    return signs, True
+  street, whole = _read_street(rest)
+  return f'{signs} {street}'.strip(), whole
+
+
+def _read_street(row) -> tuple[str, bool]:
+  """A row of lettering and whether all of it was read. A sign or word at either end that cannot be read is left out."""
   if text := read_line(row):
     return text, True
   boxes = _boxes(row)
@@ -426,7 +509,9 @@ def read_turn(area, w: int, h: int) -> Turn | None:
         unread.append(row.copy())
   mark = head[:, words[0][0]:words[0][1]]
   arrow = read_arrow(mark)
-  return Turn(arrow, distance, ' '.join(road).replace(' •', '').strip(), lanes, None if arrow else mark.copy(), tuple(unread))
+  # "I-15 N » Salt Lake City" as phones word it, which navigation splits into the road and where it leads.
+  name = re.sub(r'\s*››\s*', ' toward ', ' '.join(road).replace(' •', '')).removesuffix(' toward ').strip()
+  return Turn(arrow, distance, name, lanes, None if arrow else mark.copy(), tuple(unread))
 
 
 # ---- the arrival card -----------------------------------------------------------------------------------------

@@ -113,6 +113,64 @@ def test_reads_a_direction_in_small_capitals(word, small):
   assert turn.road == f'{word} HOV' and turn.unread == ()
 
 
+def shield(image, x, y, number, us=True):
+  """A route sign: black on a white US outline, or white on a dimmer Interstate one with a white edge."""
+  h, w = (54, 59) if us else (65, 76)
+  top = [(.50, .05), (.40, .08), (.28, .08), (.19, .00), (.04, .17), (.09, .30), (.02, .48), (.01, .64), (.08, .79), (.22, .88), (.38, .92), (.50, 1.)]
+  if not us:
+    top = [(.50, .06), (.30, .06), (.14, .00), (.00, .30), (.04, .58), (.20, .82), (.50, 1.)]
+  points = np.array(top + [(1. - px, py) for px, py in top[-2:0:-1]]) * (w - 1, h - 1) + (x, y)
+  outline = [np.round(points).astype(np.int32)]
+  cv2.fillPoly(image, outline, 255 if us else 110, cv2.LINE_AA)
+  if not us:
+    cv2.polylines(image, outline, True, 255, 3, cv2.LINE_AA)
+  cap = 20 if us else 30
+  font = ImageFont.truetype(f'{BASEDIR}/openpilot/selfdrive/assets/fonts/Inter-Bold.ttf', round(cap / .727))
+  text(image, round(x + (w - font.getlength(number)) / 2), y + (h - cap) // 2, number, cap, ink=0 if us else 255)
+  return x + w
+
+
+@pytest.mark.parametrize('us, number, name', [(True, '95', 'US-95'), (True, '6', 'US-6'), (False, '15', 'I-15'), (False, '11', 'I-11')])
+def test_reads_a_route_sign_before_the_direction(us, number, name):
+  def draw(image):
+    text(image, shield(image, 60, 150, number, us) + 20, 160, 'North', 37)
+  turn = read_screen(with_road(draw)).turn
+  assert turn.road == f'{name} North' and turn.unread == ()
+
+
+def test_reads_two_route_signs_and_leaves_out_the_exit_side_tab():
+  def draw(image):
+    cv2.rectangle(image, (40, 150), (240, 214), 184, -1)
+    text(image, 105, 165, 'LEFT', 34)
+    shield(image, shield(image, 255, 150, '11', us=False) + 16, 154, '95')
+  turn = read_screen(with_road(draw)).turn
+  assert turn.road == 'I-11 / US-95' and turn.unread == ()
+
+
+def test_reads_where_a_road_leads():
+  def draw(image):
+    text(image, 60, 142, 'to I-15 N » Lake', 37)
+    text(image, 60, 187, 'Mead', 37)
+  turn = read_screen(with_road(draw)).turn
+  assert turn.road == 'to I-15 N toward Lake Mead' and turn.unread == ()
+
+
+@pytest.mark.parametrize('body, ink', [(255, 0), (110, 255)])
+def test_a_number_on_an_unknown_sign_keeps_only_its_number(body, ink):
+  image = np.zeros((60, 60), np.uint8)
+  cv2.rectangle(image, (2, 2), (57, 57), body, -1)
+  font = ImageFont.truetype(f'{BASEDIR}/openpilot/selfdrive/assets/fonts/Inter-Bold.ttf', round(20 / .727))
+  text(image, round(30 - font.getlength('95') / 2), 20, '95', 20, ink=ink)
+  assert ws.read_shield(image) == '95'
+
+
+def test_an_unclear_route_sign_is_never_guessed():
+  image = np.zeros((60, 80), np.uint8)
+  shield(image, 2, 2, '95')
+  image[20:40, 10:32] = cv2.GaussianBlur(image, (0, 0), 6)[20:40, 10:32]
+  assert ws.read_shield(image[2:56, 2:61]) == ''
+
+
 @pytest.mark.parametrize('first', [True, False])
 def test_a_sign_beside_a_street_name_does_not_lose_the_name(first):
   def draw(image):
