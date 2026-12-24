@@ -69,3 +69,20 @@ def test_agnos_stream_never_starts_or_continues_over_phone():
     with pytest.raises(agnos.requests.ConnectionError, match='stopped'):
       stream.read(1024)
     stream.req.close.assert_called_once()
+
+
+def test_data_guards_respect_pan_uplink(tmp_path):
+  from openpilot.starpilot.bluetooth.pan import pan_uplink_active
+  from openpilot.starpilot.galaxy import companion
+  from openpilot.starpilot.galaxy.hotspot import atomic_json
+
+  pan_status = tmp_path / 'pan.json'
+  atomic_json(pan_status, {'carryingDefault': True, 'internetOk': True, 'interface': 'bnep0', 'updated': 100})
+  with patch.object(companion, 'STATUS_PATH', tmp_path / 'missing-android'), \
+       patch.object(companion, 'pan_uplink_active', side_effect=lambda clock=None: pan_uplink_active(pan_status, lambda: 101)):
+    assert companion.phone_uplink_active(clock=lambda: 101) is True
+    instance = uploader.Uploader.__new__(uploader.Uploader)
+    instance.params = Mock()
+    instance.params.get_bool.return_value = True
+    instance.next_file_to_upload = Mock(side_effect=AssertionError('must not upload on PAN'))
+    assert instance.step(uploader.NetworkType.cell4G, True) is None
