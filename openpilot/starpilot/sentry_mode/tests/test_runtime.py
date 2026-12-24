@@ -51,7 +51,7 @@ class Messages:
       self.recv_time[name] = (now - 10_000_000) / 1e9
       self.logMonoTime[name] = now - 10_000_000 if name in ("deviceState", "accelerometer") else self.clock.boot() - 10_000_000
       self.updated[name] = True
-    self.messages["deviceState"] = NS(started=False, carBatteryCapacityUwh=1_000_000)
+    self.messages["deviceState"] = NS(started=False, thermalStatus=NS(raw=0), carBatteryCapacityUwh=1_000_000)
     self.messages["pandaStates"] = [NS(ignitionLine=False, ignitionCan=False, pandaType="uno")]
     self.messages["peripheralState"] = NS(pandaType="uno", voltage=self.voltage)
     # A real Cap'n Proto event is serialized and decoded before projection.
@@ -257,6 +257,49 @@ class TestRuntime(unittest.TestCase):
     self.params.put_bool("DoShutdown", True, block=True)
     self.assertNotEqual(self.tick().state, "armed")
     self.assertEqual(len(self.events), 1)
+
+  def test_live_impulse_with_recent_person_warns_once_then_releases_on_shutdown(self):
+    Path(self.params.get_param_path(KEY)).write_bytes(encode(Preferences(True, live=True)))
+    self.runtime._fast_motion = Mock(return_value=None)
+    live = self.runtime.live = Mock()
+    live.next_alert.return_value = None
+    for _ in range(902):
+      self.tick()
+    live.update.assert_called_with(True)
+    self.runtime._fast_motion.side_effect = [(self.clock.mono, 250)] + [None] * 1300
+    assert self.tick(acceleration=(0., 0., 12.)).event == "warning"
+    for i in range(12):
+      self.tick(acceleration=(0., 0., 12. if i % 2 else 9.81))
+    live.record.assert_called_once()
+    self.messages.voltage = (self.cutoff + 2) * 100
+    for _ in range(602):
+      self.tick()
+    live.update.assert_called_with(False)
+    self.messages.voltage = (self.cutoff + 4) * 100
+    self.tick()
+    self.tick()
+    live.update.assert_called_with(True)
+    self.params.put_bool("DoShutdown", True, block=True)
+    self.tick()
+    live.update.assert_called_with(False)
+
+  def test_visual_alert_needs_no_motion_and_impact_mute_keeps_evidence(self):
+    Path(self.params.get_param_path(KEY)).write_bytes(encode(Preferences(True, live=True, approach=True, impact=False)))
+    self.runtime._fast_motion = Mock(return_value=None)
+    live = self.runtime.live = Mock()
+    live.next_alert.return_value = None
+    for _ in range(902):
+      self.tick()
+    stamp = self.clock.mono
+    live.next_alert.return_value = ("approach", stamp, b"person")
+    self.tick()
+    assert live.record.call_args.kwargs == {"trigger": "approach", "jpeg": b"person"}
+    live.next_alert.return_value = None
+    self.runtime._fast_motion.side_effect = [(self.clock.mono, 250), None]
+    assert self.tick(acceleration=(0., 0., 12.)).impact
+    assert live.record.call_args.kwargs == {"trigger": "impact", "muted": True, "peak": 250}
+    assert not self.tick().impact
+    assert live.record.call_count == 2
 
   def test_first_jolt_prewarms_cameras_before_the_warning(self):
     prewarms = []

@@ -33,13 +33,21 @@ assert.match(SentryEventsPage.template, /<BalancedImage[^>]*imageUrl\(event, cam
 assert.equal(SentryEventsPage.methods.imageUrl({ eventId }, 'cabin'), './api/sentry/image/' + eventId + '/cabin')
 assert.doesNotMatch(SentryEventsPage.template, /v-html|deleteEvent|Download/)
 assert.doesNotMatch(CamerasPage.template, /MenuTile v-for="tool in tools"/)
-assert.doesNotMatch(SentryEventsPage.template, /aria-label="Sentry views"/)
+assert.match(SentryEventsPage.template, /gx-tabs gx-segmented.*aria-label="Sentry views"/)
+assert.match(SentryEventsPage.template, /@sentry-status="monitor = \$event"/)
+const paths = []
+const tabPage = { initialTab: 'events', go: path => paths.push(path) }
+SentryEventsPage.methods.selectTab.call(tabPage, 'events')
+SentryEventsPage.methods.selectTab.call(tabPage, 'settings')
+tabPage.initialTab = 'settings'
+SentryEventsPage.methods.selectTab.call(tabPage, 'events')
+assert.deepEqual(paths, ['/cameras/sentry-settings', '/cameras/events'])
 for (const section of ["events", "settings"]) assert.match(SentryEventsPage.template, new RegExp(`id="sentry-panel-${section}"`))
 assert.match(SettingsPage.template, /id="sentry-panel-alerts"/)
 assert.match(SettingsPage.template, /<SentryNotifications/)
 assert.match(cameraTools.find(tool => tool.path === "/cameras/events").description, /View motion events/)
 const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8')
-assert.match(app, /SentryEventsPage[^>]*\/cameras\/events[^>]*\/cameras\/sentry-settings/)
+assert.match(app, /sentryPage.*\/cameras\/events[^>]*\/cameras\/sentry-settings/)
 assert.match(app, /:initial-tab="route.path === '\/cameras\/events' \? 'events' : 'settings'"/)
 
 function fixture() {
@@ -121,10 +129,32 @@ assert.equal(pending.length, 0)
 document.hidden = false
 listeners.get('visibilitychange')()
 assert.equal(pending.length, 1)
+page.initialTab = "settings"
+SentryEventsPage.watch.initialTab.call(page)
+assert.equal(page.$data.status, 'idle')
+page.initialTab = "events"
+SentryEventsPage.watch.initialTab.call(page)
+assert.equal(pending.length, 2)
 document.hidden = true
 listeners.get('visibilitychange')()
 assert.equal(page.$data.data, null)
 SentryEventsPage.beforeUnmount.call(page)
 assert.equal(listeners.size, 0)
 globalThis.document = priorDocument
-assert.match(SentryEventsPage.template, /<section id="sentry-panel-settings" aria-label="Sentry settings">\s*<h3>Settings<\/h3>/, 'Sentry settings have their own heading')
+
+assert.equal(validSentryEvents({ ...inventory, events: [{ ...inventory.events[0], personAgeMs: 10000, clip: true }] }), true)
+assert.equal(validSentryEvents({ ...inventory, events: [{ ...inventory.events[0], personAgeMs: 10001 }] }), false)
+assert.equal(validSentryEvents({ ...inventory, events: [{ ...inventory.events[0], clip: '/private' }] }), false)
+for (const trigger of ['approach', 'linger', 'impact', 'vehicle', 'obstruction']) {
+  assert.equal(validSentryEvents({ ...inventory, events: [{ ...inventory.events[0], trigger }] }), true)
+}
+assert.equal(validSentryEvents({ ...inventory, events: [{ ...inventory.events[0], trigger: 'unknown' }] }), false)
+
+const validEvidence = fields => validSentryEvents({ ...inventory, events: [{ ...inventory.events[0], ...fields }] })
+assert.equal(validEvidence({ protected: true, media: { wide: 'mp4', cabin: 'h264' }, peakMg: 210 }), true)
+for (const fields of [{ protected: 1 }, { media: { rear: 'mp4' } }, { media: { wide: '../file' } },
+                      { vehicleAgeMs: 10001 }, { peakMg: -1 }, { nearSeconds: 1.2 }]) {
+  assert.equal(validEvidence(fields), false)
+}
+assert.match(SentryEventsPage.template, /Cause unknown/)
+assert.doesNotMatch(SentryEventsPage.template, /vehicle impact|collision detected/i)

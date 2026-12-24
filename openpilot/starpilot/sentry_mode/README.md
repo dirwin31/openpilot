@@ -1,7 +1,7 @@
 # Sentry motion events
 
 This is the parked motion-event part of Sentry. Galaxy can list local event
-metadata and captured images at `#/cameras/events`. Galaxy supports browser push,
+metadata, images and clips at `#/cameras/events`. Galaxy supports browser push,
 Discord, webhooks, ntfy, and optional Firebase app push through the companion relay. Motion detection has
 not yet been qualified on a physical device or vehicle.
 
@@ -11,15 +11,34 @@ document is present. The same manager-owned
 `sensord` supplies acceleration onroad and, under that explicit opt-in, while
 parked. Sentry never starts another sensor, camera or power service.
 
-The optional version-1 document contains `enabled`, `sensitivity` (0.005–1.0)
-and `warningTimeSeconds` (0.1–10.0). Missing, unreadable or malformed settings
+The optional version-1 document contains `enabled`, `sensitivity` (0.005–1.0),
+`warningTimeSeconds` (0.1–10.0) and optional switches `live`, `approach`,
+`linger`, `vehicle`, `obstruction`, `cabin` and `impact`. Only `impact` defaults
+to true. Enable Enhanced Sentry to reveal these controls.
+
+| Control | Range | Default |
+| --- | --- | --- |
+| Minimum person score | 25–85% | 35% |
+| Person approach size increase | 20–100% | 35% |
+| Lingering time | 5–120 s | 15 s |
+| Minimum vehicle score | 70–95% | 70% |
+| Vehicle approach size increase | 50–100% | 50% |
+| Limited visibility delay | 5–60 s | 8 s |
+| Strong movement threshold | 0.10–1.00 g | 0.20 g |
+
+Lower scores admit more detections and may cause more false sightings.
+Scores describe model output. They do not measure the likelihood of contact.
+Older settings keep their shared approach limit for vehicles with a 50% floor.
+Movement thresholds are stored in hundredths of g.
+
+Missing, unreadable or malformed settings
 disable observation without replacing the saved bytes. There is no automatic
 adoption of historical Sentry settings. Galaxy exposes the saved choices at
 `#/cameras/sentry-settings`, through Cameras. Each edit requires a one-time
 confirmation and fresh parked evidence, then compares the complete saved source
 again before replacement. Invalid readable settings require an explicit reset
 to Off and defaults; unreadable settings remain untouched. Saving preferences
-does not bypass development opt-in. The shared settings page shows runtime
+does not bypass arming checks. The shared settings page shows runtime
 configuration blocks, a live arming countdown and motion-owner evidence failures.
 Status expires after 1.5 seconds, is bound to the exact saved settings and boot,
 and never grants sensor, camera or power authority. Heartbeats use namespace-local
@@ -35,14 +54,82 @@ A poll with no new sensor message keeps arming while the last sample is fresh.
 Hardwared retains battery accounting and shutdown authority; Sentry neither
 extends parked runtime nor clears shutdown requests.
 
-Warning and alarm records contain only kind, generated event/session IDs and
-monotonic/system-clock timestamps. System time is not proof of an accurate wall
+Warning and alarm records include kind, generated event/session IDs,
+monotonic/system-clock timestamps and optional person detection age. System time is not proof of an accurate wall
 clock. Storage uses a private namespace-specific directory, at most 512 bounded
-records, and atomic publication without overwriting an existing event. Full or
-unavailable storage stops recording new events; it does not delete old evidence.
-There are no image paths, location data or network requests. Authority and saved
+records, and atomic publication without overwriting an existing event. When full,
+ordinary snapshot mode stops adding events. Continuous mode can rotate
+unprotected motion events as described below. Authority and saved
 settings are checked again immediately before publication. A publication whose
 directory sync fails reports uncertain durability and is never blindly retried.
+
+## Enhanced Sentry bench preview
+
+Under Sentry motion settings, enable parked motion monitoring and switch on
+**Enhanced Sentry**. It defaults off. Turning it off restores motion-triggered
+snapshots. Turning off the parent monitor stops both modes. Changing settings
+restarts the normal arming delay. No environment flag or restart is needed.
+
+After arming, the motion owner renews a three-second manager lease for camerad
+and the Live View encoder. No WebRTC session is opened. The wide stream is buffered
+continuously in RAM. Cabin video requires a separate opt-in and is never
+used for detection. A VisionIPC consumer checks an 80 × 48 brightness thumbnail
+up to five times per second. A scene change wakes the detector immediately.
+Full scans run at 5 Hz during activity, 1 Hz while quiet, and 0.5 Hz after
+ten quiet seconds. The video stream remains continuous. A low-battery
+warning suspends continuous capture until voltage recovers.
+
+The bundled `sentry.dlc` is the existing Light1215q quantized network
+(`StarPort-SoftwareSpeed:starpilot/assets/render_objects/lq_qq_t.dlc`).
+The offroad SNPE runner checks ignition state through IsOffroad and runs
+the network on the DSP. The CPU packs NV12 input and decodes person and optional vehicle boxes.
+Tracking uses box overlap and relative size. It cannot measure distance or
+identify people. Partial views, occlusion, camera motion and low light
+can cause missed or false alerts.
+
+- **Person approaching** requires growth of at least 35% by default and
+  eight percentage points of frame height over one to four seconds.
+- **Person lingering** requires a tracked person at least a quarter of
+  frame height for 15 seconds by default.
+- **Vehicle moving closer** requires at least six observations, growth of
+  at least 50% or the configured growth if higher, and a large, central
+  vehicle. Tracks moving too far sideways are rejected. Each of these
+  three camera alerts has a separate one-minute cooldown.
+- **Limited visibility** requires a previously detailed view to become
+  nearly uniform for eight seconds by default. Lighting changes can cause this.
+  The cooldown is five minutes.
+- **Strong movement** uses a separate subscription to the same accelerometer.
+  The 10 Hz owner drains individual samples (about 104 Hz on the bench).
+  It compares acceleration magnitude with the median of up to 25 recent
+  readings after at least 12 baseline readings. Three consecutive readings
+  at least 0.20 g from baseline by default must span at least 15 ms.
+  A gap over 35 ms resets the baseline. The cooldown is ten seconds.
+  Muting these notifications keeps the evidence.
+
+The sensor cannot determine what caused movement. A confirmed person in
+the previous ten seconds can supply a timestamped still. A vehicle sighting
+can also be listed separately when vehicle detection is enabled. Neither
+establishes contact. The existing warning and sustained alarm policy still
+runs. Delivery depends on notification settings and connectivity.
+
+Settings show whether the buffers and detector have reported progress within
+four seconds. Detection retries after failure. Stalled workers trigger a
+capture restart. A clip save failure is reported separately.
+
+Each stream retains up to 16 seconds before an event and grows to at most
+46 seconds or 48 MiB while collecting footage. The target is 15 seconds
+before and 30 seconds after the event. Startup, gaps, disarming and high
+bitrates can shorten clips. Galaxy offers authenticated inline playback of
+silent 20 fps MP4 clips and raw H.264 downloads if packaging fails.
+
+Protect an event to keep it through bulk deletion and automatic cleanup.
+Unprotect it before deleting it. Continuous mode can remove the oldest
+unprotected warnings and alarms to stay within 512 records and reserve
+2 GiB plus clip space. If reclaimable files cannot cover the space deficit,
+cleanup avoids deleting them for space alone. New events may lack video.
+
+Use only on the bench until power, thermals and real parking footage have
+been evaluated.
 
 Tests cover continuous arming and thresholds, corrupt preferences, serialized
 message timing, resume and power/ignition revocation, process selection, bounded

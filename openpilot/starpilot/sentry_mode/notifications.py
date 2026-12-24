@@ -21,7 +21,7 @@ import uuid
 import requests
 
 from openpilot.starpilot.storage import starpilot_storage_root
-from openpilot.starpilot.sentry_mode.storage import BATTERY_FIELDS, EventStore, valid_tenths, volts
+from openpilot.starpilot.sentry_mode.storage import BATTERY_FIELDS, valid_person_age, EventStore, valid_tenths, valid_trigger, volts
 from openpilot.starpilot.sentry_mode import web_push, relay_enrollment
 from openpilot.starpilot.sentry_mode.relay_config import DEFAULT_RELAY_URL
 
@@ -46,6 +46,19 @@ def message_text(job: dict) -> str:
     return 'This is a test StarPilot Sentry notification.'
   if job['kind'] == 'battery':
     return f"Car battery is low ({volts(job['voltage'])}). The device and Sentry turn off at {volts(job['cutoff'])}."
+  if job.get("trigger") == "vehicle":
+    return "A vehicle appears to be moving closer in the wide camera."
+  if job.get("trigger") == "obstruction":
+    return "The wide camera view has lost detail. Check lighting and visibility."
+  if job.get("trigger") == "approach":
+    return "A person appears to be approaching the parked car."
+  if job.get("trigger") == "linger":
+    return f"A person has remained in view for at least {job.get('lingerSeconds', 15)} seconds."
+  if job.get("trigger") == "impact" and not valid_person_age(job):
+    return "Strong movement recorded while parked. Cause unknown."
+  if valid_person_age(job):
+    observation = "Strong movement recorded. Cause unknown" if job.get("trigger") == "impact" else "Parked motion recorded"
+    return f"{observation}. A person was in frame {job['personAgeMs'] / 1000:.1f} seconds earlier."
   return f"Parked motion detected ({job['kind']})."
 
 
@@ -217,7 +230,9 @@ class NotificationOwner:
       if type(sub['since']) not in (int, float) or not 0 <= sub['since'] < 2**63:
         raise ValueError('Invalid subscription time')
     for key, job in state['jobs'].items():
-      if (type(job) is not dict or set(job) != JOB_FIELDS | (BATTERY_FIELDS if job.get('kind') == 'battery' else set()) or
+      if (type(job) is not dict or set(job) != JOB_FIELDS | ({'personAgeMs'} if valid_person_age(job) else set()) |
+          ({'lingerSeconds'} if job.get('trigger') == 'linger' and type(job.get('lingerSeconds')) is int and 5 <= job['lingerSeconds'] <= 120 else set()) |
+          ({'trigger'} if valid_trigger(job) else set()) | (BATTERY_FIELDS if job.get('kind') == 'battery' else set()) or
           (job['kind'] == 'battery' and not all(valid_tenths(job[k]) for k in BATTERY_FIELDS)) or
           type(key) is not str or len(key) != 64 or type(job['eventId']) is not str or ID.fullmatch(job['eventId']) is None or
           job['kind'] not in ('warning', 'alarm', 'battery', 'test') or job['channel'] not in CHANNELS or
@@ -502,7 +517,7 @@ class NotificationOwner:
     return alert['enabled'] and created > alert['since']
 
   def _enqueue(self, event: dict, *, only: str | None = None, target_id: str | None = None) -> None:
-    if event['kind'] == 'selfie' or not self._alert_allowed(event['kind'], event['wallTimeNs'] / 1e9):
+    if event.get('muted') or event['kind'] == 'selfie' or not self._alert_allowed(event['kind'], event['wallTimeNs'] / 1e9):
       return
     now = self.clock()
     for name, cfg in self.state['channels'].items():
@@ -525,6 +540,9 @@ class NotificationOwner:
                                   'generation': cfg['generation'], 'subscriptionId': target['id'],
                                   'created': event['wallTimeNs'] / 1e9, 'next': now, 'attempts': 0,
                                   'state': 'queued', 'error': '',
+                                  **({'lingerSeconds': event['lingerSeconds']} if 'lingerSeconds' in event else {}),
+                                  **({'trigger': event['trigger']} if valid_trigger(event) else {}),
+                                  **({'personAgeMs': event['personAgeMs']} if valid_person_age(event) else {}),
                                   **({k: event[k] for k in BATTERY_FIELDS} if event['kind'] == 'battery' else {})}
 
   def delete_events(self, remove, event_id=None):
@@ -532,8 +550,11 @@ class NotificationOwner:
       if not self.available:
         raise NotificationUnavailable('Sentry notifications are unavailable')
       original_jobs = self.state['jobs']
+      protected = {item['eventId'] for item in self.store.snapshot()['events'] if item.get('protected')}
+      if event_id in protected:
+        raise NotificationUnavailable('Unprotect the event first')
       if event_id is None:
-        self.state['jobs'] = {key: job for key, job in original_jobs.items() if job['kind'] == 'test'}
+        self.state['jobs'] = {key: job for key, job in original_jobs.items() if job['kind'] == 'test' or job['eventId'] in protected}
       else:
         self.state['jobs'] = {key: job for key, job in original_jobs.items() if job['eventId'] != event_id}
       try:
@@ -682,7 +703,7 @@ class NotificationOwner:
   def _send(self, name: str, cfg: dict, subscription: dict | None, job: dict, key: str, pem: str) -> int:
     message = message_text(job)
     event = {'eventId': job['eventId'], 'kind': job['kind'], 'systemTimeMs': int(job['created'] * 1000),
-             **{k: job[k] for k in BATTERY_FIELDS if k in job}}
+             **{k: job[k] for k in BATTERY_FIELDS | {"trigger", "personAgeMs"} if k in job}}
     headers = {'Idempotency-Key': key}
     if name == 'appPush':
       if subscription is None:
@@ -701,7 +722,7 @@ class NotificationOwner:
       response = requests.post(relay.rstrip('/') + protocol, json={
         'token': subscription['token'], 'appId': subscription['appId'], 'kind': job['kind'], 'eventId': job['eventId'],
         'wallTimeNs': int(job['created'] * 1e9), 'label': subscription['label'],
-        **({'detail': message} if job['kind'] == 'battery' else {})}, headers=headers,
+        **({'detail': message} if job['kind'] == 'battery' or valid_person_age(job) or valid_trigger(job) else {})}, headers=headers,
         timeout=(3, 10), allow_redirects=False, stream=True)
     elif name == 'webPush':
       if subscription is None:
@@ -728,8 +749,9 @@ class NotificationOwner:
                                   'event': json.dumps(event, separators=(',', ':'))}, files=files or None,
                                  headers=headers, timeout=(3, 10), allow_redirects=False, stream=True)
       else:
-        headers.update({'Title': 'StarPilot Sentry Mode', 'Priority': 'high' if job['kind'] == 'battery' else 'urgent',
-                        'Tags': 'battery,car' if job['kind'] == 'battery' else 'warning,car'})
+        priority = 'default' if job['kind'] == 'warning' else 'high' if job['kind'] == 'battery' else 'urgent'
+        headers.update({'Title': 'StarPilot Sentry Mode', 'Priority': priority,
+                        'Tags': 'battery,car' if job['kind'] == 'battery' else 'car' if job['kind'] == 'warning' else 'warning,car'})
         response = requests.post(cfg['url'], data=message.encode(), headers=headers, timeout=(3, 10), allow_redirects=False, stream=True)
     try:
       return response.status_code
