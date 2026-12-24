@@ -128,6 +128,11 @@ def sentry_motion(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and sentry_enabled(params)
 
 
+def render_objects(started: bool, params: Params, CP: car.CarParams) -> bool:
+  from openpilot.starpilot.ui.render_objects import saved
+  return started and saved(params)
+
+
 def vasm_monitor(started: bool, params: Params, CP: car.CarParams) -> bool:
   model_path = os.getenv("STARPILOT_VASM_MODEL_PATH", str(DEFAULT_MODEL_PATH))
   return started and bool(model_path) and os.path.isabs(model_path) and os.path.isfile(model_path) and vasm_enabled(params, development=True)
@@ -172,6 +177,7 @@ procs = [
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("sensord", "openpilot.system.sensord.sensord", sensord_run, enabled=not PC, restart_on_exit=True),
   PythonProcess("sentry_motion", "openpilot.starpilot.sentry_mode.runtime", sentry_motion, enabled=not PC),
+  PythonProcess("render_objectsd", "openpilot.starpilot.render_objects.daemon", render_objects, enabled=COMMA_HARDWARE),
   PythonProcess("vasm_monitor", "openpilot.starpilot.spot_monitor.runtime", vasm_monitor, enabled=not PC),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_on_exit=True),
   PythonProcess("navigationd", "openpilot.starpilot.navigation.runtime", always_run),

@@ -1485,6 +1485,26 @@ for (const invalidOffset of [true, null, "1", NaN, Infinity, -5.1, 5.1]) {
   const document = { ...speedAdjustment.document, speedDisplayOffset: invalidOffset }
   assert.equal(validDocument(document, speedAdjustment.metadata), false)
 }
+for (const renderObjects of [true, false]) {
+  const document = { ...snapshot().document, renderObjects }
+  assert.ok(validDocument(document, speedAdjustment.metadata))
+  assert.equal(layoutDocument({ ...document, display: {} }).renderObjects, renderObjects)
+}
+for (const renderObjects of [null, "", "On", 1]) {
+  assert.equal(validDocument({ ...snapshot().document, renderObjects }, speedAdjustment.metadata), false)
+}
+{
+  // "Reset to stock" leaves the Developer page's choices alone.
+  const owned = { renderObjects: true }
+  const fixture = editor()
+  fixture.publish({ status: "ready", data: { ...snapshot(), document: { ...snapshot().document, ...owned } },
+    draft: { ...copy(snapshot().document), ...owned } })
+  const vm = fixture.vm
+  assert.equal(vm.stockChanged, false)
+  vm.changePosition("current_speed", 700, 200)
+  vm.resetToStock()
+  assert.deepEqual(copy(vm.state.draft), { ...vm.state.data.defaults, ...owned })
+}
 assert.ok(SETTINGS_SECTIONS.find(section => section.id === "device").pages.includes("developer"))
 
 

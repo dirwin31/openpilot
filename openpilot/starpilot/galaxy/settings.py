@@ -27,6 +27,7 @@ from openpilot.starpilot.ui.controller_feature import SETUP_ACTION, SETUP_QUESTI
 from openpilot.starpilot.ui.vehicle_bool import VEHICLE_BOOL_KEYS, confirmation_question as vehicle_question
 from openpilot.starpilot.ui.conditional_feature import confirmation_question as conditional_question
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner, BORDER_MOTION, LABELS as APPEARANCE_LABELS
+from openpilot.starpilot.ui import render_objects
 from openpilot.starpilot.ui.display_owner import AUTO_PREFIX as DISPLAY_AUTO_PREFIX, DisplayOwner, LABELS as DISPLAY_LABELS
 from openpilot.starpilot.ui.sounds_owner import SoundsOwner
 from openpilot.starpilot.ui.power_owner import PowerOwner, HOURS, VOLTS, POWER_KEYS, confirm_question as power_question
@@ -561,6 +562,8 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
   if key in DISPLAY_LABELS or key.startswith(DISPLAY_AUTO_PREFIX):
     value = request.value + (" " + row.unit if row.unit and request.value != "Auto" and not request.value.endswith(row.unit) else "")
     return f"Save {row.label.lower()} as {value}? This changes only the display."
+  if key == render_objects.KEY:
+    return f"Set {row.label} to {request.value}? These estimates are for display only."
   if key in APPEARANCE_LABELS:
     return f"Save {row.label} as {request.value}? This changes only the display."
   if key == VASM_RESET:
