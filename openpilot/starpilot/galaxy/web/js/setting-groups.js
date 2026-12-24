@@ -3,6 +3,16 @@
 const card = (key, title, icon, ids, extra = {}) => ({ key: "group:" + key, title, icon, ids, ...extra })
 
 const CARDS = {
+  sentry: [
+    card("monitor", "Parked monitoring", "bi-shield-lock", ["sentry:enabled", "sentry:reset"], { terse: true }),
+    card("motion", "Motion sensitivity", "bi-sliders", ["sentry:sensitivity", "sentry:warning"], { collapsed: true }),
+    card("enhanced", "Enhanced Sentry", "bi-camera-video", ["sentry:live"],
+      { terse: true, desc: "Buffers video and checks for people while parked. Uses more battery." }),
+    card("people", "People", "bi-person", ["sentry:approach", "sentry:linger", "sentry:person_score", "sentry:growth", "sentry:duration"], { collapsed: true }),
+    card("vehicles", "Vehicles", "bi-car-front", ["sentry:vehicle", "sentry:vehicle_score", "sentry:vehicle_growth"], { collapsed: true }),
+    card("movement", "Strong movement", "bi-activity", ["sentry:impact", "sentry:threshold"], { collapsed: true }),
+    card("recording", "Cameras & recording", "bi-camera-video", ["sentry:cabin", "sentry:obstruction", "sentry:obstruction_delay"], { collapsed: true }),
+  ],
   display: [
     card("brightness", "Brightness & Timeouts", "bi-brightness-high", ["StarPilotDisplayPreferencesEnabled", "ScreenBrightness",
       "ScreenBrightnessOnroad", "ScreenTimeout", "ScreenTimeoutOnroad"]),
@@ -74,7 +84,9 @@ const CHILDREN = {
   ],
   curve: [["CurveSpeedController", "Off", ["CurveSpeedControllerNoLead", "ShowCSCStatus"]]],
   power: [["power:enabled", "Stock", ["power:hours", "power:volts"]]],
-  sentry: [["sentry:enabled", "Off", ["sentry:sensitivity", "sentry:warning"]]],
+  sentry: [["sentry:enabled", "Off", ["sentry:live", "sentry:sensitivity", "sentry:warning"]],
+    ["sentry:live", "Off", ["sentry:approach", "sentry:linger", "sentry:impact", "sentry:person_score", "sentry:vehicle_score",
+      "sentry:vehicle_growth", "sentry:obstruction_delay", "sentry:growth", "sentry:duration", "sentry:threshold", "sentry:vehicle", "sentry:obstruction", "sentry:cabin"]]],
   starport_options: [["StarPortAllowHevc", "Off", ["StarPortTallHevc"]]],
 }
 

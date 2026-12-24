@@ -10,6 +10,19 @@ from openpilot.system.manager import process_config
 
 
 class TestSentryManagerPredicate(unittest.TestCase):
+  def test_live_requires_opt_in_lease_and_offroad(self):
+    with patch.object(process_config, "read_preferences") as read, patch.object(process_config, "sentry_requested") as lease:
+      lease.return_value = True
+      read.return_value.preferences = Preferences(True, live=True)
+      assert process_config.sentry_video(False, None, None)
+      assert not process_config.sentry_video(True, None, None)
+      lease.return_value = False
+      assert not process_config.sentry_video(False, None, None)
+      lease.return_value = True
+      for preferences in (Preferences(True), Preferences(False, live=True)):
+        read.return_value.preferences = preferences
+        assert not process_config.sentry_video(False, None, None)
+
   def test_device_and_pc_matrix_requires_enabled_and_valid_saved_document(self):
     with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, PARAMS_ROOT=directory, OPENPILOT_PREFIX="sentrymanager",
                                                                   STARPILOT_SENTRY_DEVELOPMENT="0"):

@@ -56,11 +56,12 @@ class RuntimeStatus(EventStore):
     self.last_published = None
     self.last_value = None
 
-  def publish(self, decision, source: bytes | None, recording: str, power: tuple[int | None, int | None] = (None, None)) -> None:
+  def publish(self, decision, source: bytes | None, recording: str, power: tuple[int | None, int | None] = (None, None),
+              health: str | None = None) -> None:
     identity = self.boot()
     if not identity or decision.state not in STATES:
       return
-    current = (decision, source, recording, power)
+    current = (decision, source, recording, power, health)
     now = self.clock()
     if current == self.last_value and self.last_published is not None and 0 <= now - self.last_published < 500_000_000:
       return
@@ -68,6 +69,8 @@ class RuntimeStatus(EventStore):
              "source": hashlib.sha256(source or b"").hexdigest(), "boot": identity,
              "stamp": now, "bootStamp": self.boot_clock(), "recording": recording,
              "voltage": power[0], "cutoff": power[1]}
+    if health:
+      value["health"] = health
     raw = json.dumps(value, separators=(",", ":")).encode()
     temporary = f".{uuid.uuid4().hex}"
     try:
@@ -119,6 +122,8 @@ class RuntimeStatus(EventStore):
         label = f"Arming · {remaining}s"
       if value["state"] == "low_voltage":
         reason = low_voltage_reason(value.get("voltage"), value.get("cutoff"), reason)
+      if saved.preferences.live and value["state"] == "armed" and isinstance(value.get("health"), str):
+        reason = value["health"][:160]
       if value.get("recording") in ("unavailable", "durability_unknown"):
         reason += "; motion events could not be saved reliably"
       return label, reason

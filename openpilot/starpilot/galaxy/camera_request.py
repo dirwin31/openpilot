@@ -85,3 +85,15 @@ def frame_available(clock=boot_ns, path=None):
     return 0 <= clock() - _read(path or _path('cabin-frame')) <= FRAME_TTL_NS
   except (OSError, ValueError):
     return False
+
+
+def sentry_lease(active):
+  path = _path('sentry-video')
+  if active:
+    _write(path, boot_ns() + 3_000_000_000)
+  else:
+    path.unlink(missing_ok=True)
+
+
+def sentry_requested():
+  return requested(path=_path('sentry-video'))

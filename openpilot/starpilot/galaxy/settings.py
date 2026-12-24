@@ -579,8 +579,15 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return "Reset camera and steering calibration? Automatic steering learning will be invalidated and the device will recalibrate on the next drive."
   if key == DRIVER_MONITORING_RESET:
     return "Clear saved driver monitoring wheel-side detection? Automatic detection will run again on the next drive."
+  if key == "sentry:cabin" and request.value == "On":
+    return "Record inside the car? While Enhanced Sentry is armed, cabin footage will be buffered and saved with events."
+  if key == "sentry:live" and request.value == "On":
+    return ("Enable Enhanced Sentry? The wide camera will record continuously while armed and check for people. " +
+            "This uses more battery. When storage fills, the oldest unprotected Sentry motion events are removed.")
   if key.startswith("sentry:"):
     value = f"{request.value} {row.unit}".rstrip()
+    if row.step:
+      return f"Set {row.label.lower()} to {value}? Changing this restarts the 90-second arming delay."
     return (f"Save {row.label.lower()} as {value}? This is a saved choice; " +
             "development opt-in and fresh parked sensor evidence remain separate.")
   if key == PIP_RESET:

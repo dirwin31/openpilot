@@ -6,14 +6,22 @@ from dataclasses import replace
 from openpilot.starpilot.sentry_mode.actions import WriteResult, commit
 from openpilot.starpilot.sentry_mode.policy import Settings
 from openpilot.starpilot.sentry_mode.status import STATES, RuntimeStatus
-from openpilot.starpilot.sentry_mode.preferences import Preferences, encode, read_preferences
+from openpilot.starpilot.sentry_mode.preferences import ALERT_DEFAULTS, LIMITS, Preferences, encode, read_preferences
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow, FeatureSettingsRequest, FeatureSettingsState
 
 
 RESET = "sentry:reset"
 ENABLED = "sentry:enabled"
+LIVE = "sentry:live"
 SENSITIVITY = "sentry:sensitivity"
 WARNING = "sentry:warning"
+EXTRAS = {"sentry:vehicle": "Vehicle approaching", "sentry:obstruction": "Camera view obscured", "sentry:cabin": "Record cabin video"}
+NUMERIC = {
+  "person_score": "Minimum person score", "growth": "Person approach size increase", "duration": "Lingering time",
+  "vehicle_score": "Minimum vehicle score", "vehicle_growth": "Vehicle approach size increase",
+  "obstruction_delay": "Limited visibility delay", "threshold": "Strong movement threshold",
+}
+ALERTS = {"sentry:approach": "Person approaching", "sentry:linger": "Person lingering", "sentry:impact": "Strong movement alerts"}
 
 
 class SentryOwner:
@@ -47,14 +55,35 @@ class SentryOwner:
       reason = "See monitor status above" if allowed else "Turn off the vehicle to change Sentry settings"
       rows.extend((FeatureRow(ENABLED, "Use parked motion monitoring", "On" if saved.preferences.enabled else "Off",
                               saved.raw, ("Off", "On"), available=allowed, reason=reason),
+                   FeatureRow(LIVE, "Enhanced Sentry", "On" if saved.preferences.live else "Off", saved.raw, ("Off", "On"),
+                              available=allowed and saved.preferences.enabled,
+                              reason=("Keeps the wide camera recording and checks for people. Uses more battery." if saved.preferences.enabled
+                                      else "Enable parked motion monitoring first") if allowed else reason),
                    FeatureRow(SENSITIVITY, "Motion sensitivity", f"{settings.sensitivity:.3f}", saved.raw,
                               step=0.001, minimum=0.005, maximum=1.0, available=allowed,
                               reason="Lower values detect smaller acceleration changes" if allowed else reason),
                    FeatureRow(WARNING, "Warning persistence", f"{settings.warning_time_seconds:.1f}", saved.raw,
                               step=0.1, minimum=0.1, maximum=10.0, unit="s", available=allowed,
                               reason="Controls how much motion is needed before a warning" if allowed else reason)))
+      if saved.preferences.live and saved.preferences.enabled:
+        for field, label in NUMERIC.items():
+          default, low, high, step, unit = LIMITS[field]
+          value = getattr(saved.preferences, field)
+          if field == "threshold":
+            # Preferences use integer hundredths of g. Show the same units as recorded evidence.
+            value, default = f"{value / 100:.2f}", f"{default / 100:.2f}"
+            low, high, step = low / 100, high / 100, step / 100
+          rows.append(FeatureRow("sentry:" + field, label, str(value), saved.raw,
+                                 step=step, minimum=low, maximum=high, unit=unit, available=allowed,
+                                 default_value=str(default), reason="Higher values require stronger evidence" if allowed else reason))
+        for key, label in (EXTRAS | ALERTS).items():
+          value = getattr(saved.preferences, key.split(":")[1])
+          rows.append(FeatureRow(key, label, "On" if value else "Off", saved.raw, ("Off", "On"), available=allowed,
+                                 reason=("Saves interior footage with events" if key == "sentry:cabin" else
+                                         "Send through enabled motion channels") if allowed else reason))
     initial = Preferences()
-    defaults = {ENABLED: 'Off', SENSITIVITY: f'{initial.settings.sensitivity:.3f}', WARNING: f'{initial.settings.warning_time_seconds:.1f}'}
+    defaults = {ENABLED: 'Off', LIVE: 'Off', SENSITIVITY: f'{initial.settings.sensitivity:.3f}', WARNING: f'{initial.settings.warning_time_seconds:.1f}'}
+    defaults.update({f"sentry:{key}": "On" if default else "Off" for key, default in ALERT_DEFAULTS.items()})
     rows = [replace(row, default_value=defaults[row.key]) if row.key in defaults else row for row in rows]
     return FeatureSettingsState(page="sentry", title="Sentry motion settings",
                                 subtitle=monitor, subtitle_accent=status,
@@ -80,6 +109,26 @@ class SentryOwner:
         if request.value not in ("On", "Off"):
           return False
         target = replace(preferences, enabled=request.value == "On")
+      elif request.key == LIVE:
+        if not preferences.enabled or request.value not in ("On", "Off"):
+          return False
+        target = replace(preferences, live=request.value == "On")
+      elif request.key in {"sentry:" + field for field in LIMITS}:
+        field = request.key.split(":")[1]
+        _, low, high, _, _ = LIMITS[field]
+        try:
+          value = float(request.value)
+          if field == "threshold":
+            value = round(value * 100, 8)
+        except (TypeError, ValueError, OverflowError):
+          return False
+        if not preferences.enabled or not preferences.live or not value.is_integer() or not low <= value <= high:
+          return False
+        target = replace(preferences, **{field: int(value)})
+      elif request.key in ALERTS or request.key in EXTRAS:
+        if not preferences.enabled or not preferences.live or request.value not in ("On", "Off"):
+          return False
+        target = replace(preferences, **{request.key.split(":")[1]: request.value == "On"})
       elif request.key in (SENSITIVITY, WARNING):
         try:
           number = float(request.value)

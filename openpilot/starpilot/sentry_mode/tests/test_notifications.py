@@ -507,3 +507,41 @@ def test_unchanged_stored_events_are_not_rescanned(tmp_path, monkeypatch):
     assert owner._events() == [{'scan': 4}] and owner._events() == [{'scan': 5}]
   finally:
     owner.close()
+
+
+def test_person_age_survives_notification_retry(tmp_path):
+  events = [{'eventId': 'a' * 32, 'kind': 'warning', 'wallTimeNs': int(101e9), 'personAgeMs': 3200}]
+  root = tmp_path / 'notifications'
+  owner = NotificationOwner(root, store(), clock=lambda: 100., transport=lambda *args: 503)
+  configure(owner, 'ntfy')
+  owner.store = store(events)
+  owner.clock = lambda: 102.
+  owner.tick()
+  owner.close()
+  reopened = NotificationOwner(root, store(events), clock=lambda: 103.)
+  try:
+    assert reopened.available
+    job, = reopened.state['jobs'].values()
+    assert '3.2 seconds earlier' in notifications.message_text(job)
+  finally:
+    reopened.close()
+
+
+def test_visual_alerts_and_muted_impact(tmp_path):
+  events = [{'eventId': str(i) * 32, 'kind': 'warning', 'trigger': name, 'wallTimeNs': int(101e9)}
+            for i, name in enumerate(('approach', 'linger', 'impact'))]
+  events[-1]['muted'] = True
+  root = tmp_path / 'notifications'
+  owner = NotificationOwner(root, store(), clock=lambda: 100., transport=lambda *args: 503)
+  configure(owner, 'ntfy')
+  owner.store = store(events)
+  owner.clock = lambda: 102.
+  owner.tick()
+  owner.close()
+  reopened = NotificationOwner(root, store(events), clock=lambda: 103.)
+  try:
+    jobs = {job['trigger']: notifications.message_text(job) for job in reopened.state['jobs'].values()}
+    assert set(jobs) == {'approach', 'linger'}
+    assert 'approaching' in jobs['approach'] and '15 seconds' in jobs['linger']
+  finally:
+    reopened.close()

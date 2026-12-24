@@ -726,8 +726,8 @@
     .gx-map-manager__region { align-items: flex-start; flex-direction: column; }
   }
   @media (max-width: 768px) {
-    .gx-pip .gx-settings__header, .gx-vasm .gx-settings__header, .gx-sentry > .gx-settings__header { flex-direction: column; align-items: stretch; }
-    .gx-pip .gx-settings__header > .gx-actions, .gx-vasm .gx-settings__header > .gx-actions, .gx-sentry > .gx-settings__header > .gx-actions { flex: 1 1 auto; width: 100%; }
+    .gx-pip .gx-settings__header, .gx-vasm .gx-settings__header { flex-direction: column; align-items: stretch; }
+    .gx-pip .gx-settings__header > .gx-actions, .gx-vasm .gx-settings__header > .gx-actions { flex: 1 1 auto; width: 100%; }
   }
   @media (max-width: 768px) {
     .gx-settings__header { align-items: flex-start; }
@@ -1522,6 +1522,17 @@
   .gx-sentry-channel__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--sp-3); }
   .gx-sentry-channel__fields .gx-field { width: 100%; min-width: 0; box-sizing: border-box; }
   .gx-sentry { --sentry-alarm: var(--error); --sentry-warning: var(--warning); --sentry-battery: var(--secondary); --sentry-selfie: var(--primary); }
+  .gx-sentry > .gx-page-header { display: grid; gap: var(--sp-2); }
+  .gx-sentry__title { display: flex; gap: var(--sp-3); align-items: center; flex-wrap: wrap; }
+  .gx-sentry .gx-sentry__title h1 { margin: 0; }
+  .gx-sentry__title .gx-pill { font-variant-numeric: tabular-nums; cursor: pointer; min-height: 34px; }
+  .gx-sentry__title > :last-child { margin-inline-start: auto; }
+  .gx-sentry .gx-settings__body { gap: var(--sp-2); }
+  .gx-sentry .gx-settings__section, .gx-sentry #sentry-panel-alerts > .gx-card { margin-bottom: 0; }
+  .gx-sentry .gx-section__header--toggle { min-height: 48px; padding-block: var(--sp-2); }
+  .gx-sentry-switch .gx-row:is([data-setting="sentry:enabled"], [data-setting="sentry:live"]) { border-top: none; }
+  .gx-sentry-switch > .gx-note { margin: 0; padding: 0 var(--sp-4) var(--sp-3); }
+  .gx-sentry-switch > .gx-section__header--toggle { border-top: 1px solid var(--outline); padding-inline-start: var(--sp-5); }
   .gx-sentry > section { display: grid; gap: var(--sp-3); min-width: 0; scroll-margin-top: 96px; }
   .gx-sentry > section > *, .gx-sentry-group > .gx-note { margin-block: 0; }
   .gx-sentry-dot { background: transparent; }
@@ -1649,6 +1660,8 @@
     cursor: pointer;
   }
   .gx-sentry-event__meta { display: grid; gap: var(--sp-1); font-size: var(--fs-sm); color: var(--on-surface-variant); }
+  .gx-sentry-player { display: block; width: 100%; max-height: 70vh; border-radius: 12px; background: #000; }
+  .gx-sentry-event__meta .gx-actions { flex-wrap: wrap; margin-top: var(--sp-2); }
   .gx-sentry-event__meta small { font-size: var(--fs-xs); }
   .gx-sentry-event__pip-label {
     position: absolute;

@@ -9,8 +9,8 @@ from openpilot.system.manager.process import PythonProcess, NativeProcess, Daemo
 from openpilot.starpilot.maps.shadow_lifecycle import MapdShadowProcess
 from openpilot.starpilot.models.recovery_process import ModeldProcess
 from openpilot.starpilot.system.jetlink.process import JetlinkProcess
-from openpilot.starpilot.sentry_mode.preferences import enabled as sentry_enabled
-from openpilot.starpilot.galaxy.camera_request import requested as camera_requested
+from openpilot.starpilot.sentry_mode.preferences import enabled as sentry_enabled, read_preferences
+from openpilot.starpilot.galaxy.camera_request import requested as camera_requested, sentry_requested
 from openpilot.starpilot.spot_monitor.preferences import enabled as vasm_enabled
 from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH
 
@@ -137,8 +137,15 @@ def sensord_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started or sentry_motion(started, params, CP)
 
 
+def sentry_video(started: bool, params: Params, CP: car.CarParams) -> bool:
+  if started or not sentry_requested():
+    return False
+  saved = read_preferences(params)
+  return saved.valid and saved.readable and saved.preferences.enabled and saved.preferences.live
+
+
 def parked_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
-  return not started and camera_requested()
+  return not started and (camera_requested() or sentry_video(started, params, CP))
 
 
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
@@ -157,7 +164,7 @@ procs = [
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid"),
   NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], logging),
   NativeProcess("encoderd", "openpilot/system/loggerd", ["./encoderd"], only_onroad),
-  NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(livestream, notcar)),
+  NativeProcess("stream_encoderd", "openpilot/system/loggerd", ["./encoderd", "--stream"], or_(or_(livestream, notcar), sentry_video)),
   PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
   NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], or_(or_(driverview, livestream), parked_camera), enabled=not WEBCAM),
   PythonProcess("webcamerad", "openpilot.system.camerad.webcam.camerad", or_(driverview, parked_camera), enabled=WEBCAM),

@@ -12,7 +12,7 @@ from openpilot.common.params import Params
 from openpilot.starpilot.sentry_mode.actions import commit
 from openpilot.starpilot.sentry_mode.preferences import KEY, Preferences, decode, encode
 from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
-from openpilot.starpilot.ui.sentry_owner import ENABLED, RESET, SENSITIVITY, WARNING, SentryOwner
+from openpilot.starpilot.ui.sentry_owner import ENABLED, LIVE, RESET, SENSITIVITY, WARNING, SentryOwner
 
 
 class SentryActionsTest(unittest.TestCase):
@@ -28,12 +28,37 @@ class SentryActionsTest(unittest.TestCase):
     state = owner.snapshot()
     self.assertFalse(self.path.exists())
     self.assertIn("Off: Motion monitoring is disabled", state.subtitle)
-    self.assertEqual([row.value for row in state.rows], ["Off", "0.040", "1.0"])
+    self.assertEqual([row.value for row in state.rows], ["Off", "Off", "0.040", "1.0"])
     self.assertFalse(owner.apply(FeatureSettingsRequest(ENABLED, None, "On")))
     self.assertFalse(self.path.exists())
     self.assertTrue(owner.apply(FeatureSettingsRequest(ENABLED, None, "On", confirmation=True)))
     self.assertTrue(owner.last_write.committed and owner.last_write.verified)
     self.assertIn(b'"enabled":true', self.path.read_bytes())
+
+  def test_live_requires_monitor_and_parked_confirmation(self):
+    owner = SentryOwner(self.params, lambda: True)
+    assert not owner.apply(FeatureSettingsRequest(LIVE, None, "On", confirmation=True))
+    self.path.write_bytes(encode(Preferences(True)))
+    old = self.path.read_bytes()
+    assert not owner.apply(FeatureSettingsRequest(LIVE, old, "On"))
+    assert owner.apply(FeatureSettingsRequest(LIVE, old, "On", confirmation=True))
+    toggle = next(row for row in owner.snapshot().rows if row.key == LIVE)
+    assert toggle.label == "Enhanced Sentry"
+    assert toggle.value == "On"
+    assert not owner.apply(FeatureSettingsRequest(LIVE, old, "Off", confirmation=True))
+    assert owner.apply(FeatureSettingsRequest(LIVE, self.path.read_bytes(), "Off", confirmation=True))
+    assert self.path.read_bytes() == old
+
+  def test_alert_toggles_preserve_each_other(self):
+    owner = SentryOwner(self.params, lambda: True)
+    self.path.write_bytes(encode(Preferences(True, live=True)))
+    for key, value in (("approach", "On"), ("linger", "On"), ("impact", "Off")):
+      assert owner.apply(FeatureSettingsRequest("sentry:" + key, self.path.read_bytes(), value, confirmation=True))
+    saved = require_value(decode(self.path.read_bytes()))
+    assert saved.approach and saved.linger and not saved.impact
+    rows = {row.key: row.value for row in owner.snapshot().rows}
+    assert rows["sentry:approach"] == rows["sentry:linger"] == "On"
+    assert rows["sentry:impact"] == "Off"
 
   def test_live_status_does_not_change_edit_sources_and_parked_loss_hides_armed(self):
     self.path.write_bytes(encode(Preferences(True)))
