@@ -10,7 +10,7 @@ import { GxDialog } from "./dialog.js"
 const METERED = ['Auto', 'Metered', 'Unmetered']
 const SECURITY = ['open', 'wpa', 'unsupported']
 const JOIN_STATES = ['joining', 'joined', 'failed']
-const SLOW_ACTIONS = ['scan', 'join', 'connect', 'prefer', 'order']
+const SLOW_ACTIONS = ['scan', 'join', 'connect', 'prefer', 'order', 'uplinks']
 const LINKS = { wifi: 'Wi-Fi', cellular: 'Cellular', none: 'Offline', other: 'Other', unknown: 'Unknown' }
 const UPLINKS = { wifi: 'Wi-Fi', cellular: 'Cellular', bluetooth: 'iPhone Bluetooth hotspot' }
 
