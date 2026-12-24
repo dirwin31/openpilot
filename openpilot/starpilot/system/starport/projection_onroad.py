@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import time
 
 from openpilot.starpilot.system.starport.identity import EXPIRY_WARNING_DAYS
+from openpilot.starpilot.system.starport.projection_arrange import LayoutArranger
 from openpilot.starpilot.system.starport.projection_exit import ProjectionExit
 from openpilot.starpilot.system.starport.projection_geometry import FALLBACK_VIEWPORT
 from openpilot.starpilot.system.starport.projection_map_lease import MapLeaseWriter
@@ -19,6 +20,7 @@ MODE_NOTICE_NS = 2_000_000_000  # how long the driving-mode banner stays after t
 RECONNECT_NOTICE_NS = 8_000_000_000  # how long "why it reconnected" stays once the car screen is back
 DRIVER_MONITOR_HOLD_NS = 350_000_000
 STANDBY_LOGO = Path(__file__).parents[3] / 'selfdrive/assets/images/starpilot_logo.png'
+GALAXY_LOGO = Path(__file__).parents[2] / 'galaxy/web/assets/galaxy-icon-192.png'
 BUBBLE_REDUNDANT_ALERTS = frozenset(('preLaneChangeLeft', 'preLaneChangeRight', 'laneChange',
                                      'laneChangeBlocked', 'laneChangeBlockedLoud'))
 
@@ -92,6 +94,7 @@ def native_dependencies():
   from openpilot.starpilot.ui.shell import ShellMode
   from openpilot.starpilot.system.starport.projection_favorites import ProjectionFavorites
   from openpilot.starpilot.system.starport.projection_now_playing import ProjectionNowPlayingFeed
+  from openpilot.starpilot.system.starport.projection_settings import ProjectionSettings
   from openpilot.starpilot.system.starport.media_audio import music_control
   from openpilot.starpilot.models.jetlink_status import JetlinkStatusFeed
   from openpilot.starpilot.ui.onroad_jetlink import gpu_inputs
@@ -126,23 +129,7 @@ def native_dependencies():
         return super()._update_texture_color_filtering()
       apply_plain_camera_look(self, rl)
 
-  def standby_logo(height):
-    """The StarPilot crescent, shrunk once on the CPU to its standby size; None if it cannot be loaded."""
-    image = rl.load_image(str(STANDBY_LOGO))
-    try:
-      if image.data is None or image.width <= 0 or image.height <= 0:
-        return None
-      if image.height > height:
-        rl.image_resize(image, round(image.width * height / image.height), height)
-      texture = rl.load_texture_from_image(image)
-    finally:
-      if image.data is not None:
-        rl.unload_image(image)
-    if texture.id == 0:
-      return None
-    rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
-    return texture
-
+  standby_logo = standby_logo_loader(rl)
   return SimpleNamespace(rl=rl, ui_state=ui_state, camera=ProjectionRoadCamera,
                          onroad=OnroadView, monitor=DriverMonitorLayer,
                          fonts=lambda profile, directory, **kwargs: BitmapFonts(
@@ -153,13 +140,51 @@ def native_dependencies():
                          pip_warning=PiPWarningSource, read_vasm=read_vasm_preferences, clock_pair_ns=clock_pair_ns,
                          pip_rect=Rect, pip_widgets=CAMERA_WIDGETS, placement=placement, widget_size=widget_size,
                          alert=OnroadAlert, alert_size=AlertSize, map_overlay=live_overlay, map_feed=MapFeed,
-                         favorites=ProjectionFavorites, standby_logo=standby_logo, now_playing_feed=ProjectionNowPlayingFeed,
+                         favorites=ProjectionFavorites, standby_logo=standby_logo, galaxy_logo=galaxy_logo_loader(rl),
+                         settings=ProjectionSettings, now_playing_feed=ProjectionNowPlayingFeed,
                          now_playing_control=music_control, jetlink_feed=JetlinkStatusFeed, gpu_inputs=gpu_inputs,
                          notification_feed=ProjectionNotificationFeed)
 
 
+def _resized_texture(rl, path, height, *, square=False):
+  image = rl.load_image(str(path))
+  try:
+    if image.data is None or image.width <= 0 or image.height <= 0:
+      return None
+    if square:
+      rl.image_resize(image, height, height)
+    elif image.height > height:
+      rl.image_resize(image, round(image.width * height / image.height), height)
+    texture = rl.load_texture_from_image(image)
+  finally:
+    if image.data is not None:
+      rl.unload_image(image)
+  if texture.id == 0:
+    return None
+  rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+  return texture
+
+
+def standby_logo_loader(rl):
+  def standby_logo(height):
+    """The StarPilot crescent, shrunk once on the CPU to its standby size; None if it cannot be loaded."""
+    return _resized_texture(rl, STANDBY_LOGO, height)
+  return standby_logo
+
+
+def galaxy_logo_loader(rl):
+  def galaxy_logo(size):
+    """The official Galaxy badge, shrunk once on the CPU; None if it cannot be loaded."""
+    return _resized_texture(rl, GALAXY_LOGO, size, square=True)
+  return galaxy_logo
+
+
 class ProjectionOnroad:
   """Separate renderer with projected actions; native UIState stays read-only."""
+
+  arranger: LayoutArranger | None = None  # set up in __init__
+  _arrange_notice: tuple[str, float] | None = None
+  _arrange_fallback = None
 
   def __init__(self, *, dependencies=None, viewport=None, customization=None, certificate_days=None, native_focus=None,
                layout_watcher=None, reconnect_notice=""):
@@ -174,6 +199,9 @@ class ProjectionOnroad:
     self._mode_label: str | None = None  # the drive's last known driving mode
     self._mode_engaged: bool | None = None
     self._mode_notice: tuple[str, int] | None = None  # (banner text, shown until)
+    self.arranger = LayoutArranger(self.width, self.height)
+    self._arrange_fallback = None  # the layout to show again if an arranged one is not saved
+    self._arrange_notice: tuple[str, float] | None = None
     self._base_customization = None
     self._projection_customization = None
     self._base_appearance = None
@@ -256,9 +284,18 @@ class ProjectionOnroad:
       if getattr(native, 'favorites', None) is not None:
         self.favorites = native.favorites(lambda: native.ui_state.started)
         self.favorites.bookmark = lambda: self.bookmark()
+        self.favorites.open_settings = lambda: self._open_settings()
         self.favorites.card_bounds = getattr(getattr(self.onroad, 'navigation', None), 'bounds', None)
         self.favorites.map_rect = lambda: self._map_placement() if self.map is not None else None
         self._resources.callback(self.favorites.close)
+      self.settings = None
+      self._car_stopped = False
+      if getattr(native, 'settings', None) is not None:
+        self.settings = native.settings(native.rl, self.fonts, native.font_role, viewport,
+                                        logo_loader=getattr(native, 'galaxy_logo', None))
+        self._resources.callback(self.settings.close)
+        if isinstance(getattr(self.settings, 'local_actions', None), dict):
+          self.settings.local_actions["arrange"] = self._start_arrange
     except BaseException:
       self._resources.close()
       raise
@@ -367,6 +404,14 @@ class ProjectionOnroad:
   def prepare(self):
     """Before the frame's render target is bound: offscreen map work happens here."""
     self._check_layout()
+    if self.settings is not None:
+      self._car_stopped = self.native.ui_state.started and self._read_car_stopped()
+      if self._settings_allowed():
+        self.settings.prepare()
+      else:
+        self.settings.dismiss_onroad()
+      if getattr(self.onroad, 'navigation_favorites', None) is not None:
+        self.onroad.navigation_favorites.settings_ready = self._car_stopped
     if self.now_playing_feed is not None:
       placed = (self.customization or {}).get('widgets', {}).get('now_playing', {})
       self.now_playing_feed.set_enabled(bool(placed.get('enabled')))
@@ -587,9 +632,20 @@ class ProjectionOnroad:
         self._state = self._slc_input.present(self._state)
       self.onroad.render(self._state)
       self.fonts.draw('StarPilot', self.native.font_role.BRAND, 30, self.width - 210, self.height - 90)
-      self._notification_toast(now_ns, alert=real_alert)
+      if self.arranger is not None:
+        self.arranger.draw(self.native.rl, self.fonts, self.native.font_role)
+      self._draw_arrange_notice()
+      if self.settings is not None and self.settings.is_open:
+        if self._state.alert.size == 'none':
+          self.settings.render()
+        else:
+          self.settings.dismiss_onroad()
+      else:
+        self._notification_toast(now_ns, alert=real_alert)
     else:
       self._state = None
+      if self.arranger is not None and self.arranger.active:
+        self._show_layout(self.arranger.stop())  # the widgets are only drawn while the car is on
       if self.favorites is not None:
         self.favorites.cancel()
       self._certificate_notice_until_ns = None  # the next drive shows the heads-up again
@@ -602,8 +658,14 @@ class ProjectionOnroad:
       if getattr(self.onroad, "uniden", None):
         self.onroad.uniden.feed.set_enabled(False)
       self._standby()
-      self._notification_toast(time.monotonic_ns())
-      self.exit.draw(self.exit.document_placement(self.customization))
+      if self.settings is not None and self.settings.is_open:
+        self.settings.render()
+      else:
+        self._notification_toast(time.monotonic_ns())
+        self._draw_arrange_notice()
+        self.exit.draw(self.exit.document_placement(self.customization))
+        if self.settings is not None:
+          self.settings.draw_gear()
 
   def _notification_toast(self, now_ns, *, alert=None):
     """The latest phone notification for a few seconds; a real alert always wins."""
@@ -625,11 +687,77 @@ class ProjectionOnroad:
     position = (self.customization or {}).get("widgets", {}).get("phone_notification")
     self._toast_painter.draw(self.native.rl, self.fonts, self.native.font_role, toast, self.width, self.height, position)
 
+  def _read_car_stopped(self):
+    ui = self.native.ui_state
+    car = self.native.display_message(ui.sm, 'carState', time.monotonic_ns(), after_frame=ui.started_frame)
+    return car is not None and car.standstill is True
+
+  def _settings_allowed(self):
+    """Settings open offroad, or onroad only while the car is stopped."""
+    return not self.native.ui_state.started or self._car_stopped
+
+  def _open_settings(self):
+    if self.settings is not None and self._settings_allowed():
+      self.settings.open_drawer()
+      return True
+    if self.settings is not None:
+      self.onroad.navigation_favorites.settings_hint_until = time.monotonic() + 2.0
+    return False
+
+  def _start_arrange(self, status):
+    if not self.native.ui_state.started:
+      self._arrange_notice = ("Turn the car on to see the widgets, then arrange them", time.monotonic() + 3.0)
+    elif ((status or {}).get("document") or {}).get("canvas", {}).get("width") != self.width:
+      self._arrange_notice = ("Reconnect the car screen, then arrange the widgets", time.monotonic() + 3.0)
+    elif self.arranger.start(status):
+      self._show_layout(self.arranger.document)
+
+  def _show_layout(self, document):
+    """Draw a layout without saving it: the arranger's live preview, or the saved one back."""
+    if document is not None:
+      self.customization = document
+      self._base_customization = None
+
+  def _arranged(self, saved, message):
+    self._arrange_notice = (message, time.monotonic() + 3.0)
+    if not saved:
+      self._show_layout(self._arrange_fallback)
+    self._arrange_fallback = None
+
+  def _arrange_touch(self, kind, x, y):
+    choice = self.arranger.touch(kind, x, y)
+    if kind == 'move':
+      self._base_customization = None
+    if choice == 'cancel':
+      self._show_layout(self.arranger.stop())
+    elif choice == 'save' and self.settings is not None:
+      document, revision = self.arranger.document, self.arranger.revision
+      self._arrange_fallback = self.arranger.stop()
+      self._show_layout(document)  # stays up until the layout watcher brings the saved one
+      self.settings.client.save_layout(revision, document, self._arranged)
+
+  def _draw_arrange_notice(self):
+    notice = self._arrange_notice
+    if notice is not None and time.monotonic() < notice[1]:
+      self.fonts.draw(notice[0], self.native.font_role.MEDIUM, 40, 40, 40, self.native.rl.Color(255, 255, 255, 240))
+
   def handle_touches(self, events):
     placed = self.exit.document_placement(self.customization)
     for event in events:
       x, y = event.x * self.width, event.y * self.height
+      if self.arranger is not None and self.arranger.active:
+        self._arrange_touch(event.kind, x, y)
+        continue
+      if self.settings is not None and self.settings.is_open:
+        self.settings.touch(event.kind, x, y)
+        if self.favorites is not None:
+          self.favorites.cancel()
+        continue
       if self.exit.touch(event.kind, x, y, placed):
+        if self.favorites is not None:
+          self.favorites.cancel()
+        continue
+      if not self.native.ui_state.started and self.settings is not None and self.settings.touch_gear(event.kind, x, y):
         if self.favorites is not None:
           self.favorites.cancel()
         continue
@@ -709,6 +837,8 @@ class ProjectionOnroad:
   def cancel_touch(self):
     if getattr(self.onroad, 'uniden', None):
       self.onroad.uniden.touch('cancel', 0, 0, None)
+    if self.settings is not None:
+      self.settings.cancel()
     self.exit.cancel()
     if self.now_playing_touch is not None:
       self.now_playing_touch.cancel()
