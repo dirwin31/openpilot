@@ -37,9 +37,11 @@ def test_new_picture_refreshes_only_the_phone_and_does_not_advance_camera_time()
   worker._refresh(camera.client, now + 1)
   worker.compositor.refresh_phone.assert_called_once_with(worker.snapshot, camera.frame)
   worker.producer.publish.assert_called_once_with(worker.request, b"picture", now, FORMAT_NV12, advance=False)
-  assert worker.stats() == {"phone_only_frames": 1, "unique_phone_frames": 2, "phone_refresh_misses": 0}
+  assert worker.stats() == {"phone_only_frames": 1, "unique_phone_frames": 2, "phone_refresh_misses": 0,
+                            "phone_stalls": 0, "phone_longest_ms": 0}
   assert worker.presentation_time(now - 1, now + 10) > now
-  assert not worker.fresh(now - rp.MAX_HOLD_NS)
+  assert worker.fresh(now - 2 * rp.MAX_HOLD_NS)  # a slow road frame is still newer than the one on screen
+  assert not worker.fresh(now - rp.MAX_SCENE_AGE_NS)
   assert worker.presentation_time(now - rp.MAX_HOLD_NS, now + 10) == now + 10
 
 
@@ -127,7 +129,7 @@ def test_worker_publishes_while_main_thread_is_busy_and_stops_before_teardown(mo
   worker.producer.publish.side_effect = lambda *args, **kwargs: sent.set() or True
   camera.client.timestamp_eof = 2
   monkeypatch.setattr(rp, "phone_client", lambda stream: camera.client)
-  worker.expires = worker.hold_until = time.monotonic_ns() + 2_000_000_000
+  worker.hold_until = time.monotonic_ns() + 2_000_000_000
   worker.start()
   try:
     assert sent.wait(2)
@@ -137,35 +139,42 @@ def test_worker_publishes_while_main_thread_is_busy_and_stops_before_teardown(mo
   worker.producer.publish.assert_called_once()
 
 
-def test_output_budget_leaves_room_for_full_frames_and_bounds_road_age():
-  worker, camera = setup_phone()
-  start = worker.last_full
-  with worker.condition:
-    for i in range(1, 100):
-      submitted = start + i * worker.interval
-      worker.retain(camera, i, submitted - 15_000_000, submitted)
-    assert worker.target() >= worker.expires
-    for i in range(100, 200):
-      submitted += 55_000_000
-      worker.retain(camera, i, submitted - 50_000_000, submitted)
-    assert submitted < worker.target() < worker.expires < submitted + 55_000_000
-    worker.retain(camera, 200, submitted - rp.MAX_HOLD_NS, submitted + 55_000_000)
-    assert worker.target() >= worker.expires
+def run_scenes(worker, camera, interval_ms, count, start):
+  """Full frames every interval_ms, with a phone picture going out whenever target() allows one; returns how many did."""
+  extras = 0
+  for i in range(count):
+    submitted = start + i * interval_ms * 1_000_000
+    worker.retain(camera, i, submitted - 15_000_000, submitted)
+    while (target := worker.target()) < submitted + interval_ms * 1_000_000:
+      worker.last_extra = target
+      worker.due = max(worker.due, target) + worker.interval
+      extras += 1
+  return extras
 
 
-def test_slow_render_can_refresh_after_submission_but_never_indefinitely():
+@pytest.mark.parametrize("interval_ms", [33, 50, 90, 200])
+def test_phone_pictures_and_full_frames_together_stay_within_the_requested_rate(interval_ms):
   worker, camera = setup_phone()
   with worker.condition:
-    for i in range(12):
-      start = worker.last_full
-      worker.retain(camera, i + 2, start, start + 105_000_000, rendered=True)
-    assert worker.target() < worker.expires <= worker.hold_until == start + rp.MAX_SCENE_AGE_NS
-    start = worker.last_full
-    worker.retain(camera, 20, start, start + 190_000_000, rendered=True)
-    assert worker.expires < worker.target()
-    start = worker.last_full
-    worker.retain(camera, 21, start, start + 105_000_000)
-    assert worker.expires < worker.target()
+    extras = run_scenes(worker, camera, interval_ms, 100, worker.last_full + 1_000_000_000)
+  budget = 100 * interval_ms * 1_000_000 / worker.interval
+  assert 100 + extras <= max(100, budget) + 2
+  assert extras >= 0.8 * (budget - 100)  # and the budget is used
+
+
+def test_phone_leaves_room_for_the_expected_full_frame_and_goes_on_when_it_is_late():
+  worker, camera = setup_phone()
+  with worker.condition:
+    run_scenes(worker, camera, 90, 30, worker.last_full + 1_000_000_000)
+    submitted = worker.last_full
+    next_frame = submitted + 90_000_000
+    assert worker.expected < next_frame < worker.overdue < worker.hold_until == submitted - 15_000_000 + rp.MAX_SCENE_AGE_NS
+    before, during, after = worker.expected - 1, next_frame, worker.overdue
+    worker.last_extra, worker.due = submitted, submitted
+    assert worker.target(before) < worker.expected
+    assert worker.target(during) == worker.overdue
+    assert worker.target(after) < worker.expected  # late: a new picture goes out at once
+    assert worker.latch(camera) is not None and worker.snapshot is None  # the full frame takes over when it does come
 
 
 def test_independent_cabin_update_keeps_road_and_phone_when_no_new_phone():
@@ -247,7 +256,7 @@ def test_worker_thread_survives_an_error_and_refreshes_again(monkeypatch):
 
   monkeypatch.setattr(rp, "phone_client", connect)
   monkeypatch.setattr(rp, "RETRY_NS", 1)
-  worker.expires = worker.hold_until = time.monotonic_ns() + 2_000_000_000
+  worker.hold_until = time.monotonic_ns() + 2_000_000_000
   worker.start()
   try:
     deadline = time.monotonic() + 2
@@ -257,7 +266,7 @@ def test_worker_thread_survives_an_error_and_refreshes_again(monkeypatch):
     with worker.condition:
       now = time.monotonic_ns()
       worker.retain(camera, 3, now, now)
-      worker.expires = worker.hold_until = now + 2_000_000_000
+      worker.hold_until = now + 2_000_000_000
     camera.client.timestamp_eof = 4
     assert sent.wait(2)
   finally:
