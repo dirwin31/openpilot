@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from http.client import HTTPException
 from urllib.request import urlopen
 
 from openpilot.starpilot.models.jetlink_catalog import MAX_INDEX, JetlinkCatalog, catalog_versions, name_key
@@ -82,6 +83,17 @@ def atomic_json(path: Path, value: dict) -> None:
     os.replace(name, path)
   finally:
     Path(name).unlink(missing_ok=True)
+
+
+def save_if_changed(path: Path, value: dict, limit: int) -> None:
+  """Replacing an identical file invalidates the caches keyed on it in every process."""
+  try:
+    if path.is_file() and not path.is_symlink() and path.stat().st_size <= limit and path.read_bytes() == json.dumps(
+        value, ensure_ascii=False, allow_nan=False, sort_keys=True).encode():
+      return
+  except OSError:
+    pass
+  atomic_json(path, value)
 
 
 @contextmanager
@@ -888,14 +900,16 @@ class ModelManager:
     if not owner.chooses_big():
       return
     try:
-      from jetlink.registry.index import fetch_index
+      from jetlink.registry.index import RegistryError, fetch_index
+    except ImportError:
+      logging.exception("Jetlink is unavailable; its model index was not refreshed")
+      return
+    try:
       data, _ = fetch_index(opener=self.opener)
-      path = self.root / "jetlink" / "index.json"
-      encoded = json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True).encode()
-      if path.is_file() and not path.is_symlink() and path.stat().st_size <= MAX_INDEX and path.read_bytes() == encoded:
-        return
-      atomic_json(path, data)
-    except Exception:
+      if len(json.dumps(data, ensure_ascii=False).encode()) > MAX_INDEX:
+        raise ValueError("Jetlink model index is too large")
+      save_if_changed(self.root / "jetlink" / "index.json", data, MAX_INDEX)
+    except (RegistryError, HTTPException, OSError, ValueError):
       logging.warning("Jetlink model index refresh failed", exc_info=True)
 
   def _refresh(self) -> None:
@@ -907,15 +921,7 @@ class ModelManager:
       raise ModelError("Model catalog is too large")
     data = json.loads(raw)
     validate_manifest(data, online=True)
-    path = self.root / "catalog.json"
-    # Replacing an identical file invalidates catalog and model-name caches in every process.
-    try:
-      if path.is_file() and not path.is_symlink() and path.stat().st_size <= MAX_MANIFEST and path.read_bytes() == json.dumps(
-          data, ensure_ascii=False, allow_nan=False, sort_keys=True).encode():
-        return
-    except OSError:
-      pass
-    atomic_json(path, data)
+    save_if_changed(self.root / "catalog.json", data, MAX_MANIFEST)
 
   def _work(self, action: str, payload: dict, lock) -> None:
     failed = True
