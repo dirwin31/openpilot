@@ -189,7 +189,7 @@ def host(tmp_path_factory):
   assert decision_match is not None
   decision = decision_match[0]
   panda = (ROOT / 'openpilot/selfdrive/pandad/panda.cc').read_text()
-  send_match = re.search(r'void Panda::send_heartbeat\(bool engaged, bool parked\) \{.*?\n\}', panda, re.S)
+  send_match = re.search(r'void Panda::send_heartbeat\(bool engaged, uint16_t shutdown_state\) \{.*?\n\}', panda, re.S)
   assert send_match is not None
   send = send_match[0]
   code = r'''
@@ -251,7 +251,7 @@ class Loop:
     assert self.safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, 0, data))
 
   def step(self, *, gear='drive', cruise=False, main=True, mask=1, retain=True,
-           powered=True, started=True, heartbeat=True, ordinary=False, no_output=False, brake=False, parked=False):
+           powered=True, started=True, heartbeat=True, ordinary=False, no_output=False, brake=False, parked=False, withdrawn=False):
     # Synthetic CAN at 5 ms, host negotiation/heartbeat at the actual 10 Hz,
     # and the production timer IRQ at 8 Hz.
     for _ in range(25):
@@ -262,7 +262,7 @@ class Loop:
                                           self.safety.aol_get_permission_mask(), self.time * 1000,
                                           mask, retain, ordinary, True, parked)
         self.io.test_usb(0xf5, (packed >> 32) & 0xffff)
-        self.io.test_control((packed >> 16) & 0xffff, packed & 0xffff, packed >> 48)
+        self.io.test_control((packed >> 16) & 0xffff, packed & 0xffff, 3 if withdrawn else packed >> 48)
         self.host.host_complete(self.safety.aol_get_request_mask(), self.safety.aol_get_permission_mask())
       self.rx(0xAA, bytes([0x1A, 0x6F] * 4))
       self.rx(0x260, bytes(8), True)
@@ -312,7 +312,7 @@ def test_last_active_loss_still_warns(native, host, word, loss):
 
 
 @pytest.mark.parametrize('word', [73, 585, 4169, 4681])
-def test_last_active_window_expires_without_disarming(native, host, word):
+def test_armed_pause_does_not_rearm_warning(native, host, word):
   loop = Loop(native, host, word)
   loop.step(cruise=True)
   assert loop.safety.aol_get_permission_mask() & 1
@@ -322,8 +322,8 @@ def test_last_active_window_expires_without_disarming(native, host, word):
 
 
 @pytest.mark.parametrize('word,mask', [(73, 1), (73, 2), (73, 3), (585, 1), (4169, 2), (4681, 1)])
-@pytest.mark.parametrize('paused_ticks,expected', [(0, True), (36, True), (40, False)])
-def test_exact_last_authority_window(native, host, word, mask, paused_ticks, expected):
+@pytest.mark.parametrize('paused_ticks,expected', [(0, True), (1, False), (36, False), (40, False)])
+def test_fresh_pause_replaces_last_authority(native, host, word, mask, paused_ticks, expected):
   loop = Loop(native, host, word)
   loop.step(gear='park', mask=0)
   loop.step(cruise=True, mask=mask)
@@ -383,12 +383,12 @@ def test_armed_pause_drive_resume_restores_warning(native, host, word):
 
 
 @pytest.mark.parametrize('word', [73, 585])
-def test_main_off_workaround_expires_last_activity(native, host, word):
+def test_main_off_confirmed_withdrawal(native, host, word):
   loop = Loop(native, host, word)
   loop.step(cruise=True, mask=3)
   assert loop.safety.aol_get_permission_mask() & 1
   for _ in range(40):
-    assert not loop.step(main=False, cruise=False, mask=0, retain=False)
+    assert not loop.step(main=False, cruise=False, mask=0, retain=False, withdrawn=True)
   assert not any(loop.step(main=False, heartbeat=False, powered=False, started=False) for _ in range(24))
 
 
@@ -434,6 +434,15 @@ def test_bad_timer_period_records_fault(native):
 @pytest.mark.parametrize('case', ['park', 'drive', 'reverse', 'rolling', 'no_brake', 'missing_gear', 'armed',
                                   'lost_heartbeat', 'early_loss', 'reengage', 'bad_crc'])
 def test_kona_park_shutdown(native, case):
+  kona_shutdown(native, case)
+
+
+@pytest.mark.parametrize('case', ['idle', 'still_powered', 'ignition_on', 'steering', 'gas', 'brake_up', 'motion', 'long', 'stale'])
+def test_idle_lateral_shutdown(native, case):
+  kona_shutdown(native, case, idle=True)
+
+
+def kona_shutdown(native, case, idle=False):
   safety, io = native
   safety.init_tests()
   assert safety.set_safety_hooks(28, 0x0C09) == 0
@@ -449,31 +458,34 @@ def test_kona_park_shutdown(native, case):
     assert io.test_rx(int(libsafety_py.ffi.cast('uintptr_t', packet))) != corrupt
 
   for tick in range(2 + (8 if case == 'early_loss' else 17)):
-    active = tick < 2 or (case == 'reengage' and tick == 18)
+    active = idle or tick < 2 or (case == 'reengage' and tick == 18)
     gear = 5 if active or case == 'drive' else (7 if case == 'reverse' else 0)
     for sample in range(12):
       safety.set_timer(1000000 + tick * 125000 + sample * 10000)
       if active or case != 'lost_heartbeat':
         parked = gear == 0 and case not in ('missing_gear', 'rolling')
-        io.test_control(0xf3, int(active or case == 'armed'), int(parked))
-      io.test_usb(0xf5, int(active))
+        index = 2 if idle and case != 'steering' and tick >= 2 else int(parked)
+        io.test_control(0xf3, int(active or case == 'armed'), index)
+      io.test_usb(0xf5, 3 if case == 'long' else int(active))
       if active or case != 'missing_gear':
-        rx('ACCELERATOR', 0, {'GEAR': gear}, case == 'bad_crc' and not active and sample == 4)
-      rx('TCS', 0, {'DriverBraking': int(case != 'no_brake')})
-      rx('WHEEL_SPEEDS', 0, {'WHL_SpdRRVal': 0.03125 if case == 'rolling' and sample == 5 else 0})
+        rx('ACCELERATOR', 0, {'GEAR': gear, 'ACCELERATOR_PEDAL': int(case == 'gas')}, case == 'bad_crc' and not active and sample == 4)
+      rx('TCS', 0, {'DriverBraking': int(case not in ('no_brake', 'brake_up'))})
+      rx('WHEEL_SPEEDS', 0, {'WHL_SpdRRVal': 5 if case == 'motion' else 0.03125 if case == 'rolling' and sample == 5 else 0})
       rx('MDPS', 0, {})
-      rx('CRUISE_BUTTONS', 0, {'ADAPTIVE_CRUISE_MAIN_BTN': int(active and sample == 6)})
+      rx('CRUISE_BUTTONS', 0, {'ADAPTIVE_CRUISE_MAIN_BTN': int(active and sample == 6 and (not idle or tick == 0))})
       rx('SCC_CONTROL', 2, {})
-    if active:
+    if active and case != 'gas':
       assert safety.aol_get_permission_mask() == 1
     io.test_tick(True, True)
     assert io.test_faults() == 0
 
   alarms = []
-  for _ in range(24):
-    io.test_tick(False, False)
+  for index in range(48):
+    safety.set_timer(1000000 + (tick + index + 1) * 125000 + 110000)
+    stale = case == 'stale' and index < 4
+    io.test_tick(case == 'still_powered' or stale, case == 'ignition_on' or stale)
     alarms.append(io.test_siren())
-  assert any(alarms) == (case != 'park')
+  assert any(alarms) == (case not in ('park', 'idle'))
 
 
 @pytest.mark.parametrize('word', [73, 585, 4169, 4681])
@@ -487,3 +499,13 @@ def test_shared_park_shutdown(native, host, word, case):
     assert not loop.step(gear='park', mask=0, retain=False, brake=case != 'brake_released', parked=parked)
   alarms = [loop.step(gear='park', mask=0, retain=False, heartbeat=False, powered=False, started=False) for _ in range(8)]
   assert any(alarms) == (case != 'park')
+
+
+def test_ordinary_heartbeat_disarm_has_no_warning_tail(native, host):
+  loop = Loop(native, host, 73)
+  loop.safety.set_alternative_experience(0)
+  assert loop.safety.set_safety_hooks(2, 73) == 0
+  loop.step(cruise=True, ordinary=True, retain=False, mask=0)
+  assert loop.safety.get_controls_allowed()
+  loop.step(cruise=False, ordinary=False, retain=False, mask=0)
+  assert not any(loop.step(heartbeat=False, powered=False, started=False, mask=0) for _ in range(24))
