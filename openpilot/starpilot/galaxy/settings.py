@@ -768,7 +768,7 @@ class SettingsGateway:
   def _power_owner(self, ctx: AuthorityContext, *, live: bool = False,
                    session_valid: Callable[[], bool] = lambda: True) -> PowerOwner:
     parked = self._same_vehicle_authority(ctx, live=live, session_valid=session_valid, parked_only=True)
-    return PowerOwner(self.params, parked)
+    return PowerOwner(self.params, parked, vehicle_params=lambda: ctx.cp)
 
   def _display_owner(self, ctx: AuthorityContext, *, live: bool = False,
                      session_valid: Callable[[], bool] = lambda: True) -> DisplayOwner:
