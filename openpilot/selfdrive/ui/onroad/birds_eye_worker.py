@@ -13,14 +13,23 @@ import numpy as np
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 
 MAP_CELL = 100.0          # m: map lines are drawn in cells this size, only those in front of the car
-MAP_EDGE_KEY = 10         # layer key offset for the shadow around a bridge deck
+MAP_EDGE_KEY = 10         # layer key offset for the gap around a bridge deck
 MAP_TUNNEL_KEY = 20       # road class + this: a tunnel, drawn faint and under everything
 MAP_DECK_KEY = 100        # level * this + road class: a bridge deck at that level, drawn over the ground roads;
                           # + MAP_EDGE_KEY its shadowed edge
 MAP_DECK_LEVELS = 3       # bridges stacked deeper than this share the top level
-MAP_DECK_EDGE = 0.8       # m of shadow each side of a bridge deck
+MAP_DECK_EDGE = 0.7       # m of gap each side of a bridge deck
 MAP_TUNNEL_SCALE = 0.7    # a tunnel's width, as a share of its class's
 BRIDGE, TUNNEL = 1, 2     # road_tiles line flags (not imported: this module runs alone in the helper process)
+OPEN_START, OPEN_END = 64, 128  # added to a line's flags by round_roads: that end gets a round tip
+ROUND_FROM = math.radians(6.0)  # a road bending less than this at a point is left alone
+ROUND_STEP = math.radians(20.0)  # a rounded corner turns about this much at each of its points
+ROUND_CUT_M = 12.0        # m: a corner's curve starts at most this far before it ...
+ROUND_OFF_M = 0.8         # ... and passes this close to it on a gentle bend ...
+ROUND_OFF_SHARE = 0.35    # ... or within this share of the road's width at a street corner
+ROUND_CORNER = (math.radians(30.0), math.radians(60.0))  # what counts as the one and as the other
+ROUND_JOIN = 0.27         # two roads meeting end to end within about this angle (rad) run straight on: no tip there
+ROUND_TIP = ((1.0, 0.3), (0.72, 0.72))  # (along, across) of a round tip's rows, in half widths, from the tip back
 ROUTE_SNAP_M = 20.0                            # m: the route is moved onto the map road it follows, within this
 ROUTE_SNAP_AMBIGUOUS = (3.0, 10.0)             # m: another road this much farther and this far from the best is a tie
 ROUTE_SNAP_COS = math.cos(math.radians(35.0))  # and only onto a road heading within this of the route's
@@ -61,11 +70,115 @@ def cuts(line: np.ndarray, length: float) -> list[tuple[int, int]]:
 
 
 def ribbon(points: np.ndarray, half: float) -> tuple[np.ndarray, np.ndarray]:
-  prev, nxt = np.vstack((points[:1], points[:-1])), np.vstack((points[1:], points[-1:]))
-  tangent = nxt - prev
-  tangent /= np.maximum(np.linalg.norm(tangent, axis=1, keepdims=True), 1e-6)
-  normal = np.stack((-tangent[:, 1], tangent[:, 0]), axis=1) * half
+  """The two sides of a line `half` to each side of it, mitred so the road keeps its width through a bend."""
+  step = np.diff(points, axis=0)
+  length = np.hypot(step[:, 0], step[:, 1])
+  unit = step / np.maximum(length, 1e-6)[:, None]
+  if len(length) and length.min() <= 1e-6:  # a repeated point has no direction: it takes the one before it
+    unit = unit[np.maximum.accumulate(np.where(length > 1e-6, np.arange(len(length)), 0))]
+  tangent = np.vstack((unit[:1], unit)) + np.vstack((unit, unit[-1:]))
+  size = np.hypot(tangent[:, 0], tangent[:, 1])
+  tangent *= (half / (np.maximum(size, 1e-6) * np.clip(size / 2, 0.67, 1.0)))[:, None]
+  normal = np.stack((-tangent[:, 1], tangent[:, 0]), axis=1)
   return points + normal, points - normal
+
+
+def round_corners(points: np.ndarray, offsets: np.ndarray, width: float) -> tuple[np.ndarray, np.ndarray]:
+  """Many polylines (points in meters, line start offsets) with each corner replaced by a short curve. Map lines are
+  sparse points joined by straight pieces, so a street corner is a spike and a curving road a row of kinks. The curve
+  stays close to the corner it replaces, so side streets still meet the road. One vectorized pass for a whole tile."""
+  count = len(points)
+  p = np.asarray(points, dtype=np.float64)
+  inner = np.ones(count, bool)
+  inner[offsets[:-1]] = inner[offsets[1:] - 1] = False
+  at = np.flatnonzero(inner)
+  if not len(at):
+    return p, offsets
+  back, ahead = p[at] - p[at - 1], p[at + 1] - p[at]
+  len_back, len_ahead = np.hypot(back[:, 0], back[:, 1]), np.hypot(ahead[:, 0], ahead[:, 1])
+  room = np.minimum(len_back, len_ahead)
+  back /= np.maximum(len_back, 1e-6)[:, None]
+  ahead /= np.maximum(len_ahead, 1e-6)[:, None]
+  turn = np.arccos(np.clip((back * ahead).sum(axis=1), -1.0, 1.0))
+  bent = (turn > ROUND_FROM) & (room > 0.5)
+  at, back, ahead, turn, room = at[bent], back[bent], ahead[bent], turn[bent], room[bent]
+  off = np.interp(turn, ROUND_CORNER, (min(ROUND_OFF_M, ROUND_OFF_SHARE * width), ROUND_OFF_SHARE * width))
+  cut = np.minimum(np.minimum(ROUND_CUT_M, 0.5 * room), off / (0.5 * np.sin(turn / 2)))
+  pieces = np.ones(count, np.intp)
+  pieces[at] = np.maximum(np.rint(turn / ROUND_STEP), 1).astype(np.intp) + 1
+  first = np.cumsum(pieces) - pieces
+  out = np.repeat(p, pieces, axis=0)
+  size = pieces[at]
+  row = np.repeat(np.arange(len(at)), size)
+  k = np.arange(len(row)) - np.repeat(np.cumsum(size) - size, size)
+  t = (k / (size[row] - 1))[:, None]
+  # A quadratic curve from `cut` before the corner to `cut` after it, pulled toward the corner itself.
+  out[np.repeat(first[at], size) + k] += cut[row][:, None] * (t * t * ahead[row] - (1 - t) ** 2 * back[row])
+  ends = np.append(first, len(out))
+  return out, ends[offsets].astype(offsets.dtype)
+
+
+def open_ends(lines: dict, widths: dict) -> dict:
+  """{road class: per line OPEN_START / OPEN_END} for the line ends nothing else covers: dead ends, and roads meeting
+  end to end at an angle, where two square ends leave a notch. One tip, on the widest road there, closes it.
+  lines: tile-unit points, so shared points are equal."""
+  parts = [(c, np.asarray(p), np.asarray(o), widths.get(c, 4.0)) for c, (p, o) in lines.items() if len(o) > 1]
+  if not parts:
+    return {}
+  points = np.concatenate([p for _, p, _, _ in parts]).astype(np.float64)
+  width = np.repeat([w for *_, w in parts], [len(p) for _, p, _, _ in parts])
+  base = np.cumsum([0] + [len(p) for _, p, _, _ in parts])
+  starts = np.concatenate([o[:-1] + b for (_, _, o, _), b in zip(parts, base[:-1], strict=True)])
+  stops = np.concatenate([o[1:] - 1 + b for (_, _, o, _), b in zip(parts, base[:-1], strict=True)])
+  _, place = np.unique(np.round(points).astype(np.int64) @ (1 << 24, 1), return_inverse=True)
+  place = place.ravel()
+  through, widest, facing = np.zeros(place.max() + 1), np.zeros(place.max() + 1, np.intp), np.ones(place.max() + 1)
+  inner = np.ones(len(points), bool)
+  inner[starts] = inner[stops] = False
+  np.maximum.at(through, place[inner], width[inner])
+  ends, inward = np.concatenate((starts, stops)), np.concatenate((starts + 1, stops - 1))
+  away = points[ends] - points[inward]
+  away /= np.maximum(np.hypot(away[:, 0], away[:, 1]), 1e-6)[:, None]
+  order = np.argsort(width[ends], kind='stable')
+  widest[place[ends][order]] = order  # the last one written, so the widest, stays
+  first = widest[place[ends]]
+  same = width[ends] >= width[ends][first]
+  np.minimum.at(facing, place[ends][same], (away * away[first]).sum(axis=1)[same])
+  straight = facing[place[ends]] < -math.cos(ROUND_JOIN)
+  low, high = points.min(axis=0), points.max(axis=0)
+  clipped = ((points[ends] <= np.maximum(low, 0) + 1) | (points[ends] >= high - 1)).any(axis=1)  # goes on in the next tile
+  tip = (first == np.arange(len(ends))) & ~(clipped | straight | (through[place[ends]] >= width[ends]))
+  flags = tip[:len(starts)] * OPEN_START + tip[len(starts):] * OPEN_END
+  sizes = np.cumsum([len(o) - 1 for _, _, o, _ in parts])[:-1]
+  return {c: f.astype(np.uint8) for (c, *_), f in zip(parts, np.split(flags, sizes), strict=True)}
+
+
+def round_roads(lines: dict, flags: dict, widths: dict, unit: float) -> tuple[dict, dict]:
+  """A road tile's (lines, flags) with rounded corners and its open ends marked. unit: meters per tile unit."""
+  tips = open_ends(lines, widths)
+  rounded, marked = {}, dict(flags)
+  for road_class, (points, offsets) in lines.items():
+    smooth, starts = round_corners(np.asarray(points, np.float64) * unit, np.asarray(offsets), widths.get(road_class, 4.0))
+    rounded[road_class] = (smooth / unit).astype(np.float32), starts
+    if road_class in tips:
+      held = flags.get(road_class)
+      marked[road_class] = tips[road_class] | held if held is not None and len(held) == len(tips[road_class]) else tips[road_class]
+  return rounded, marked
+
+
+def _with_tips(line: np.ndarray, left: np.ndarray, right: np.ndarray, flags: int) -> tuple:
+  """The line and its two sides, longer by a round tip at each end marked open."""
+  rows = [(line, left, right)]
+  for flag, end in ((OPEN_START, 0), (OPEN_END, -1)):
+    if not flags & flag:
+      continue
+    side = left[end] - line[end]
+    out = np.array((-side[1], side[0])) if end == 0 else np.array((side[1], -side[0]))
+    shape = np.array(ROUND_TIP if end == 0 else ROUND_TIP[::-1])
+    middle = line[end] + shape[:, :1] * out
+    tip = middle, middle + shape[:, 1:] * side, middle - shape[:, 1:] * side
+    rows = [tip, *rows] if end == 0 else [*rows, tip]
+  return tuple(np.concatenate(part) for part in zip(*rows, strict=True)) if len(rows) > 1 else rows[0]
 
 
 def line_keys(road_class: int, flags: int = 0, layer: int = 0) -> tuple[int, int | None, float, float]:
@@ -100,6 +213,8 @@ def map_cells_data(lines, widths: dict) -> tuple:
     # The ribbon is built on the whole line and then cut, so pieces meet edge to edge on curves.
     half = widths.get(road_class, 4.0) * scale / 2
     left, right = ribbon(dense, half)
+    if edge_key is None and info and info[0] & (OPEN_START | OPEN_END):
+      dense, left, right = _with_tips(dense, left, right, info[0])
     edge_left, edge_right = ribbon(dense, half + edge) if edge_key is not None else (None, None)
     for lo, hi in cuts(dense, MAP_CELL):
       cell = tuple(np.floor(dense[lo:hi].mean(axis=0) / MAP_CELL).astype(int).tolist())
@@ -323,7 +438,7 @@ def maneuver_point(lines, distance):
 
 # ---- the helper process -------------------------------------------------------------------------
 
-JOBS = {'map_cells': map_cells_data, 'route_pieces': route_pieces}
+JOBS = {'map_cells': map_cells_data, 'round_roads': round_roads, 'route_pieces': route_pieces}
 
 
 def _read_exact(fd: int, n: int) -> bytes:

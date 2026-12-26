@@ -8,7 +8,7 @@ import unittest
 import zlib
 
 from openpilot.starpilot.ui.layout_preview_transport import (
-  PreviewDenied, PreviewService, PreviewUnavailable, request_preview, request_profile, validate_png,
+  RENDER_DEADLINE, PreviewDenied, PreviewService, PreviewUnavailable, request_preview, request_profile, validate_png,
 )
 from openpilot.starpilot.ui.onroad_customization import default_document
 
@@ -91,7 +91,7 @@ class TestLayoutPreviewTransport(unittest.TestCase):
     result = {}
     client = threading.Thread(target=lambda: result.setdefault('error', self._unpolled_request()))
     client.start()
-    client.join(3)
+    client.join(RENDER_DEADLINE + 1)
     self.assertFalse(client.is_alive())
     self.assertIsInstance(result['error'], PreviewUnavailable)
     self.assertFalse(self.service.poll())

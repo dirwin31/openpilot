@@ -19,7 +19,7 @@ MAX_REQUEST_BYTES = 32768
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_WIDTH = 2560
 MAX_HEIGHT = 1440
-RENDER_DEADLINE = 2.0
+RENDER_DEADLINE = 5.0
 MIN_INTERVAL = 0.5
 WIDGET_MIN_INTERVAL = 0.1
 ERROR_LOG_INTERVAL = 10.0
@@ -159,7 +159,7 @@ def _response(peer: socket.socket, timeout: float) -> bytes:
   raise PreviewUnavailable(message or 'Preview unavailable')
 
 
-def request_preview(payload: dict, socket_path: str | Path | None = None, timeout: float = 2.5) -> bytes:
+def request_preview(payload: dict, socket_path: str | Path | None = None, timeout: float = RENDER_DEADLINE + 0.5) -> bytes:
   normalized = _payload(payload)
   encoded = json.dumps(normalized, separators=(',', ':'), allow_nan=False).encode()
   if len(encoded) > MAX_REQUEST_BYTES:

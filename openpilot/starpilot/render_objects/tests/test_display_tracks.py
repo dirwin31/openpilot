@@ -230,3 +230,26 @@ def test_a_lost_car_of_unknown_motion_paces_us_on_a_fast_road():
   before = display.update([(1., (30., 4., 0.), 7)], [_shown(7, 30., 4.)], now + .05, 25., 0., tracks=[_track(7, now, 30., 4.)])
   after = display.update([], [], now + .25, 25., 0.)
   assert abs(after[0][1][0] - before[0][1][0]) < .1
+
+
+def _circling(turn_rate, frames=50, speed=8.):
+  """A car starting along our road and turning off it at turn_rate; its proposal keeps saying the road's direction."""
+  out, x, y, h = [], 20., 3., 0.
+  for k in range(frames):
+    out.append((k * DT, [(7, x, y, 0., speed * math.cos(h), speed * math.sin(h), 0)]))
+    x, y = x + speed * math.cos(h) * DT, y + speed * math.sin(h) * DT
+    h += turn_rate * DT
+  return out, h
+
+
+def test_a_car_turning_off_the_road_turns_its_body_with_its_motion():
+  frames, course = _circling(.35)
+  hs = [f[0] for f in _headings(_drive(frames)) if f]
+  assert .6 < course < .95 and abs(hs[-1] - course) < .3, 'long before its motion is 40 degrees off the road'
+  assert max(abs(b - a) for a, b in zip(hs, hs[1:], strict=False)) < .13, 'it turns, it does not snap'
+
+
+def test_a_car_keeping_its_lane_stays_on_the_roads_direction():
+  rng = np.random.default_rng(2)
+  frames = [(k * DT, [(7, 20. + 8. * k * DT + rng.normal(0, .15), 3. + rng.normal(0, .08), 0., 8., 0., 0)]) for k in range(80)]
+  assert all(abs(f[0]) < .06 for f in _headings(_drive(frames)) if f)

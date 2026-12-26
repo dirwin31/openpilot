@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import math
 import time
-from dataclasses import replace
+from collections import deque
+from dataclasses import dataclass, replace
 
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.starpilot.render_objects.channel import MAX_CAPTURE_AGE_S, Reader
 from openpilot.starpilot.render_objects.crossing import CrossTraffic
-from openpilot.starpilot.render_objects.display_tracks import DisplayTracks
+from openpilot.starpilot.render_objects.display_tracks import DisplayTracks, leaving_road
 from openpilot.starpilot.render_objects.memory import ObjectMemory, Shown
 from openpilot.starpilot.render_objects.classes import VEHICLE
 
@@ -164,6 +165,95 @@ class ObjectLayer:
       return None
     self._lanes[o.track_id] = held, inside
     return centre + math.copysign(max(abs(held), LANE_CLEAR_M), held)
+
+
+class LeadCourses:
+  """Which way each lead points. Along the road, until the ground it has covered says it is turning; then along that
+  ground, so it steers through a turn instead of sliding sideways. A lead that stops keeps the way it was pointing."""
+
+  def __init__(self):
+    self.clear()
+
+  def clear(self):
+    self._clock = None
+    self._x = self._y = self._heading = 0.  # our own pose over the ground
+    self._leads = []
+
+  def update(self, now, speed, yaw_rate, places):
+    """The heading for each (x, y, road heading) of `places`, all in the car frame."""
+    if speed is None or yaw_rate is None or not (math.isfinite(speed) and math.isfinite(yaw_rate)):
+      self.clear()
+      return [road for _, _, road in places]
+    dt = 0. if self._clock is None else now - self._clock
+    if not 0. <= dt < 1.:
+      self.clear()
+      dt = 0.
+    self._clock = now
+    middle = self._heading + .5 * yaw_rate * dt
+    self._x += speed * dt * math.cos(middle)
+    self._y += speed * dt * math.sin(middle)
+    self._heading += yaw_rate * dt
+    c, s = math.cos(self._heading), math.sin(self._heading)
+    ease = -math.expm1(-dt / COURSE_TAU_S)
+    held, self._leads, headings = self._leads, [], []
+    for x, y, road in places:
+      wx, wy = self._x + c * x - s * y, self._y + s * x + c * y
+      road += self._heading
+      lead = min((h for h in held if abs(h.x - x) < 4. and abs(h.y - y) < 1.6), key=lambda h: abs(h.x - x) + abs(h.y - y), default=None)
+      if lead is None:
+        # The radar and the model often report the same car: a second one on the same spot points the same way.
+        same = next((h for h in (*self._leads, *held) if abs(h.x - x) < 1.5 and abs(h.y - y) < 1.5), None)
+        lead = _Course(x, y, road, deque(((now, wx, wy),), maxlen=COURSE_POINTS)) if same is None else \
+          _Course(x, y, same.heading, deque(same.path, maxlen=COURSE_POINTS), same.turned)
+      else:
+        held = [h for h in held if h is not lead]
+        lead.x, lead.y = x, y
+        _, px, py = lead.path[-1]
+        if math.hypot(wx - px, wy - py) >= COURSE_STEP_M:
+          lead.path.append((now, wx, wy))
+        target = self._target(lead, now, wx, wy, road, abs(yaw_rate))
+        lead.heading += max(-COURSE_RATE * dt, min(COURSE_RATE * dt, math.remainder(target - lead.heading, math.tau) * ease))
+      self._leads.append(lead)
+      headings.append(math.remainder(lead.heading - self._heading, math.tau))
+    return headings
+
+  @staticmethod
+  def _target(lead, now, wx, wy, road, turning):
+    for t, px, py in reversed(lead.path):
+      if now - t > COURSE_MAX_S:
+        break
+      covered = math.hypot(wx - px, wy - py)
+      if covered >= COURSE_M and now - t >= COURSE_MIN_S:
+        off = math.remainder(math.atan2(wy - py, wx - px) - road, math.tau)
+        if abs(off) > COURSE_BACKWARD:  # range noise on a slow lead
+          break
+        turned = off * leaving_road(off, math.atan2(COURSE_NOISE_M + COURSE_NOISE * lead.x, covered), COURSE_SLACK)
+        lead.turned = abs(turned) > COURSE_SLACK
+        return road + turned
+    # Too slow to tell. While we turn ourselves, the lane lines ahead don't say how a standing car is parked either.
+    return lead.heading if lead.turned or turning > COURSE_OWN_TURN else road
+
+
+@dataclass
+class _Course:
+  x: float
+  y: float
+  heading: float         # over the ground
+  path: deque            # (time, x, y) over the ground, COURSE_STEP_M apart
+  turned: bool = False   # last seen driving out of the road's direction
+
+
+COURSE_M = 4.            # m of ground a lead's direction is read from: about a car's length ...
+COURSE_MIN_S = .3        # ... over at least this long ...
+COURSE_MAX_S = 2.        # ... and at most this long ago
+COURSE_STEP_M = .5
+COURSE_POINTS = 40
+COURSE_TAU_S = .15       # s: the body eases onto its direction ...
+COURSE_RATE = 1.5        # ... turning at most this fast (rad/s)
+COURSE_SLACK = math.radians(5.)      # a lead moving this close to the road's direction is keeping its lane
+COURSE_BACKWARD = math.radians(110.)
+COURSE_NOISE_M, COURSE_NOISE = .15, .006  # m a lead's sideways position can be off: up close, and more per meter away
+COURSE_OWN_TURN = .08    # rad/s: we are turning ourselves
 
 
 def overlapping(x, y, leads):

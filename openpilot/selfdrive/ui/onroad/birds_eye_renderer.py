@@ -38,7 +38,7 @@ from openpilot.selfdrive.ui.onroad import birds_eye_gpu as beg
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
 from openpilot.selfdrive.ui.onroad.birds_eye_lanes import LaneGuide
-from openpilot.selfdrive.ui.onroad.birds_eye_objects import ObjectLayer, cross_streets
+from openpilot.selfdrive.ui.onroad.birds_eye_objects import LeadCourses, ObjectLayer, cross_streets
 from openpilot.starpilot.render_objects.classes import HYDRANT, STOP_SIGN as CAMERA_STOP, TRAFFIC_LIGHT, VEHICLE
 from openpilot.selfdrive.ui.onroad.birds_eye_worker import MAP_CELL, MAP_DECK_KEY, MAP_DECK_LEVELS, MAP_EDGE_KEY, \
   MAP_TUNNEL_KEY, key_order, line_keys
@@ -272,13 +272,15 @@ NAV_LANE_SIDE = 0.23         # of its length: how far a turning arrow's stem sta
 NAV_BENDS = {'straight': 0.0, 'slightright': 0.6, 'right': 1.35, 'sharpright': 2.2, 'uturn': -2.8,
              'slightleft': -0.6, 'left': -1.35, 'sharpleft': -2.2}  # rad, right-positive
 NAV_NO_ARROW = {'arrive', 'depart', 'notification', 'new name', 'continue'}
-# Road widths distinguish classes, with the ego lane highlighted below overpasses.
-MAP_ROAD = (46, 51, 62)
+# Every map road is one lane wide and one quiet gray, with the car's own lane highlighted below overpasses.
+MAP_ROAD = (34, 40, 50)
 MAP_FILL = dict.fromkeys(range(5), MAP_ROAD)
 OWN_ROAD = (70, 77, 93)
-MAP_TUNNEL = {c: tuple(int(v * 0.45 + b * 0.55) for v, b in zip(rgb, (12, 16, 22), strict=True)) for c, rgb in MAP_FILL.items()}
-MAP_DECK_LIFT = 10            # a bridge deck is this much lighter than its class's ground fill, per level
-MAP_DECK_SHADOW = (8, 10, 14)  # a bridge deck's edge: the shadow it throws, so it reads as raised over the road below
+MAP_TUNNEL = dict.fromkeys(range(5), (27, 31, 40))
+MAP_DECK_LIFT = 3             # a bridge deck is this much lighter than its class's ground fill, per level
+# A bridge deck's edge is the ground's own color: a thin gap in the road it crosses, and nothing anywhere else. A road then
+# runs on over its bridges as one ribbon, not a slab laid on top (after DECK_CONTINUOUS in trung791997's honda-hu-dash-map).
+MAP_DECK_SHADOW = (20, 24, 32)
 MAP_OVERPASS_ALPHA = 0.6      # a deck crossing over the car's road is this see-through, so the car's road shows under it
 HORIZON_FADE = 0.16           # share of the view's height above which the map fades into the background
 MAP_ALPHA = 255
@@ -310,6 +312,11 @@ LIGHT_STATE_RANGE = 60.0      # m: within this the light shows what the driving 
 CONTROL_SIGN_M = 2.2          # m: a marker's width on the ground scale, kept between the pixel limits below
 CONTROL_SIDE_M = 3.2          # fallback half-width when neither map nor road edges are available
 MARKER_EASE_S = 0.22          # s: a detected post eases to a new spot in its row (as _sign_x eases map signs)
+MARKER_TURN_YAW = 0.08        # rad/s: turning this fast, or ...
+MARKER_PATH_OFF = 4.0         # m: ... with the path passing this far outside the road those posts stand along, ...
+MARKER_TURN_S = 1.5           # s: ... and for this long after, posts stay where they stand instead of lining up on the path
+MARKER_STEP_MIN = 2.0         # m: posts seen closer together than this are drawn as if this far apart
+SIGN_APART = 6.0              # m: in a turn, stop signs closer than this are one sign seen twice
 STOP_SIGN_RED = (200, 24, 32)
 YIELD_RED = (210, 30, 40)
 LIGHT_HOUSING = (34, 36, 40)
@@ -317,15 +324,37 @@ LIGHT_LAMPS = ((255, 52, 40), (255, 182, 30), (40, 220, 110))
 MAP_MATCH_Y = 25.0            # m: the car is snapped onto a map road at most this far to either side (GPS error)
 MAP_MATCH_ANGLE = math.radians(30.0)  # and only onto one heading within this of the car's
 MAP_TURN_SPEED = 0.3          # m/s: slower than this the car is not turning, whatever the model's yaw rate says
-MAP_RIBBON_MARGIN = 0.3       # m: the car's lane lines stay at least this far inside its map road's edges
 MAP_LEVEL_EVERY = 1.0          # s: how often the car's own road is checked for bridges ahead (three road lookups)
 MAP_LEVEL_AHEAD = (0.0, 30.0, 60.0)  # m ahead where the car's own road is checked for rising onto a bridge
-MAP_LANE_OFFSET = 1.8         # m: with no model road, the car is put this far right of the map road's centre line
-MAP_SLIDE_TAU = 1.5            # s: the map slides onto the model's road with this time constant (Oceanscape's)
-MAP_SLIDE_RATE = 0.4           # m/s: and no faster sideways, so it glides rather than steps
-MAP_SLIDE_JUMP = 1.5           # m: a target this far from the last one (another road or lane) lifts that cap
+MAP_SNAP_TAU = 0.35            # s: the map's road is held on the car's lane; GPS wander is taken out this quickly
+MAP_SLIDE_TAU = 1.5            # s: and it glides over with this time constant when that is another road or lane:
+MAP_SLIDE_JUMP = 1.5           # m: one this far from the last,
 MAP_SLIDE_CATCH_UP = 3.0       # s: for this long
-MAP_SLIDE_X = 5.0              # m ahead: where the map's road is slid under the model's
+MAP_SLIDE_X = 5.0              # m ahead: where the map's road is put on the lane
+MAP_ASIDE_X = np.arange(5.0, 66.0, 10.0)  # m ahead: over this stretch it goes over to where that road's line steps aside
+MAP_MATCH_EVERY_S = 0.09       # s: how often the car's road is matched; in between, the map eases on toward the last match
+MAP_TURN_X = np.arange(5.0, 51.0, 5.0)  # m ahead: where its direction is compared with the lane's, ...
+MAP_TURN_SPAN = 20.0           # ... over at least this many meters of lane
+MAP_TURN_NOISE = 1.2e-3        # rad^2 s: how little a look at the lane says of the map's heading
+MAP_TURN_DRIFT, MAP_TURN_PER_RAD = 3e-5, 1e-2  # rad^2 per s, and per rad the car turns: how the doubt in that heading grows
+MAP_TURN_DOUBT = math.radians(10.0) ** 2  # rad^2: of a heading straight from GPS
+MAP_TURN_MAX = math.radians(20.0)
+MAP_BIAS_MAX = 14.0            # m: GPS is off by up to this; the car's road is looked for where that leaves it
+MAP_OTHER_MAX = 10.0           # m: and one further off than this doesn't replace it, or it would soon be too far off itself
+MAP_NARROW_M = 11.0            # m: a road the model sees wider than this is not a ramp or an alley (one lane, as a rule) ...
+MAP_WIDER_M = 9.0              # ... when a bigger road runs this close to it
+MAP_FITS_M = 1.0               # m (rms): while the car's road runs this much like its lane ahead, no other road is looked for
+MAP_LOST_M = 3.5               # m (rms): one that differs more than this is not explained by the map's line stepping aside
+MAP_FIT_X = np.array([10.0, 20.0, 30.0, 45.0, 60.0, 75.0, 90.0])  # both compared at these m ahead ...
+MAP_FITS_BETTER_M, MAP_OTHER_ROAD_M = 1.5, 20.0  # ... and one that does so this much better over this many m driven is the car's
+MAP_SETTLE_S = 2.0             # s: just out of a turn the map goes straight to the new road
+TURN_YAW = 0.2                 # rad/s: turning this hard, or ...
+TURN_YAW_CUT = 0.06            # ... this hard where the path leaves the lane within TURN_CUT_M, is a turn off the road:
+TURN_CUT_M = 15.0              # the model's lanes and edges ahead then belong to neither road, and fade
+TURN_FADE_S = 0.35
+TURN_LANE_M = 3.6              # m: the lane drawn along the path meanwhile
+LANE_ON_AT = (0.6, 0.7, 0.8, 0.9, 1.0)  # of the highlighted lane's length: the points it is continued from along the map's road
+TURN_MAX_V = 13.0              # m/s: faster than this it is a bend
 MAP_JUMP_M = 2.0               # m: a match this far from the last one is another road, followed only once it has stayed ...
 MAP_JUMP_AGREE_M = 1.5         # ... within this of itself ...
 MAP_JUMP_CONFIRM_S = 1.0       # ... for this long
@@ -741,6 +770,15 @@ def _map_cells_off_thread(anchor) -> MapCells:
   """_map_cells built in the geometry helper process, so the render thread keeps the interpreter meanwhile."""
   from openpilot.starpilot.ui.birds_eye_map import WIDTHS
   return _cells_from_data(bew.run('map_cells', _map_lines(anchor), WIDTHS))
+
+
+def _round_tile_off_thread(tile):
+  """The tile with its roads' corners rounded in the geometry helper process. The map drawn, the road the car is
+  matched to and the route all come from these lines, so they agree on where a road runs."""
+  from openpilot.starpilot.ui.birds_eye_map import EXTENT, WIDTHS, lat_lon, meters_per_tile
+  meters = meters_per_tile(lat_lon(tile.key.x + 0.5, tile.key.y + 0.5, tile.key.z)[0], tile.key.z)
+  lines, flags = bew.run('round_roads', tile.lines, tile.flags, WIDTHS, meters / EXTENT)
+  return replace(tile, lines=lines, flags=flags)
 
 
 def map_key_rgb(key: int) -> tuple[int, int, int]:
@@ -1593,10 +1631,22 @@ class BirdsEyeRenderer(Widget):
     self._map_lock_at = -math.inf
     self._map_slide_at = -math.inf     # when _map_alignment last ran (the slide's time step)
     self._slab_sides: list | None = None
+    self._lane_seen = None             # (grid, left, right, end): the highlighted lane, for _own_road (_build_road)
+    self._own_road = None              # OwnRoad: the map road the car is on
+    self._map_toward, self._map_matched_at = None, -math.inf  # the last match's (lateral, turn), and when it was made
+    self._map_carry = None             # (the map's lateral when a turn began, rad turned since) (_carry_map)
+    self._map_heading: tuple | None = None  # (GPS bearing, when) the map was last turned by (_hold_heading)
+    self._map_turn_doubt = MAP_TURN_DOUBT   # rad^2: variance of the map's turn
+    self._turn_out = math.inf          # m ahead: where the path leaves the highlighted lane (_road_pair)
+    self._turning, self._turned_at, self._turn_fade = False, -math.inf, 1.0  # a turn off the road (_watch_turn)
+    self._turn_clock: float | None = None
     self._map_lane_shown = (0, 0)      # extra map lane lines shown left and right (_map_lane_lines)
     self._map_slide_target = 0.0       # the lateral it last slid toward
     self._map_catch_up = -math.inf     # until when the slide's speed cap is lifted
     self._map_jump: tuple | None = None  # (lateral, since) of a match on another road, waiting to be believed
+    self._map_other: tuple | None = None  # (Road, how sure 0-1) of a road off the car's own that fits the lane better (_other_road)
+    self._map_branches: tuple = (None, {})  # (the car's Road, (id of a tile's Anchor, its line) -> the Road through it)
+    self._map_other_at = -math.inf
     self._map_vis = 0.0
     self._map_clock: float | None = None
     self._map_colours: tuple = (None, {})  # (alpha, layer key -> Color) of the map tiles
@@ -1615,11 +1665,13 @@ class BirdsEyeRenderer(Widget):
     self._map_gpu: dict = {}      # id(Anchor) -> (anchor, its uploaded MapMesh)
     self._markers = self._marker_pixels = None
     self.objects = ObjectLayer()
+    self._lead_courses = LeadCourses()
     self._object_cars = []
     self._car_gpu: dict = {}      # 'ego' / 'lead' -> uploaded car mesh
     self._gpu_route: list = []    # this frame's route ops, for the GPU pass's ground strip
     self._sign_positions: dict = {}
-    self._marker_offsets: dict = {}  # (class, track id) -> (drawn x, y, time) of each post
+    self._marker_offsets: dict = {}  # (class, track id) -> (drawn x, y, time, drawn minus seen x, y) of each post
+    self._marker_turns: dict = {}    # (class, track id) -> when it last stood beside a turn (_posts_stay)
     self._route_approximate = False
     self._map_retry_at = 0.0
     self._control_masks: dict = {}  # id(BuildingMesh) -> (mesh, when, which of its controls are on the car's road)
@@ -1984,9 +2036,12 @@ class BirdsEyeRenderer(Widget):
         road = None
         if scene.valid:
           self._update_throttle(scene)
+          self._watch_turn(scene)
           road = self._road_draw(scene, reference)
+          own = self._own_road_ops(scene)
           if load:
             load.add("road", began)
+          run(own)
           run(road.road)
         if self._map_decks is not None:  # overpasses cross over the car's road, under its lane lines and path
           flush_ground()
@@ -2489,9 +2544,40 @@ class BirdsEyeRenderer(Widget):
               *scene.lane_ystds, *scene.edge_ystds, scene.path_points)
     fill = self._own_road_fill()
     map_edges = self._map_vis >= 0.5 and self._map_matched
+    fade = round(self._turn_fade * 6) / 6 if fill != (ROAD, 215) else 1.0  # in steps, so the cached road rebuilds only a few times
     key = (reference.key, self.opacity, self.road_fill, style.get('laneLines'), tuple(map(id, arrays)), reach,
-           scene.lat_active, scene.lane_centering_direction, self._map_lane_count, fill, map_edges)
-    return self._cached('road', key, lambda: self._build_road(scene, reference, reach, fill, map_edges), keep=arrays)
+           scene.lat_active, scene.lane_centering_direction, self._map_lane_count, fill, map_edges, fade)
+    return self._cached('road', key, lambda: self._build_road(scene, reference, reach, fill, map_edges, fade), keep=arrays)
+
+  def _own_road_ops(self, scene) -> list:
+    """The one lane in front of the car, where the model's own lane lines don't show it: past their end it goes on along
+    the map's road (OwnRoad), and in a turn, where they belong to the road being left, it follows the car's path."""
+    fill, own = self._own_road_fill(), self._own_road
+    if own is None or fill == (ROAD, 215) or not self._map_placed or self.gpu_render:
+      return []
+    alpha = 255 * min(max((fill[1] - 215) / (255 - 215), 0.0), 1.0) * self.opacity
+    ops = []
+    lane, fade = self._lane_seen, self._turn_fade
+    if fade > 0.0:
+      x, sides, joint = 0.0, None, ()
+      if lane is not None and lane[3] > 1.0:
+        # From inside the highlighted lane, whose far end fades out, along it to its end, and on along the map.
+        grid, a, b, x = lane
+        joint = [(at * x, bem.lateral_at(grid, side, at * x, math.nan)) for at in LANE_ON_AT for side in (a, b)]
+        if math.isfinite(sum(y for _, y in joint)):
+          (x0, left0), (_, right0), (_, left), (_, right) = joint[-4:]
+          sides = left, right, (left + right - left0 - right0) / 2 / (x - x0)
+        else:
+          joint = ()
+      road = own.beyond(self._map_placed, *self._map_shift, self.clock(), x, sides, joint)
+      if road is not None:
+        ops.append(_strip(road[0], _rgba(fill[0], alpha * fade * road[1])))
+    if fade < 1.0 and scene.path_points is not None:
+      along = bem.path_along(scene.path_points, 0.0, min(scene.draw_distance, ROAD_MIN_REACH))
+      if along is not None and len(along[1]) >= 2:
+        right, left = bew.ribbon(np.concatenate(([(self.config.x_min, 0.0)], along[1])), TURN_LANE_M / 2)
+        ops.append(_strip(bem.strip_points(left, right), _rgba(fill[0], alpha * (1.0 - fade))))
+    return ops
 
   def _own_road_fill(self) -> tuple:
     """(rgb, alpha) of the model's road fill: ROAD, a little see-through, without the map; while the map shows and
@@ -2508,7 +2594,9 @@ class BirdsEyeRenderer(Widget):
   def _road_pair(self, scene, fill=(ROAD, 215), map_edges: bool = False) -> list:
     """Bounds of the model road fill. Over a matched map road, the fill is limited to the ego lane highlight."""
     if map_edges or not self.road_fill:
-      return self._lane_until_turn(scene, self._steady_lane_pair(scene)) if fill != (ROAD, 215) else []
+      pair = self._steady_lane_pair(scene) if fill != (ROAD, 215) else []
+      self._turn_out = self._path_leaves(scene, pair)
+      return self._lane_until_turn(scene, pair, self._turn_out)
     if len(scene.edges) == 2:
       return list(zip(scene.edges, self._ystds(scene.edge_ystds, 2), strict=True))
     lanes = self._ystds(scene.lane_ystds, 4)
@@ -2544,21 +2632,32 @@ class BirdsEyeRenderer(Widget):
     return [(sides[0], pair[0][1]), (sides[1], pair[1][1])]
 
   @staticmethod
-  def _lane_until_turn(scene, pair) -> list:
+  def _path_leaves(scene, pair) -> float:
+    """How far ahead the car's path turns out of the highlighted lane; inf when it stays in it or changes lanes."""
+    points = scene.path_points
+    if len(pair) != 2 or points is None:
+      return math.inf
+    grid, a, b = scene.grid, pair[0][0], pair[1][0]
+    ok = np.isfinite(a) & np.isfinite(b)
+    if np.count_nonzero(ok) < 2:
+      return math.inf
+    x, y = points.T
+    outside = (y < np.interp(x, grid[ok], a[ok])) | (y > np.interp(x, grid[ok], b[ok]))
+    d = np.diff(points, axis=0)
+    turning = np.flatnonzero(outside[1:] & (np.abs(d[:, 1]) > SLAB_TURN_SLOPE * d[:, 0]) & (np.abs(d).max(axis=1) > 0.05))
+    return max(float(x[turning[0] + 1]), EGO_FRONT) if turning.size else math.inf
+
+  @staticmethod
+  def _lane_until_turn(scene, pair, leaves: float | None = None) -> list:
     """The highlighted lane, ended where the car's path turns out of it and where its lines are too far apart to be a
     lane. In a junction the model's lines run straight on or fan out, and the highlight stood across the turn."""
     if len(pair) != 2:
       return pair
     (a, a_std), (b, b_std) = pair
     grid, gone = scene.grid, b - a > SLAB_MAX_WIDTH
-    points, ok = scene.path_points, np.isfinite(a) & np.isfinite(b)
-    if points is not None and np.count_nonzero(ok) >= 2:
-      x, y = points.T
-      outside = (y < np.interp(x, grid[ok], a[ok])) | (y > np.interp(x, grid[ok], b[ok]))
-      d = np.diff(points, axis=0)
-      turning = np.flatnonzero(outside[1:] & (np.abs(d[:, 1]) > SLAB_TURN_SLOPE * d[:, 0]) & (np.abs(d).max(axis=1) > 0.05))
-      if turning.size:
-        gone |= grid >= max(float(x[turning[0] + 1]), EGO_FRONT)
+    leaves = BirdsEyeRenderer._path_leaves(scene, pair) if leaves is None else leaves
+    if math.isfinite(leaves):
+      gone |= grid >= leaves
     if not gone.any():
       return pair
     # Kept: the unbroken stretch the car stands on.
@@ -2668,7 +2767,8 @@ class BirdsEyeRenderer(Widget):
         out.append((np.where(inside, line, np.nan), outer))
     return out
 
-  def _build_road(self, scene, reference: Reference, reach=MAX_DRAW_DISTANCE, fill=(ROAD, 215), map_edges: bool = False) -> RoadDraw:
+  def _build_road(self, scene, reference: Reference, reach=MAX_DRAW_DISTANCE, fill=(ROAD, 215), map_edges: bool = False,
+                  fade: float = 1.0) -> RoadDraw:
     """The road fill, edges and lane lines as ground-plane strips in meters, each ending at its own distance
     (with SOFT_ENDS off, a hard cut there: one strip per unbroken line).
 
@@ -2680,32 +2780,27 @@ class BirdsEyeRenderer(Widget):
     road_ops: list = []
     pair = self._road_pair(scene, fill, map_edges)
     if pair:
-      # After edge clipping and smoothing, the sides can swap on a turn. Keep only the fill
-      # between the nearest crossings on either side of the car. Both renderers fade at the
-      # last finite pair, so leave the original lane lines and smoothing history untouched.
+      pair = self._uncrossed(grid, pair)
+    fills = [(pair, *fill)] if pair else []
+    self._lane_seen = None
+    if fills and fill != (ROAD, 215) and (map_edges or not self.road_fill):
       (a, a_std), (b, b_std) = pair
-      crossed = np.flatnonzero(a >= b)
-      if crossed.size:
-        ahead = np.searchsorted(grid[crossed], 0.0)
-        a = a.copy()
-        if ahead:
-          a[:crossed[ahead - 1] + 1] = np.nan
-        if ahead < crossed.size:
-          a[crossed[ahead]:] = np.nan
-        pair = [(a, a_std), (b, b_std)]
+      seen = grid[np.isfinite(a) & np.isfinite(b)]
+      end = min(reach, float(seen[-1]) if seen.size else 0.0, bem.std_end(grid, a_std), bem.std_end(grid, b_std))
+      self._lane_seen = grid, a, b, end
+      fills = [(pair, fill[0], fill[1] * fade)]
     if _native_strips is not None:
-      return self._native_road(scene, reference, reach, fill, pair, self._line_styles(scene, map_edges), start, top)
-    if pair:
-      (a, a_std), (b, b_std) = pair
+      return self._native_road(scene, reference, reach, fills, self._line_styles(scene, map_edges), start, top)
+    for ((a, a_std), (b, b_std)), rgb, alpha in fills:
       end = min(reach, bem.std_end(grid, a_std), bem.std_end(grid, b_std))
       rows = bem.line_rows(grid, np.where(np.isfinite(b), a, np.nan), end, start, TAIL_STEP, top)
       if rows is not None:
         xs, ya, ok, end, fade = rows
         ok_b = np.isfinite(b)
         yb = np.interp(xs, grid[ok_b], b[ok_b]) if np.count_nonzero(ok_b) >= 2 else np.full(xs.shape, np.nan)
-        road_ops = self._faded_strips(np.stack((xs, ya), axis=1), np.stack((xs, yb), axis=1), ok & np.isfinite(yb),
-                                      bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP), fill[0], fill[1] * self.opacity,
-                                      np.isin(xs, grid) if THIN_SOFT_ENDS else None)
+        road_ops += self._faded_strips(np.stack((xs, ya), axis=1), np.stack((xs, yb), axis=1), ok & np.isfinite(yb),
+                                       bem.alpha_groups(bem.taper(xs, end, fade), LINE_ALPHA_STEP), rgb, alpha * self.opacity,
+                                       np.isin(xs, grid) if THIN_SOFT_ENDS else None)
     # Lines with the same rows (the usual case: one model frame, one end) share one ribbon pass.
     styles = self._line_styles(scene, map_edges)
     rows = [bem.line_rows(grid, line[0], min(reach, bem.std_end(grid, line[5])), start, TAIL_STEP, top) for line in styles]
@@ -2733,26 +2828,42 @@ class BirdsEyeRenderer(Widget):
         line_ops += self._faded_strips(left, right, ok, groups, line[3], line[4], joints)
     return RoadDraw(road_ops, line_ops)
 
-  def _native_road(self, scene, reference: Reference, reach: float, fill, pair, styles, start: float, top: float) -> RoadDraw:
+  @staticmethod
+  def _uncrossed(grid, pair) -> list:
+    """A fill's two sides up to where they cross. After edge clipping and smoothing, the sides can swap on a turn. Keep
+    only the fill between the nearest crossings on either side of the car. Both renderers fade at the last finite
+    pair, so leave the original lane lines and smoothing history untouched."""
+    (a, a_std), (b, b_std) = pair
+    crossed = np.flatnonzero(a >= b)
+    if not crossed.size:
+      return pair
+    ahead = np.searchsorted(grid[crossed], 0.0)
+    a = a.copy()
+    if ahead:
+      a[:crossed[ahead - 1] + 1] = np.nan
+    if ahead < crossed.size:
+      a[crossed[ahead]:] = np.nan
+    return [(a, a_std), (b, b_std)]
+
+  def _native_road(self, scene, reference: Reference, reach: float, fills, styles, start: float, top: float) -> RoadDraw:
     """_build_road's ops from one native pass (_ribbon.ribbon_strips): the same rows, sides, soft-end groups and
     strips, all in one shared point buffer."""
     grid = scene.grid
     ribbons, colors = [], []
-    if pair:
-      (a, a_std), (b, b_std) = pair
-      ribbons.append((a, b, min(reach, bem.std_end(grid, a_std), bem.std_end(grid, b_std)), 0.0, 0.0, fill[1] * self.opacity))
-      colors.append(fill[0])
+    for ((a, a_std), (b, b_std)), rgb, alpha in fills:
+      ribbons.append((a, b, min(reach, bem.std_end(grid, a_std), bem.std_end(grid, b_std)), 0.0, 0.0, alpha * self.opacity))
+      colors.append(rgb)
     for offsets, width, min_px, rgb, alpha, ystd in styles:
       ribbons.append((offsets, None, min(reach, bem.std_end(grid, ystd)), width, min_px, alpha))
       colors.append(rgb)
     depth = reference.view.matrix[3]
     points, item, first, count, alpha = _native_strips(grid, ribbons, start, TAIL_STEP, top, depth[0], depth[3],
                                                        reference.view.focal, LINE_ALPHA_STEP, THIN_SOFT_ENDS)
-    base, strip, road = points.ctypes.data, _raw.DrawTriangleStrip, 0 if pair else -1
+    base, strip = points.ctypes.data, _raw.DrawTriangleStrip
     road_ops: list = []
     line_ops: list = []
     for i, f, n, a in zip(item.tolist(), first.tolist(), count.tolist(), alpha.tolist(), strict=True):
-      (road_ops if i == road else line_ops).append((strip, base + 8 * f, n, _ccolor((*colors[i], a))))
+      (road_ops if i < len(fills) else line_ops).append((strip, base + 8 * f, n, _ccolor((*colors[i], a))))
     for ops in (road_ops, line_ops):
       if ops:
         ops.append((_keep, points))
@@ -3318,8 +3429,15 @@ class BirdsEyeRenderer(Widget):
   def _control_span(self, scene, x):
     """Road centre, heading and usable half-width for the feet of a row of posts."""
     path = self._lateral_at(scene, x, hold_ends=True)
+    if len(scene.edges) == 2:
+      # The model's edges start at the car.
+      left, right = (bem.lateral_at(scene.grid, edge, max(x, 1.), math.nan) for edge in scene.edges)
+      if 3. < right - left < 24. and left <= path <= right:
+        heading = max(-MAP_MATCH_ANGLE, min(MAP_MATCH_ANGLE, self._road_heading(scene, x)))
+        return (left + right) / 2, heading, (right - left) * .5 * math.cos(heading) - .35
     if self._map_locked and self._map_matched and self._map_road is not None:
-      from openpilot.starpilot.ui.birds_eye_map import WIDTHS, road_at
+      # The map's road is one lane wide whatever its class, so it says where the posts stand along, not how far apart.
+      from openpilot.starpilot.ui.birds_eye_map import road_at
       lateral, turn = self._map_shift
       c, s = math.cos(turn), math.sin(turn)
       # Query the unshifted segments at the path, then intersect the drawn line with x.
@@ -3328,18 +3446,11 @@ class BirdsEyeRenderer(Widget):
       if hit is not None:
         y, angle, i = hit
         kind, level = self._map_kinds[i]
-        width = WIDTHS.get(int(kind))
         heading = angle + turn
         centre = s * raw_x + c * y + lateral + (x - c * raw_x + s * y) * math.tan(heading)
-        if width and level == self._map_road[1] and abs(centre - path) <= width / 2:
-          return centre, heading, width / 2 - .35
-    heading = max(-MAP_MATCH_ANGLE, min(MAP_MATCH_ANGLE, self._road_heading(scene, x)))
-    if len(scene.edges) == 2:
-      # The model's edges start at the car.
-      left, right = (bem.lateral_at(scene.grid, edge, max(x, 1.), math.nan) for edge in scene.edges)
-      if 3. < right - left < 24. and left <= path <= right:
-        return (left + right) / 2, heading, (right - left) * .5 * math.cos(heading) - .35
-    return path, heading, CONTROL_SIDE_M
+        if kind >= 0 and level == self._map_road[1] and abs(centre - path) <= CONTROL_SIDE_M:
+          return centre, heading, CONTROL_SIDE_M
+    return path, max(-MAP_MATCH_ANGLE, min(MAP_MATCH_ANGLE, self._road_heading(scene, x))), CONTROL_SIDE_M
 
   def _marker_places(self, markers):
     """One transverse row per approach. Keep each camera head's own phase, age and opacity."""
@@ -3362,6 +3473,9 @@ class BirdsEyeRenderer(Widget):
         row, pending = pending[:n], pending[n:]
         x = .5 * (row[(n - 1) // 2].x + row[n // 2].x)
         centre, heading, half = self._control_span(self.scene, x)
+        if self._posts_stay(row, x, half):
+          placed += self._standing_posts(row, cls)
+          continue
         c, s = math.cos(heading), math.sin(heading)
         # Stop signs on opposite sides are distinct. Only keep the clearest recent return on each side.
         if cls == CAMERA_STOP:
@@ -3377,24 +3491,64 @@ class BirdsEyeRenderer(Widget):
           placed.append((o, max(.01, px) if x > 0. else px, centre + c * offset, step))
     return sorted(placed, key=lambda p: -p[1])
 
+  def _posts_stay(self, row, x, half) -> bool:
+    """Whether a row of posts keeps its place on the ground: in a turn, planned or under way. The path then leaves the
+    road the posts stand along, and a row laid across it swung tens of meters to the side."""
+    now, yaw = self.clock(), self._yaw_rate(self.scene)
+    ys = sorted(o.y for o in row)
+    middle = .5 * (ys[(len(ys) - 1) // 2] + ys[len(ys) // 2])
+    if ((yaw is not None and abs(yaw) > MARKER_TURN_YAW) or
+        abs(self._lateral_at(self.scene, x, hold_ends=True) - middle) > half + MARKER_PATH_OFF):
+      self._marker_turns.update(((o.cls, o.track_id), now) for o in row)
+      return True
+    return any(now - self._marker_turns.get((o.cls, o.track_id), -math.inf) < MARKER_TURN_S for o in row)
+
+  def _standing_posts(self, row, cls) -> list[tuple]:
+    """Each post where it was drawn, moved with the ground and the camera's own corrections to it; one first seen in
+    the turn, where the camera sees it."""
+    if cls == CAMERA_STOP:
+      kept = []
+      for o in sorted(row, key=lambda o: (o.unseen, -o.alpha, -o.score)):
+        if all(math.hypot(o.x - k.x, o.y - k.y) > SIGN_APART for k in kept):
+          kept.append(o)
+      row = kept
+    spots = []
+    for o in row:
+      last = self._carried_post(o)
+      spots.append((o, o.x, o.y) if last is None else (o, o.x + last[2], o.y + last[3]))
+    spots.sort(key=lambda p: math.atan2(p[2], p[1]))
+    gaps = [max(MARKER_STEP_MIN, math.hypot(b[1] - a[1], b[2] - a[2])) for a, b in zip(spots, spots[1:], strict=False)]
+    steps = [min(near) for near in zip([math.inf, *gaps], [*gaps, math.inf], strict=True)]
+    return [(o, x, y, step if math.isfinite(step) else None) for (o, x, y), step in zip(spots, steps, strict=True)]
+
+  def _carried_post(self, o):
+    """(x, y, off x, off y): where a post was last drawn, and how far that was from where the camera had it, both
+    turned and moved with the ground since; None for one not drawn just now."""
+    held = self._marker_offsets.get((o.cls, o.track_id))
+    dt = -1. if held is None else self.clock() - held[2]
+    if not 0. <= dt < .5:
+      return None
+    x, y, _, ox, oy = held
+    x -= (self.scene.v_ego or 0.) * dt
+    turn = (self._yaw_rate(self.scene) or 0.) * dt
+    c, s = math.cos(turn), math.sin(turn)
+    return c * x + s * y, c * y - s * x, c * ox + s * oy, c * oy - s * ox
+
   def _ease_markers(self, placed):
-    """Ease each post toward its row spot, carrying the last drawn spot back by the car's own travel."""
+    """Ease each post toward its spot, carrying the last drawn spot back by the car's own motion."""
     now = self.clock()
-    v = self.scene.v_ego if self.scene.v_ego is not None else 0.
     held, eased = self._marker_offsets, {}
     out = []
     for o, x, y, step in placed:
       key = (o.cls, o.track_id)
-      previous = held.get(key)
-      if previous is not None and 0. <= now - previous[2] < .5:
-        dt = now - previous[2]
-        px, py = previous[0] - v * dt, previous[1]
-        if math.hypot(x - px, y - py) < 12.:
-          k = -math.expm1(-dt / MARKER_EASE_S)
-          x, y = px + (x - px) * k, py + (y - py) * k
-      eased[key] = (x, y, now)
+      last = self._carried_post(o)
+      if last is not None and math.hypot(x - last[0], y - last[1]) < 12.:
+        k = -math.expm1(-(now - held[key][2]) / MARKER_EASE_S)
+        x, y = last[0] + (x - last[0]) * k, last[1] + (y - last[1]) * k
+      eased[key] = (x, y, now, x - o.x, y - o.y)
       out.append((o, x, y, step))
     self._marker_offsets = eased
+    self._marker_turns = {key: at for key, at in self._marker_turns.items() if key in eased}
     return out
 
   def _object_markers(self, rect, view) -> None:
@@ -3654,6 +3808,7 @@ class BirdsEyeRenderer(Widget):
     if underlay is None:
       return []
     if tiles and getattr(underlay, 'decorate', None) is None:
+      underlay.shape = _round_tile_off_thread
       underlay.decorate = _map_cells_off_thread  # each tile's draw data, built once, in the geometry helper process
     placed = underlay.update(self._yaw_rate(scene))
     self._map_placed = placed or []
@@ -3925,7 +4080,7 @@ class BirdsEyeRenderer(Widget):
       mask = (lo[:, 0] - reach < north) & (north < hi[:, 0] + reach) & (lo[:, 1] - reach < east) & (east < hi[:, 1] + reach)
       cls, level = _class_level(anchor)
       held = self._map_near[id(anchor)] = (anchor, pose[0], pose[1], segments[mask], _oneway(anchor)[mask],
-                                           np.stack((cls[mask], level[mask]), axis=1))
+                                           np.stack((cls[mask], level[mask]), axis=1), np.flatnonzero(mask))
     return held[3]
 
   def _near_oneway(self, anchor) -> np.ndarray:
@@ -3939,69 +4094,171 @@ class BirdsEyeRenderer(Widget):
   def _map_alignment(self, scene, placed) -> tuple[float, float]:
     """The map's (lateral, turn) correction: map matching, so the car sits on its road in the map.
 
-    The car is snapped onto the nearest map road heading its way (within MAP_MATCH_Y, MAP_MATCH_ANGLE), turned to
-    that road's heading. Where the model sees the road's edges, its centre picks the lane; otherwise the car is
-    put half a lane right of the road's centre line. The first match snaps; later ones ease."""
+    The nearest map road heading the car's way (within MAP_MATCH_Y, MAP_MATCH_ANGLE) is held on the car's own lane, or
+    under the car itself without the model's lanes. The map has no lanes of its own and draws every road one lane wide,
+    so there is nothing else for it to line up with. The first match snaps; later ones ease.
+
+    It is slid and turned as a whole, never bent. On a drive the map's roads had the lane's shape to within 0.25 m over
+    50 m, while the GPS heading was off by 1 degree as a rule and by 6 in bends and after turns: 5 m off the lane at 50 m."""
     from openpilot.starpilot.ui.birds_eye_map import ALIGN_X, road_at, to_car
     self._map_near = {key: held for key, held in self._map_near.items() if any(held[0] is a for a, _ in placed)}
-    parts, oneway, kinds = [], [], []
-    for anchor, pose in placed:
+    parts, oneway, kinds, owners = [], [], [], []
+    for which, (anchor, pose) in enumerate(placed):
       if len(near := self._near_segments(anchor, pose)):
         parts.append(to_car(near.reshape(-1, 2), *pose).reshape(-1, 2, 2))
         oneway.append(self._near_oneway(anchor))
         kinds.append(self._near_class_level(anchor))
+        owners.append(which)
     segments = np.concatenate(parts) if parts else np.empty((0, 2, 2))
     oneway = np.concatenate(oneway) if oneway else np.zeros(0, bool)
     kinds = np.concatenate(kinds) if kinds else np.zeros((0, 2), np.int8)
     self._map_segments = segments
     self._map_kinds = kinds
-    target, held_road = None, self._map_road
+    now = self.clock()
+    if not self.gpu_render:
+      self._hold_heading(scene, placed, now)
+    if self._turning and self._map_locked and not self.gpu_render:
+      return self._carry_map(scene, now)
+    self._map_carry = None
+    if self._own_road is None:
+      from openpilot.selfdrive.ui.onroad.birds_eye_road import OwnRoad
+      self._own_road = OwnRoad()
+    settling = now - self._turned_at < MAP_SETTLE_S
+    if self._map_locked and self._map_toward is not None and 0.0 <= now - self._map_matched_at < MAP_MATCH_EVERY_S:
+      dt, self._map_slide_at = min(max(now - self._map_slide_at, 0.0), 0.5), now
+      self._map_shift = self._slide(self._map_shift, self._map_toward, dt, now, settling)
+      return self._map_shift
+    self._map_matched_at = now
+    target, held_road, same, which, segment = None, self._map_road, False, None, 0
     model_x = min(ALIGN_X, scene.draw_distance - 1.0)
-    left = right = math.nan
-    if scene.valid and len(scene.edges) == 2 and model_x >= 3.0:
-      left, right = (bem.lateral_at(scene.grid, edge, model_x, math.nan) for edge in scene.edges)
-    if not self.gpu_render and math.isfinite(left) and math.isfinite(right) and 4.0 < right - left < 40.0:
-      # The map's road is picked where the model sees the road (model_x), then only slid sideways, never turned, so
-      # the model's road centre sits on it beside the car (MAP_SLIDE_X): the map keeps its own shape and heading
-      # (the GPS pose's), as Oceanscape's map surface does. Turning it to the lanes, even by a degree or two, swings
-      # everything far ahead.
-      road = road_at(segments, x=model_x, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, oneway=oneway, index=True)
+    if not self.gpu_render and scene.valid and len(scene.lanes) == 4 and model_x >= 3.0:
+      # The map's road is picked a little ahead (model_x), then slid so its line lies in the car's lane beside the car
+      # (MAP_SLIDE_X). GPS is off by meters, much the same from one second to the next: the road is looked for where it
+      # was last, going by where the map is headed, not by how far it has slid. Partway from one road to the next that
+      # would find the first one again, and the map would go back and forth between them.
+      lateral, turn = self._map_slide_target, self._map_shift[1]
+      c, s = math.cos(turn), math.sin(turn)
+      left, right = (bem.lateral_at(scene.grid, edge, model_x, math.nan) for edge in scene.edges) if len(scene.edges) == 2 else (0.0, 0.0)
+      width = right - left if 4.0 < right - left < 40.0 else 0.0
+      if self._map_locked and not settling and abs(lateral) < MAP_BIAS_MAX:
+        expected = c * (self._lane_centre(scene, model_x) - lateral) - s * model_x
+      else:
+        expected = (left + right) / 2 if width else 0.0
+      road = None
+      if self._map_locked and not settling and abs(lateral) < MAP_BIAS_MAX and owners:
+        # The road the car was on stays its road while it is there, until one that leaves it fits the lane ahead better.
+        other = self._other_road(scene, placed, now)
+        if other is not None:
+          self._own_road.take(other, now)
+          self._map_turn_doubt = MAP_TURN_DOUBT  # it was turned to suit the last road
+        at = self._own_road.at(placed, model_x, expected)
+        if at is not None and abs(at) < MAP_MATCH_Y:
+          rows = np.flatnonzero(np.concatenate([self._own_road.holds(placed[k][0], self._map_near[id(placed[k][0])][6]) for k in owners]))
+          road = self._road_near(segments[rows], oneway[rows], kinds[rows], model_x, at, 0.0)
+          road = None if road is None else (road[0], road[1], int(rows[road[2]]))
+      if road is None:
+        road = self._road_near(segments, oneway, kinds, model_x, expected, width)
       if road is not None:
         y, angle, i = road
         self._map_road = tuple(int(v) for v in kinds[i])
-        x = MAP_SLIDE_X
-        near = [bem.lateral_at(scene.grid, edge, x, math.nan) for edge in scene.edges]
-        centre = (near[0] + near[1]) / 2 if all(map(math.isfinite, near)) else (left + right) / 2
-        centre = self._ribbon_centre(scene, x, centre, self._map_road[0])
-        target = (centre - (y + (x - model_x) * math.tan(angle)), 0.0)
-    else:  # the GPU map, or no model road: the road at the car itself, nearest to its GPS position (curves can't
+        beside = s * model_x + c * y + (MAP_SLIDE_X - c * model_x + s * y) * math.tan(angle + turn)
+        target = (self._lane_centre(scene, MAP_SLIDE_X) - beside, turn)
+        which, segment = self._segment_of(placed, parts, owners, i)
+        same = self._own_road.on(placed[which][0], segment)
+    else:  # the GPU map, or no model: the road at the car itself, nearest to its GPS position (curves can't
       # swap it for a neighbor the way a match 12 m ahead can)
       road = road_at(segments, x=0.0, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, oneway=oneway, index=True)
       if road is not None:
         y, angle, i = road
         self._map_road = tuple(int(v) for v in kinds[i])
-        offset = 0.0 if self.gpu_render else MAP_LANE_OFFSET
-        target = (-offset - y, 0.0 if self.gpu_render else -angle)  # the road's centre half a lane to the car's left (under it, on the GPU map)
-    now = self.clock()
-    jumping = self._map_jumping(target, now)
+        target = (-y, 0.0 if self.gpu_render else -angle)  # the road's line under the car
+    jumping = not (same or settling) and self._map_jumping(target, now)
     if jumping:
       self._map_road = held_road
+    elif which is not None and self._own_road.wants(placed, same, now):
+      if not same:
+        self._map_turn_doubt = MAP_TURN_DOUBT  # it was turned to suit the other road
+      self._own_road.follow(placed, which, segment, self._map_road[0], now, same)
+    if jumping:
+      target = (target[0], None)
+    elif which is not None:
+      # Where its line steps aside ahead, the map goes over bit by bit on the way there, not all at once under the car.
+      target = (target[0] - self._own_road.steps_aside(placed, MAP_ASIDE_X), self._turn_onto_lane(scene, placed, target[1]))
     self._map_matched = target is not None and self._map_road is not None and self._map_road[0] >= 0
     if target is not None and self._map_road is not None and now - self._map_level_at >= MAP_LEVEL_EVERY:
       self._map_level, self._map_level_at = self._own_level(segments, oneway, kinds, self._map_road), now
     dt, self._map_slide_at = min(max(now - self._map_slide_at, 0.0), 0.5), now
     if target is not None:
       if not self._map_locked:
-        self._map_shift, self._map_slide_target = target, target[0]
+        self._map_shift, self._map_slide_target = (target[0], self._map_shift[1] if target[1] is None else target[1]), target[0]
       elif self.gpu_render:  # the GPU map centres the road under the car: keep up
         self._map_shift = tuple(old + (new - old) * GPU_MAP_ALIGN_RATE for old, new in zip(self._map_shift, target, strict=True))
       elif not jumping:
-        self._map_shift = self._slide(self._map_shift, target, dt, now)
+        self._map_shift = self._slide(self._map_shift, target, dt, now, settling)
       self._map_locked, self._map_lock_at = True, now
+    self._map_toward = None if jumping or self.gpu_render else target
     moving = scene.v_ego is not None and scene.v_ego > 2.0
     if self._map_locked and moving and now - self._map_lock_at > MAP_LOCK_LOST_S:
       self._map_locked = False
     return self._map_shift
+
+  def _segment_of(self, placed, parts, owners, i: int) -> tuple[int, int]:
+    """(which of placed, its segment) of the i-th of the segments near the car."""
+    k = 0
+    while i >= len(parts[k]):
+      i, k = i - len(parts[k]), k + 1
+    return owners[k], int(self._map_near[id(placed[owners[k]][0])][6][i])
+
+  def _lane_ahead(self, scene, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(x, y) of the middle of the car's lane at those x up to where its lines stop being a lane or its path leaves it."""
+    a, b = (np.interp(x, scene.grid, line, right=np.nan) for line in scene.lanes[1:3])
+    width, end = b - a, min(scene.draw_distance, self._turn_out)
+    lane = (width > 2.0) & (width < 5.5) & (x < end)
+    n = len(lane) if lane.all() else int(np.argmin(lane))
+    return x[:n], (a[:n] + b[:n]) / 2
+
+  def _other_road(self, scene, placed, now: float):
+    """The Road the car is on instead of the one followed, once that is sure; mostly None. Where a road forks, which line is
+    nearest says little: the map has one line for a road of any width, and a ramp's starts at it, lanes away from the car.
+    The model's lane says more. While the followed road runs like it, no other is looked for. Where it doesn't, one that
+    does is the car's once it has for a while (a cumulative sum over the way driven): one that comes off that road, or any
+    (a frontage road never meets it) once the followed one is further from the lane's shape than a step aside makes it."""
+    own, held, dt = self._own_road, self._map_other, min(max(now - self._map_other_at, 0.0), 0.5)
+    self._map_other, self._map_other_at = None, now
+    x, y = self._lane_ahead(scene, MAP_FIT_X)
+    turn, slack = self._map_shift[1], math.sqrt(self._map_turn_doubt)
+    if own.road is None or len(x) < 3 or (misfit := own.misfit(placed, own.road, turn, slack, x, y)) < MAP_FITS_M:
+      return None
+    if self._map_branches[0] is not own.road:
+      self._map_branches = own.road, {}
+    known, roads, best, traced = self._map_branches[1], [], None, False
+    for k in (len(x) - 1, len(x) // 2):
+      way = math.atan2(y[k] - y[k - 1], x[k] - x[k - 1])
+      for which, segment in own.branches(placed, turn, float(x[k]), float(y[k]), way, MAP_OTHER_MAX):
+        anchor = placed[which][0]
+        key = id(anchor), own.line_of(anchor, segment)
+        if key not in known:
+          one = next((one for one in known.values() if own.runs(one[0], anchor, segment)), None)  # the next line of one seen before
+          if one is None:
+            if traced:
+              continue  # the next time: it takes a millisecond or more
+            road, traced = own.trace(placed, which, segment, int(_class_level(anchor)[0][segment])), True
+            one = road, own.leaves(placed, road)
+          known[key] = one
+        if known[key] not in roads:
+          roads.append(known[key])
+    for road, leaves in roads:
+      if (leaves or misfit > MAP_LOST_M) and (off := own.misfit(placed, road, turn, slack, x, y)) < (misfit if best is None else best[1]):
+        best = road, off
+    if best is None:
+      return None
+    road, off = best
+    better = min((misfit - off) / MAP_FITS_BETTER_M, 1.0)
+    sure = (held[1] if held is not None and held[0] is road else 0.0) + better * max(scene.v_ego or 0.0, 0.0) * dt / MAP_OTHER_ROAD_M
+    if sure >= 1.0:
+      return road
+    self._map_other = road, sure
+    return None
 
   def _map_jumping(self, target, now: float) -> bool:
     """Whether target is a match on another road that has not lasted MAP_JUMP_CONFIRM_S yet: the map stays where it is, so
@@ -4015,33 +4272,92 @@ class BirdsEyeRenderer(Widget):
     self._map_jump = target[0], since
     return now - since < MAP_JUMP_CONFIRM_S
 
-  def _slide(self, shift, target, dt: float, now: float) -> tuple:
-    """Ease the map onto its target with a MAP_SLIDE_TAU time constant, sideways at most MAP_SLIDE_RATE m/s, so the
-    ground glides under the car instead of stepping with each GPS fix or model frame. A jump of over MAP_SLIDE_JUMP
-    (the car matched onto another road, or another lane picked) lifts the speed cap for MAP_SLIDE_CATCH_UP s."""
+  def _slide(self, shift, target, dt: float, now: float, settling: bool = False) -> tuple:
+    """Hold the map on its target: GPS wander is followed within MAP_SNAP_TAU, so the map's road stays in the car's lane.
+    A target over MAP_SLIDE_JUMP away (another lane, or another road) is glided to over MAP_SLIDE_TAU instead, unless the
+    car has just turned onto that road (settling). It turns (when the target says how) the quicker the less its heading
+    is known, as a Kalman filter would: right after a turn at once, and on a straight hardly."""
     if abs(target[0] - self._map_slide_target) > MAP_SLIDE_JUMP:
       self._map_catch_up = now + MAP_SLIDE_CATCH_UP
     self._map_slide_target = target[0]
-    k = 1.0 - math.exp(-dt / MAP_SLIDE_TAU)
-    step = (target[0] - shift[0]) * k
-    if now >= self._map_catch_up:
-      step = min(max(step, -MAP_SLIDE_RATE * dt), MAP_SLIDE_RATE * dt)
-    return shift[0] + step, shift[1] + (target[1] - shift[1]) * k
+    k = -math.expm1(-dt / (MAP_SLIDE_TAU if now < self._map_catch_up and not settling else MAP_SNAP_TAU))
+    turn = shift[1]
+    if target[1] is not None:
+      k_turn = -math.expm1(-dt * min(self._map_turn_doubt / MAP_TURN_NOISE, 1.0 / MAP_SNAP_TAU))
+      self._map_turn_doubt *= 1.0 - k_turn
+      turn += (target[1] - turn) * k_turn
+    return shift[0] + (target[0] - shift[0]) * k, turn
+
+  def _hold_heading(self, scene, placed, now: float) -> None:
+    """Turn the map with the car's own turning from one picture to the next. While its road can be compared with the lane,
+    what GPS corrects in the bearing is taken back out: the lane tells the heading better. How far off it may be by now
+    grows as the car drives, turns, and disagrees with GPS."""
+    bearing = placed[0][1][2] if placed else None
+    held, self._map_heading = self._map_heading, None if bearing is None else (bearing, now)
+    if held is None or bearing is None:
+      self._map_turn_doubt = MAP_TURN_DOUBT
+      return
+    dt = min(max(now - held[1], 0.0), 0.5)
+    turned = (self._yaw_rate(scene) or 0.0) * dt
+    gps = math.remainder(bearing - held[0] - turned, math.tau)
+    self._map_turn_doubt = min(self._map_turn_doubt + MAP_TURN_DRIFT * dt + MAP_TURN_PER_RAD * abs(turned) + gps * gps, MAP_TURN_DOUBT)
+    if self._map_locked and self._map_toward is not None and self._map_toward[1] is not None:
+      self._map_shift = self._map_shift[0], self._map_shift[1] + gps
+      self._map_toward = self._map_toward[0], self._map_toward[1] + gps
+
+  def _turn_onto_lane(self, scene, placed, turn: float) -> float | None:
+    """The map's turn that runs its road the way the car's lane runs, None when that can't be told: too little lane, or a
+    road of another shape (the lane leaves it, or it is not the car's road, as another one may be)."""
+    x, y = self._lane_ahead(scene, MAP_TURN_X)
+    if self._map_other is not None or len(x) < 2 or x[-1] - x[0] < MAP_TURN_SPAN:
+      return None
+    off = self._own_road.turned_off(placed, turn, x, y)
+    return None if off is None else min(max(turn + off, -MAP_TURN_MAX), MAP_TURN_MAX)
 
   @staticmethod
-  def _ribbon_centre(scene, x: float, centre: float, cls: int) -> float:
-    """Where the matched map road's centre line goes, at x: the middle of the model's road edges, moved just enough
-    that the road's ribbon (one width per class, birds_eye_map.WIDTHS, often narrower than the road the model sees)
-    still covers the car's own lane, so the lane lines are never drawn off the side of the map road."""
-    from openpilot.starpilot.ui.birds_eye_map import WIDTHS
-    width = WIDTHS.get(cls)
-    if width is None or len(scene.lanes) != 4 or len(scene.lane_probs) < 4 or min(scene.lane_probs[1], scene.lane_probs[2]) < 0.5:
-      return centre
-    left, right = (bem.lateral_at(scene.grid, scene.lanes[k], x, math.nan) for k in (1, 2))
-    if not (math.isfinite(left) and math.isfinite(right) and 2.0 < right - left < 5.5):
-      return centre
-    lo, hi = right - width / 2 + MAP_RIBBON_MARGIN, left + width / 2 - MAP_RIBBON_MARGIN
-    return (left + right) / 2 if lo > hi else min(max(centre, lo), hi)
+  def _lane_centre(scene, x: float) -> float:
+    """The middle of the car's lane at x, or of the car where the model's two lines are not a lane."""
+    a, b = (bem.lateral_at(scene.grid, scene.lanes[k], x, math.nan) for k in (1, 2))
+    return (a + b) / 2 if 2.0 < b - a < 5.5 and a < 1.0 and b > -1.0 else 0.0
+
+  @staticmethod
+  def _road_near(segments, oneway, kinds, x: float, y: float, width: float):
+    """road_at for the map road nearest to y. A road the model sees wider than a single lane's is not taken for a ramp
+    or an alley while a bigger road runs beside it: where a ramp joins, both lie inside the road the model sees."""
+    from openpilot.starpilot.ui.birds_eye_map import LINK, MINOR, road_at
+    if not len(segments):
+      return None
+    moved = segments - (0.0, y)
+    hit = road_at(moved, x=x, max_y=MAP_MATCH_Y, max_angle=MAP_MATCH_ANGLE, oneway=oneway, index=True)
+    if hit is not None and width > MAP_NARROW_M and kinds[hit[2]][0] in (LINK, MINOR):
+      wide = np.flatnonzero((kinds[:, 0] != LINK) & (kinds[:, 0] != MINOR))
+      other = road_at(moved[wide], x=x, max_y=abs(hit[0]) + MAP_WIDER_M, max_angle=MAP_MATCH_ANGLE, oneway=oneway[wide], index=True)
+      if other is not None:
+        hit = other[0], other[1], int(wide[other[2]])
+    return None if hit is None else (hit[0] + y, hit[1], hit[2])
+
+  def _carry_map(self, scene, now: float) -> tuple[float, float]:
+    """The map's correction in a turn. There is no road to match until the car is on the next one, so the correction
+    stays with the ground (GPS is off the same way, whichever way the car points) and is left out as the car turns."""
+    dt, self._map_slide_at = min(max(now - self._map_slide_at, 0.0), 0.5), now
+    self._map_lock_at = now
+    lateral, turn = self._map_shift
+    began, turned = self._map_carry or (lateral, 0.0)
+    self._map_carry = began, turned + (self._yaw_rate(scene) or 0.0) * dt
+    self._map_shift = began * math.cos(self._map_carry[1]), turn
+    self._map_slide_target = self._map_shift[0]
+    return self._map_shift
+
+  def _watch_turn(self, scene) -> None:
+    """Whether the car is turning off its road, and how far the model's own road is faded out for it."""
+    now, yaw = self.clock(), abs(self._yaw_rate(scene) or 0.0)
+    dt = 0.0 if self._turn_clock is None else min(max(now - self._turn_clock, 0.0), 0.5)
+    self._turn_clock = now
+    turning = (scene.v_ego or 0.0) < TURN_MAX_V and (yaw > TURN_YAW or (yaw > TURN_YAW_CUT and self._turn_out < TURN_CUT_M))
+    if self._turning and not turning:
+      self._turned_at = now
+    self._turning = turning
+    self._turn_fade = min(max(self._turn_fade + (-dt if turning else dt) / TURN_FADE_S, 0.0), 1.0)
 
   @staticmethod
   def _own_level(segments, oneway, kinds, road) -> int:
@@ -4122,12 +4438,13 @@ class BirdsEyeRenderer(Widget):
   def _lead_poses(self, scene, view) -> list[tuple]:
     """(lead, (x, y, heading) of its centre), far to near, for the leads whose rear bumper is inside the view."""
     leads = [lead for lead in sorted(scene.leads, key=lambda lead: -lead.d_rel) if lead.d_rel + EGO_FRONT <= view.x_max]
-    poses = []
+    places = []
     for lead in leads:
       # The body's rear bumper is at dRel ahead of the ego front bumper: exactly the gap the label prints.
       cx = lead.d_rel + EGO_FRONT + LEAD_LENGTH / 2
-      poses.append((lead, (cx, lead.y, self._road_heading(scene, cx))))
-    return poses
+      places.append((cx, lead.y, self._road_heading(scene, cx)))
+    headings = self._lead_courses.update(self.clock(), scene.v_ego, self._yaw_rate(scene), places)
+    return [(lead, (x, y, heading)) for lead, (x, y, _), heading in zip(leads, places, headings, strict=True)]
 
   def _leads(self, scene, rect, view, leads=None) -> None:
     """Lead bodies, far to near so a nearer car covers a farther one, and the closest lead's distance label."""

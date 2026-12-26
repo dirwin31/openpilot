@@ -32,7 +32,11 @@ LEANING_MPS = 2.0        # weaker evidence only picks which way a new car faces
 LEANING_SIGMA = 1.5
 TURN_PERSIST_S = 0.8     # a new facing must hold this long before the body turns ...
 REVERSE_PERSIST_S = 1.6  # ... and longer to turn a still car around
-TURN_RATE = 2.5          # rad/s the body may turn
+TURN_RATE = 2.5          # rad/s the body may turn ...
+TURN_TAU_S = 0.2         # ... easing onto its new facing
+ROAD_SLACK = math.radians(8.0)   # motion this close to the road's direction is a car keeping its lane ...
+ROAD_LEAVE = math.radians(10.0)  # ... and over this much more its body goes from the road's direction to its own
+TURNED_HOLD_S = 8.0      # a car that stops part way through a turn stays turned this long
 HANDOVER_S = 1.0         # a new track this soon after another vanished nearby is the same car
 HANDOVER_M = 2.2
 HANDOVER_PER_M = 0.07
@@ -63,6 +67,13 @@ def _wrap(a: float) -> float:
   return math.remainder(a, math.tau)
 
 
+def leaving_road(off: float, spread: float = 0.0, slack: float = ROAD_SLACK) -> float:
+  """How far (0 to 1) a car moving `off` radians away from the road's direction has turned out of it. Noise of
+  `spread` radians in that motion widens the slack, so a car keeping its lane never twitches."""
+  t = min(1.0, max(0.0, (abs(off) - max(slack, 1.5 * spread)) / ROAD_LEAVE))
+  return t * t * (3.0 - 2.0 * t)
+
+
 @dataclass
 class _Body:
   key: int
@@ -88,6 +99,8 @@ class _Body:
   agreed: bool = False
   fast: bool = False
   sigma: float = 0.0
+  spread: float = 0.0      # radians the fitted direction can be off
+  turned_at: float = -math.inf  # last seen driving out of the road's direction
   recovering: bool = False  # ramp back in after being hidden
   mx: float = 0.0          # eased tracker velocity over the ground, carrying the body between sightings
   my: float = 0.0
@@ -179,6 +192,8 @@ class DisplayTracks:
     vr, vt = vx * ux + vy * uy, vy * ux - vx * uy
     sigma = math.sqrt((vr / sr) ** 2 + (vt / st) ** 2)
     b.sigma = sigma
+    speed = max(math.hypot(vx, vy), 1e-3)
+    b.spread = math.atan2(math.hypot(sr * vt, st * vr) / speed, speed)
     b.moving = math.hypot(vx, vy) >= MOVING_MPS and sigma >= MOTION_SIGMA
     b.leaning = math.hypot(vx, vy) >= LEANING_MPS and sigma >= LEANING_SIGMA
 
@@ -193,16 +208,24 @@ class DisplayTracks:
     elif tracked is not None:
       motion = tracked
     if motion is not None:
-      # Keep the road-aligned proposal, pointed the way the car is going. Only a clear fit may leave that line.
-      if abs(math.sin(proposal - motion)) < math.sin(math.radians(40)):
-        target = proposal if math.cos(proposal - motion) > 0 else proposal + math.pi
-      elif b.moving:
-        target = motion
+      # Keep the road-aligned proposal, pointed the way the car is going. Only a clear fit may leave that line: the
+      # body then turns with the car's own motion instead of sliding sideways through a turn.
+      road = proposal if math.cos(proposal - motion) > 0 else proposal + math.pi
+      if b.moving:
+        off = _wrap(motion - road)
+        turned = off * leaving_road(off, b.spread)
+        target = road + turned
+        b.turned_at = now if abs(turned) > ROAD_SLACK else -math.inf
+      elif abs(math.sin(proposal - motion)) < math.sin(math.radians(40)):
+        target = road
       else:
         motion = None
     change = abs(_wrap(target - b.heading))
     if motion is not None:
       b.moved = True
+    if motion is None and now - b.turned_at < TURNED_HOLD_S and change > ROAD_SLACK:
+      b.pending = None
+      return
     if change > math.radians(25) and motion is None:
       # A car seen driving keeps the way it was going when it stops.
       backed = support is not None and math.cos(target - support) > 0.5
@@ -224,7 +247,7 @@ class DisplayTracks:
         return
     b.pending = None
     # Turning a body around through sideways looks worse than one clean reversal.
-    step = TURN_RATE * dt if b.shown_since is not None and change <= math.radians(120) else math.pi
+    step = min(TURN_RATE * dt, -change * math.expm1(-dt / TURN_TAU_S)) if b.shown_since is not None and change <= math.radians(120) else math.pi
     b.heading += max(-step, min(step, _wrap(target - b.heading)))
 
   @staticmethod

@@ -1,3 +1,5 @@
+import math
+
 from openpilot.selfdrive.ui.onroad.birds_eye_objects import ObjectLayer
 from openpilot.starpilot.render_objects.channel import Reader, Seen, publish
 from openpilot.starpilot.render_objects.classes import VEHICLE, TRAFFIC_LIGHT
@@ -235,20 +237,48 @@ def test_signal_row_follows_rotated_shifted_map_and_stays_on_its_deck():
   import pytest
   from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
   from openpilot.starpilot.render_objects.memory import Shown
-  from openpilot.starpilot.ui.birds_eye_map import STREET, WIDTHS
+  from openpilot.selfdrive.ui.onroad.birds_eye_renderer import CONTROL_SIDE_M
+  from openpilot.starpilot.ui.birds_eye_map import STREET
   renderer, _ = _renderer_with_scene()
   renderer._map_locked = renderer._map_matched = True
   renderer._map_road = (STREET, 0)
   renderer._map_segments = np.array([[[0., 0.], [60., 0.]]])
   renderer._map_kinds = np.array([[STREET, 0]])
   renderer._map_shift = (-1., .1)
+  renderer.scene.edges = []  # the model's own edges come first
   lights = [Shown(TRAFFIC_LIGHT, 20., y, 1., False) for y in (-9., 7.)]
   places = renderer._marker_places(lights)
   for _, x, y, _ in places:
-    assert abs((y + 1.) * math.cos(.1) - x * math.sin(.1)) == pytest.approx(WIDTHS[STREET] / 2 - .35)
+    assert abs((y + 1.) * math.cos(.1) - x * math.sin(.1)) == pytest.approx(CONTROL_SIDE_M)
   assert places[0][1] > places[1][1]
   renderer._map_kinds[0, 1] = 1
   assert renderer._marker_places(lights)[0][1] == 20.
+
+
+def test_posts_stay_on_their_spot_of_ground_while_the_car_turns():
+  import numpy as np
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  from openpilot.starpilot.render_objects.memory import Shown
+  renderer, _ = _renderer_with_scene()
+  now, dt, speed, yaw = [0.], .05, 5., .4
+  renderer.clock = lambda: now[0]
+  scene = renderer.scene
+  scene.v_ego, scene.yaw_rate = 0., 0.
+  posts = np.array([(30., -9.), (31., 1.), (33., 8.)])
+  lights = lambda: [Shown(TRAFFIC_LIGHT, x, y, 1., False, track_id=i + 1) for i, (x, y) in enumerate(posts)]  # noqa: E731
+  feet = lambda: {o.track_id: np.array((x, y)) for o, x, y, _ in renderer._ease_markers(renderer._marker_places(lights()))}  # noqa: E731
+  for _ in range(40):
+    now[0] += dt
+    before = feet()
+  assert np.ptp([p[0] for p in before.values()]) < .1, 'waiting, they are lined up across the road'
+  scene.v_ego, scene.yaw_rate = speed, yaw
+  c, s = math.cos(yaw * dt), math.sin(yaw * dt)
+  carry = lambda p: np.array([(p[..., 0] - speed * dt) * c + p[..., 1] * s, p[..., 1] * c - (p[..., 0] - speed * dt) * s]).T  # noqa: E731
+  for _ in range(50):
+    now[0] += dt
+    posts, held = carry(posts), {key: carry(p) for key, p in before.items()}
+    before = feet()
+    assert all(np.hypot(*(before[key] - held[key])) < .01 for key in held)
 
 
 def test_stop_signs_keep_both_edges_without_duplicate_posts_or_moving_people():
@@ -357,3 +387,45 @@ def test_a_car_we_pass_stays_in_its_lane_while_its_box_is_cut_off(tmp_path):
 def test_a_car_beside_us_that_really_moves_over_is_followed(tmp_path):
   drawn = _seen_beside(tmp_path, lambda t: (6., min(0., -3.6 + 1.8 * max(0., t - 1.))), seconds=5.)
   assert drawn[8][2] < -2.7 and abs(drawn[-1][2]) < 1.
+
+
+def _follow(path, yaw_rate=0., speed=8., road=0., dt=.075):
+  from openpilot.selfdrive.ui.onroad.birds_eye_objects import LeadCourses
+  courses = LeadCourses()
+  return [courses.update(k * dt, speed, yaw_rate, [(x, y, road)])[0] for k, (x, y) in enumerate(path)]
+
+
+def test_a_lead_turning_off_points_along_the_ground_it_covers():
+  # We drive on at 8 m/s; the lead does too, steering right at .4 rad/s.
+  path, x, y, h = [], 18., 0., 0.
+  for _ in range(24):
+    path.append((x, y))
+    x, y, h = x + (8. * math.cos(h) - 8.) * .075, y + 8. * math.sin(h) * .075, h + .4 * .075
+  headings = _follow(path)
+  assert abs(headings[-1] - h) < .25 and headings[0] == 0.
+  assert _follow([(18., 0.)] * 24)[-1] == 0., 'one keeping its lane points along the road'
+
+
+def test_a_lead_ahead_does_not_slide_sideways_while_we_turn():
+  # A lead that has stopped: its body stays put over the ground while our view turns round it.
+  path = []
+  for k in range(20):
+    h = .3 * .075 * k
+    path.append((18. * math.cos(h), -18. * math.sin(h)))
+  headings = _follow(path, yaw_rate=.3, speed=0.)
+  assert abs(headings[-1] + .3 * .075 * 19) < .05
+
+
+def test_lead_courses_fall_back_to_the_road_without_our_own_motion():
+  from openpilot.selfdrive.ui.onroad.birds_eye_objects import LeadCourses
+  assert LeadCourses().update(1., None, 0., [(20., 0., .2)]) == [.2]
+
+
+def test_two_leads_on_the_same_car_point_the_same_way():
+  from openpilot.selfdrive.ui.onroad.birds_eye_objects import LeadCourses
+  courses, x, y, h = LeadCourses(), 18., 0., 0.
+  for k in range(24):
+    places = [(x, y, 0.)] if k < 20 else [(x, y, 0.), (x + .2, y + .1, 0.)]
+    headings = courses.update(k * .075, 8., 0., places)
+    x, y, h = x + (8. * math.cos(h) - 8.) * .075, y + 8. * math.sin(h) * .075, h + .4 * .075
+  assert headings[0] > .3 and abs(headings[0] - headings[1]) < .05

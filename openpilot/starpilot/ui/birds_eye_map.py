@@ -35,7 +35,7 @@ BEARING_START_DEG = 10.0  # a heading first taken from a worse bearing than this
 BEARING_LOST_S = 2.0      # so is one held through a GPS gap this long ...
 BEARING_WRONG_DEG = 45.0  # ... or this far from the GPS, such as one taken while backing up
 TILE_CACHE = 12           # decoded tiles kept: the ring around the car plus a few just left behind
-WIDTHS = {MOTORWAY: 11.0, MAJOR: 8.0, STREET: 6.5, LINK: 5.0, MINOR: 4.0}  # m
+WIDTHS = {MOTORWAY: 3.6, MAJOR: 3.6, STREET: 3.6, LINK: 3.6, MINOR: 3.0}  # m: one lane; the model's lane lines draw the others
 ALIGN_X = 12.0            # m ahead: where the map's road is matched to the model's
 ALIGN_MAX_Y = 12.0
 ALIGN_MAX_ANGLE = math.radians(25.0)
@@ -60,6 +60,7 @@ class Anchor:
   labels: object = None   # StreetLabels: where the tile's named streets can be labeled
   seg_class: np.ndarray | None = None  # (M,) int8: each segment's road class as drawn (turn lanes as streets)
   seg_level: np.ndarray | None = None  # (M,) int8: 1-3 for a segment on a bridge deck at that level, else 0
+  line_start: np.ndarray | None = None  # (L + 1,): the first segment of each line
 
   def oneway_mask(self) -> np.ndarray:
     return self.oneway if self.oneway is not None and len(self.oneway) == len(self.segments) else np.zeros(len(self.segments), bool)
@@ -160,7 +161,7 @@ def tile_anchor(tile) -> Anchor:
   levels = [min(max(layer, 1), 3) if flags & BRIDGE else 0 for flags, layer in info]
   seg_level = np.repeat(np.array(levels, np.int8), per_line) if lines else np.zeros(0, np.int8)
   return Anchor(float(tile.key.x), float(tile.key.y), meters, tuple(lines), segments_of(lines), info=tuple(info), oneway=oneway,
-                labels=street_labels(lines, names), seg_class=seg_class, seg_level=seg_level)
+                labels=street_labels(lines, names), seg_class=seg_class, seg_level=seg_level, line_start=np.cumsum([0] + per_line))
 
 
 def route_anchor(route, ax: float, ay: float, reach: float = ROUTE_REACH_M) -> Anchor:
@@ -411,6 +412,7 @@ class MapUnderlay:
 
   def __init__(self, reader=None, feed=None, clock=time.monotonic):
     self._reader, self._feed, self.clock = reader, feed, clock
+    self.shape = None      # RoadTile -> the tile with its roads rounded, before anything is built from it
     self.decorate = None
     self.geometry: dict = {}
     self._bearing_at = -math.inf
@@ -544,7 +546,7 @@ class MapUnderlay:
   def _build(self, tiles) -> None:
     try:
       for tile in tiles:
-        anchor = tile_anchor(tile)
+        anchor = tile_anchor(tile if self.shape is None else self.shape(tile))
         if self.decorate is not None:
           anchor.drawn = self.decorate(anchor)
         self.geometry[tile.key] = anchor

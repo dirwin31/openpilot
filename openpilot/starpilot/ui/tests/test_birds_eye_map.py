@@ -159,7 +159,8 @@ def test_map_ops_draw_major_roads_last_and_alignment_eases_onto_the_model_road()
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
   from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
   line = np.array([(-50.0, 4.0), (0.0, 4.0), (60.0, 4.0)])
-  anchor = bm.Anchor(0.0, 0.0, 1.0, ((MOTORWAY, line), (STREET, line + 20.0)), bm.segments_of([(MOTORWAY, line)]))
+  lines = [(MOTORWAY, line), (STREET, line + 20.0)]
+  anchor = bm.Anchor(0.0, 0.0, 1.0, tuple(lines), bm.segments_of(lines))
   cells = ber._map_cells(anchor)
   assert cells.layers[-1][0] == MOTORWAY, 'major roads draw last'
   assert [c for c, _ in cells.layers] == [STREET, MOTORWAY], 'ground roads use one fill apiece'
@@ -228,28 +229,31 @@ def test_map_matching_snaps_the_car_onto_its_road():
   now = [0.0]
   view.clock = lambda: now[0]
   view.scene.v_ego = 10.0
-  view.scene.edges = []
+  view.scene.edges = view.scene.lanes = []
   view._map_alignment(view.scene, placed(far))
   assert not view._map_locked, 'no road near enough: not matched, so not shown'
   lateral, turn = view._map_alignment(view.scene, placed(far, near))
   assert view._map_locked, 'stopped or without a model road it still matches'
   y0 = 15.0 + 50.0 * 6.0 / 110.0
-  assert turn == pytest.approx(-math.atan(6.0 / 110.0)) and lateral == pytest.approx(-ber.MAP_LANE_OFFSET - y0), \
-    'the first match snaps: the car half a lane right of the road centre, turned to the road'
+  assert turn == pytest.approx(-math.atan(6.0 / 110.0)) and lateral == pytest.approx(-y0), \
+    'the first match snaps: the road under the car, turned to the road'
   edge = np.ones_like(view.scene.grid)
-  view.scene.edges = [edge * -5.0, edge * 5.0]
-  for _ in range(300):
-    now[0] += 0.1
-    lateral, turn = view._map_alignment(view.scene, placed(np.array([(-50.0, 4.0), (60.0, 4.0)])))
-  assert lateral == pytest.approx(-4.0, abs=0.05), 'with a model road, its centre picks the lane'
-  assert turn == pytest.approx(0.0, abs=1e-6), 'and the map is only slid, never turned to the lanes'
-  for _ in range(100):  # the model road a little to the right: glides there no faster than MAP_SLIDE_RATE
-    now[0] += 0.1
-    view.scene.edges = [edge * -4.0, edge * 6.0]
-    before = view._map_shift[0]
-    lateral, _ = view._map_alignment(view.scene, placed(np.array([(-50.0, 4.0), (60.0, 4.0)])))
-    assert abs(lateral - before) <= ber.MAP_SLIDE_RATE * 0.1 + 1e-9
-  assert lateral == pytest.approx(-3.0, abs=0.05)
+  view.scene.edges = [edge * -5.0, edge * 9.0]
+
+  straight = placed(np.array([(-50.0, 4.0), (60.0, 4.0)]))
+
+  def drive(lane, seconds):
+    view.scene.lanes = [edge * (lane + y) for y in (-5.4, -1.8, 1.8, 5.4)]
+    for _ in range(round(seconds / 0.05)):
+      now[0] += 0.05
+      shift = view._map_alignment(view.scene, straight)
+    return shift
+  lateral, turn = drive(0.5, 15.0)
+  assert lateral == pytest.approx(-3.5, abs=0.02), "with a model, the road is in the car's lane, wherever the road's edges are"
+  assert turn == pytest.approx(0.0, abs=1e-4), 'which runs the way the road does'
+  assert drive(-0.5, 1.5)[0] == pytest.approx(-4.5, abs=0.02), 'and stays in it'
+  assert -4.4 < drive(2.7, 0.35)[0] < -2.5, 'to another lane it glides'
+  assert drive(2.7, 6.0)[0] == pytest.approx(-1.3, abs=0.02)
   view.scene.edges = []
   now[0] += ber.MAP_LOCK_LOST_S + 0.1
   view._map_alignment(view.scene, placed(far))
@@ -355,6 +359,8 @@ def test_the_matched_map_replaces_model_road_edges_but_keeps_lane_lines(monkeypa
   view, _ = _renderer_with_scene()
   monkeypatch.setattr(ber, '_software', lambda: False)
   view.road_fill = True
+  now = [100.0]
+  view.clock = lambda: now[0]
 
   def colors(ops):
     return [(op[3].r, op[3].g, op[3].b, op[3].a) for op in _draw_ops(ops)]
@@ -375,6 +381,7 @@ def test_the_matched_map_replaces_model_road_edges_but_keeps_lane_lines(monkeypa
   assert colors(fused.lines) == [rgba for rgba in colors(road.lines) if rgba[:3] != edge_rgb]
   assert view._road_draw(view.scene, reference) is fused
 
+  now[0] += 1.0
   view._map_alignment(view.scene, [(anchor, (0.0, -100.0, 0.0))])
   fallback = view._road_draw(view.scene, reference)
   assert fallback.road and colors(fallback.lines) == colors(road.lines)
@@ -507,23 +514,150 @@ def test_a_map_lane_once_shown_needs_less_room_to_stay():
   assert len(ber.BirdsEyeRenderer._map_lane_lines(scene, 2, shown=(1, 0))) == 1, 'enough for one already shown'
 
 
-def test_a_narrow_map_road_is_moved_under_the_cars_lane_not_centred_on_a_wider_model_road():
-  from types import SimpleNamespace
+def test_the_map_turns_until_its_road_runs_along_the_cars_lane():
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  now = [0.0]
+  view.clock = lambda: now[0]
+  view.scene.v_ego, view.scene.draw_distance = 20.0, 80.0
+  grid = view.scene.grid
+  view.scene.edges = []
+  off = math.tan(math.radians(6.0))  # the GPS heading is 6 degrees off
+  line = np.array([(x, 2.0 + x * off) for x in (-60.0, 0.0, 60.0, 300.0)])
+  anchor = bm.Anchor(0.0, 0.0, 1.0, ((MOTORWAY, line),), bm.segments_of([(MOTORWAY, line)]))
+
+  def drive(lines, seconds):
+    view.scene.lanes = lines
+    for _ in range(round(seconds / 0.05)):
+      now[0] += 0.05
+      shift = view._map_alignment(view.scene, [(anchor, (0.0, 0.0, 0.0))])
+    return shift
+  straight = [np.full(grid.shape, y) for y in (-5.4, -1.8, 1.8, 5.4)]
+  drive(straight, 1.0)
+  lateral, turn = drive(straight, 6.0)
+  assert math.degrees(turn) == pytest.approx(-6.0, abs=0.05)
+  on_screen = bm.to_car(line, 0.0, 0.0, 0.0, lateral, turn)
+  assert np.abs(on_screen[:, 1]).max() < 0.1, 'the whole road lies in the lane'
+  bent = [y + 0.01 * np.clip(grid, 0.0, None) ** 2 for y in (-5.4, -1.8, 1.8, 5.4)]
+  assert drive(bent, 2.0)[1] == pytest.approx(turn, abs=1e-3), 'a lane leaving the road does not turn the map with it'
+  fanned = [straight[0], straight[1] - np.clip(grid - 10.0, 0.0, None), straight[2] + np.clip(grid - 10.0, 0.0, None), straight[3]]
+  assert drive(fanned, 2.0)[1] == pytest.approx(turn, abs=1e-3), 'nor does too little of one'
+
+
+def test_the_map_goes_over_to_the_right_road_once_and_stays_there():
+  # Held on a road that by now is further off than GPS ever is, the map goes to the road the car is on by GPS.
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  now = [0.0]
+  view.clock = lambda: now[0]
+  view.scene.v_ego, view.scene.draw_distance, view.scene.edges = 28.0, 80.0, []
+  view.scene.lanes = [np.full(view.scene.grid.shape, y) for y in (-5.4, -1.8, 1.8, 5.4)]
+  highway = -ber.MAP_BIAS_MAX - 1.0
+  lines = [(MOTORWAY, np.array([(-60.0, highway), (300.0, highway)])), (STREET, np.array([(-60.0, 0.5), (300.0, 0.5)]))]
+  anchor = bm.Anchor(0.0, 0.0, 1.0, tuple(lines), bm.segments_of(lines), seg_class=np.array([MOTORWAY, STREET], np.int8))
+  view._map_shift, view._map_slide_target, view._map_locked, view._map_lock_at = (-highway, 0.0), -highway, True, 0.0
+  view._map_road = (MOTORWAY, 0)
+  roads = []
+  for _ in range(240):
+    now[0] += 0.05
+    lateral, _ = view._map_alignment(view.scene, [(anchor, (0.0, 0.0, 0.0))])
+    roads.append(view._map_road[0])
+  assert roads[-1] == STREET and lateral == pytest.approx(-0.5, abs=0.05)
+  assert np.count_nonzero(np.diff(roads)) <= 1, 'and not back'
+
+
+def _on_a_highway(*lines, v_ego=25.0):
+  """(view, drive) of a car in the middle of its lane on the first of lines. drive(seconds, lane, bearing) holds it there
+  with the lane's middle at those y over the grid, the map's bearing a function of the time, and gives the map's turns less that."""
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  now = [0.0]
+  view.clock = lambda: now[0]
+  view.scene.v_ego, view.scene.draw_distance, view.scene.edges = v_ego, 100.0, []
+  lines = [(MOTORWAY, np.array(line)) for line in lines]
+  anchor = bm.Anchor(0.0, 0.0, 1.0, tuple(lines), bm.segments_of(lines))
+
+  def drive(seconds, lane=0.0, bearing=lambda t: 0.0):
+    view.scene.lanes, turns = [lane + np.full(view.scene.grid.shape, y) for y in (-5.4, -1.8, 1.8, 5.4)], []
+    for _ in range(round(seconds / 0.05)):
+      now[0] += 0.05
+      heading = bearing(now[0])
+      turns.append(view._map_alignment(view.scene, [(anchor, (0.0, 0.0, heading))])[1] - heading)
+    return np.degrees(turns)
+  return view, anchor, drive
+
+
+def test_the_map_does_not_swing_with_gps_while_the_lane_shows_its_heading():
+  _, _, drive = _on_a_highway([(-90.0, 0.0), (300.0, 0.0)])
+  drive(4.0)
+  assert np.abs(drive(6.0, bearing=lambda t: math.radians(3.0) * math.sin(t))).max() < 0.2
+
+
+def test_the_map_does_not_turn_to_where_its_line_steps_aside():
+  _, _, drive = _on_a_highway([(-90.0, 0.0), (30.0, 0.0), (45.0, 5.0), (300.0, 5.0)])  # a road that splits in two
+  assert np.abs(drive(6.0)[20:]).max() < 0.5
+
+
+def test_where_the_road_forks_the_map_goes_with_the_lane():
+  ramp = [(x, 0.002 * x * x) for x in np.arange(0.0, 201.0, 20.0)]
+  view, anchor, drive = _on_a_highway([(-90.0, 0.0), (300.0, 0.0)], ramp[:4], ramp[3:])
+  drive(4.0)
+  assert view._own_road.on(anchor, 0) and not view._own_road.on(anchor, 3), 'the lane runs along the highway'
+  lane = 0.002 * np.clip(view.scene.grid, 0.0, None) ** 2
+  drive(0.3, lane)
+  assert not view._own_road.on(anchor, 3), 'not for one look at it'
+  drive(3.0, lane)
+  assert view._own_road.on(anchor, 3)
+
+
+def test_the_map_turns_at_once_to_suit_a_road_it_goes_over_to():
+  ramp = [(x, 0.002 * x * x) for x in np.arange(0.0, 201.0, 20.0)]
+  view, anchor, drive = _on_a_highway([(-90.0, 0.0), (300.0, 0.0)], ramp)
+  drive(20.0)  # long enough to be sure of a heading that the ramp shows to be 4 degrees off
+  x = np.clip(view.scene.grid, 0.0, None)
+  lane = 0.002 * x ** 2 + x * math.tan(math.radians(4.0))
+  for _ in range(100):
+    drive(0.05, lane)
+    if view._own_road.on(anchor, 1):
+      break
+  assert view._own_road.on(anchor, 1)
+  assert drive(1.5, lane)[-1] == pytest.approx(4.0, abs=0.5)
+
+
+def test_a_wide_road_is_not_taken_for_the_ramp_beside_it():
+  from openpilot.selfdrive.ui.onroad.birds_eye_renderer import BirdsEyeRenderer
   from openpilot.starpilot.navigation.road_tiles import LINK
-  from openpilot.starpilot.ui.birds_eye_map import WIDTHS
+  segments = np.array([[(-50.0, y), (90.0, y)] for y in (1.0, -4.0)])  # a ramp under the car, the highway beside it
+  kinds, oneway = np.array([(LINK, 0), (MOTORWAY, 0)], np.int8), np.zeros(2, bool)
+  pick = lambda y, width: BirdsEyeRenderer._road_near(segments, oneway, kinds, 12.0, y, width)  # noqa: E731
+  assert pick(0.0, 7.0)[2] == 0 and pick(0.0, 7.0)[0] == pytest.approx(1.0), 'on the ramp'
+  assert pick(0.0, 15.0)[2] == 1 and pick(0.0, 15.0)[0] == pytest.approx(-4.0), 'on the highway, where the ramp joins'
+  assert pick(-4.0, 7.0)[2] == 1, 'and nearest to where the road was last'
+  assert pick(60.0, 7.0) is None
+
+
+def test_the_cars_lane_is_only_taken_from_lines_that_are_a_lane():
+  from openpilot.selfdrive.ui.onroad.birds_eye_renderer import BirdsEyeRenderer
   grid = np.arange(0.0, 60.0, 1.0)
-  lanes = [np.full(grid.shape, y) for y in (-4.77, -1.57, 1.91, 5.21)]  # a city replay: the car in the left lane
-  scene = SimpleNamespace(grid=grid, lanes=lanes, lane_probs=np.array([0.1, 0.98, 1.0, 0.9]))
-  edges_centre = (-2.66 + 7.55) / 2  # the middle of the road the model sees, 10 m wide
-  centre = ber.BirdsEyeRenderer._ribbon_centre(scene, 12.0, edges_centre, LINK)
-  half = WIDTHS[LINK] / 2
-  assert centre - half < -1.57 and 1.91 < centre + half, 'both lane lines on the 5 m map road'
-  assert centre == pytest.approx(-1.57 + half - ber.MAP_RIBBON_MARGIN), 'moved only as far as it takes'
-  assert ber.BirdsEyeRenderer._ribbon_centre(scene, 12.0, 0.5, MOTORWAY) == 0.5, 'a wide road already covering the lane stays put'
-  assert ber.BirdsEyeRenderer._ribbon_centre(scene, 12.0, 3.0, -1) == 3.0, 'a road of unknown width is not moved'
-  scene.lane_probs = np.array([0.1, 0.3, 1.0, 0.9])
-  assert ber.BirdsEyeRenderer._ribbon_centre(scene, 12.0, edges_centre, LINK) == edges_centre, 'not on a lane line it hardly sees'
+  centre = lambda a, b: BirdsEyeRenderer._lane_centre(SimpleNamespace(  # noqa: E731
+    grid=grid, lanes=[np.full(grid.shape, y) for y in (a - 3.6, a, b, b + 3.6)]), 5.0)
+  assert centre(-1.4, 2.2) == pytest.approx(0.4)
+  assert centre(-6.0, 6.0) == 0.0, 'fanned out in a junction'
+  assert centre(3.0, 6.5) == 0.0, 'not the lane the car is in'
+
+
+def test_the_maps_correction_stays_with_the_ground_through_a_turn():
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  now = [10.0]
+  view.clock = lambda: now[0]
+  view.scene.v_ego, view.scene.yaw_rate = 5.0, 0.5
+  view._map_shift, view._map_slide_at = (6.0, 0.0), now[0]
+  for _ in range(40):  # one radian
+    now[0] += 0.05
+    lateral, _ = view._carry_map(view.scene, now[0])
+  assert lateral == pytest.approx(6.0 * math.cos(1.0), abs=1e-6)
 
 
 def test_named_streets_get_label_points_along_them_and_alleys_and_ramps_do_not():
@@ -807,3 +941,32 @@ def test_native_to_car_and_road_at_match_numpy(monkeypatch):
     if got[1] is not None:
       assert got[1][2] == want[1][2]
       np.testing.assert_allclose(got[1][:2], want[1][:2], rtol=1e-12)
+
+
+def test_a_turn_fades_the_road_being_left_and_a_bend_does_not():
+  from openpilot.selfdrive.ui.tests.test_birds_eye_math import _renderer_with_scene
+  view, _ = _renderer_with_scene()
+  now = [0.0]
+  view.clock = lambda: now[0]
+
+  def drive(speed, yaw, leaves, seconds=1.0):
+    view.scene.v_ego, view.scene.yaw_rate, view._turn_out = speed, yaw, leaves
+    for _ in range(round(seconds / 0.05)):
+      now[0] += 0.05
+      view._watch_turn(view.scene)
+    return view._turning, view._turn_fade
+  assert drive(5.0, 0.0, 8.0) == (False, 1.0), 'waiting to turn'
+  assert drive(5.0, 0.1, 8.0) == (True, 0.0), 'turning in'
+  assert drive(5.0, 0.4, math.inf) == (True, 0.0), 'half way round'
+  assert drive(5.0, 0.02, math.inf) == (False, 1.0) and view._turned_at > 0.0
+  assert drive(5.0, 0.1, math.inf) == (False, 1.0), 'a bend the lane follows'
+  assert drive(30.0, 0.25, math.inf) == (False, 1.0), 'a fast bend'
+
+
+def test_a_tile_is_shaped_before_anything_is_built_from_it():
+  underlay = bm.MapUnderlay(reader=_Reader([_north_south_tile()]), feed=_Feed(_fix(speed=0.0)), clock=_Clock())
+  seen = []
+  underlay.shape = lambda tile: seen.append(tile.key) or tile
+  underlay.decorate = lambda anchor: len(seen)
+  underlay.update()
+  assert seen and all(anchor.drawn for anchor in underlay.geometry.values())

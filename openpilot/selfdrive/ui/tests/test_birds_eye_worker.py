@@ -250,3 +250,44 @@ def test_the_route_snaps_onto_a_one_way_road_only_in_its_direction():
   assert blind[0][50, 1] == pytest.approx(-2.0, abs=0.2), 'direction-blind, the nearer carriageway wins'
   snapped = bew.match_route(route, (ours, other), 2.0, (np.array([True]), np.array([True])))
   assert snapped[0][50, 1] == pytest.approx(6.0, abs=0.2)
+
+
+def test_a_ribbon_keeps_its_width_through_a_bend():
+  bend = np.array([(0.0, 0.0), (40.0, 0.0), (60.0, 34.64)])  # 60 degrees, with legs of the same length
+  left, right = bew.ribbon(bend, 3.0)
+  assert np.hypot(*(left - right).T) == pytest.approx([6.0, 6.0 / np.cos(np.radians(30)), 6.0], rel=1e-3)
+  repeated = np.array([(0.0, 0.0), (10.0, 0.0), (10.0, 0.0), (20.0, 0.0)])
+  assert np.isfinite(np.stack(bew.ribbon(repeated, 3.0))).all()
+
+
+def test_corners_are_rounded_close_to_the_road_without_moving_its_ends():
+  corner = np.array([(0.0, 0.0), (50.0, 0.0), (50.0, 50.0)])
+  straight = np.array([(0.0, 80.0), (30.0, 80.0), (60.0, 80.5)])
+  points, offsets = bew.round_corners(np.concatenate((corner, straight)), np.array([0, 3, 6], np.int32), 6.5)
+  assert len(offsets) == 3 and offsets[-1] == len(points)
+  turned, plain = points[offsets[0]:offsets[1]], points[offsets[1]:]
+  np.testing.assert_allclose(plain, straight)
+  np.testing.assert_allclose(turned[[0, -1]], corner[[0, -1]])
+  step = np.diff(turned, axis=0)
+  bends = np.abs(np.diff(np.unwrap(np.arctan2(step[:, 1], step[:, 0]))))
+  assert bends.max() < np.radians(35), 'no spike left'
+  assert np.hypot(*(turned - corner[1]).T).min() <= bew.ROUND_OFF_SHARE * 6.5 + 1e-6, 'side streets still meet the road'
+
+
+def test_only_ends_nothing_covers_get_a_round_tip():
+  through = np.array([(1000, 1000), (1500, 1000), (2000, 1000)])
+  side = np.array([(1500, 1000), (1500, 1400)])      # starts on the road above, ends in the open
+  onward = np.array([(2000, 1000), (2500, 1000)])    # runs straight on from it
+  lines = {2: (np.concatenate((through, side, onward)).astype(np.float32), np.array([0, 3, 5, 7], np.int32))}
+  # The through road starts, and the onward one ends, where the data does: they go on in the next tile.
+  assert bew.open_ends(lines, WIDTHS)[2].tolist() == [0, 0, 0]
+  lines[0] = np.array([(0, 0), (4096, 4096)], np.float32), np.array([0, 2], np.int32)
+  assert bew.open_ends(lines, WIDTHS)[2].tolist() == [bew.OPEN_START, bew.OPEN_END, bew.OPEN_END]
+
+
+def test_rounded_roads_keep_every_line_and_its_flags():
+  lines = {2: (np.array([(100, 100), (900, 100), (900, 900), (2000, 2000), (2600, 2000)], np.float32), np.array([0, 3, 5], np.int32))}
+  rounded, flags = bew.round_roads(lines, {2: np.array([4, bew.BRIDGE], np.uint8)}, WIDTHS, 0.5)
+  points, offsets = rounded[2]
+  assert len(offsets) == 3 and offsets[-1] == len(points) > 5 and points.dtype == np.float32
+  assert (flags[2] & 63).tolist() == [4, bew.BRIDGE]
