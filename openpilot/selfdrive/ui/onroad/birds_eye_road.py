@@ -353,6 +353,11 @@ class OwnRoad:
     off = np.minimum(np.abs(off), MISFIT_MAX)
     return math.sqrt((float(off @ off) + (len(x) - len(off)) * MISFIT_MAX ** 2) / len(x))
 
+  def beside(self, placed, road, turn: float, x: float) -> float:
+    """How far to the right of the one followed another road runs x m ahead, on the map as it is turned; 0 when either ends before."""
+    mine, other = (self._forward(placed, one, 0.0, turn, x) for one in (self.road, road))
+    return 0.0 if mine is None or other is None else float(np.interp(x, *other) - np.interp(x, *mine))
+
   def leaves(self, placed, road) -> bool:
     """Whether a road comes off the one followed: a car on either could have come along the same line."""
     if self._origin[0] is not self.road:

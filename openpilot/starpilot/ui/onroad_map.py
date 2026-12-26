@@ -71,6 +71,8 @@ OVERVIEW_AFTER_S = 30.0      # stopped this long: zoom out to an overview
 OVERVIEW_MIN_MANEUVER_M = 50.0  # ...unless a maneuver is about to happen
 NAME_HOLD_S = 1.5            # a new road name must hold this long to replace the old one
 ROAD_NAME_MAX_AGE_S = 3.0
+SPLIT_EVERY_S = 0.5          # the next split of the road is looked up this often
+SPLIT_MIN_DEG, SPLIT_MAX_DEG = 2.0, 45.0  # its two roads run this far apart, and neither this far off ours: else it is a turn
 GUIDANCE_SLACK_PX = 4.0      # screen pixels of driven route left under the puck before guidance is trimmed again
 RASTER_REDRAW_S = 0.25       # newly arrived Google tiles redraw the canvas at most this often
 CANVAS_BUDGET_S = 0.008      # the software map draws a new canvas (or pastes new tiles) this long per frame
@@ -99,9 +101,9 @@ CASING = (0, 0, 0, 200)
 CASING_EXTRA = 2.6
 ROUTE_GLOW = (150, 110, 255, 90)
 ROUTE_CORE = (178, 150, 255, 255)
+TRAFFIC_CORE = {traffic.UNKNOWN: (150, 150, 168, 255), traffic.SLOW: (255, 128, 44, 255), traffic.JAM: (232, 58, 58, 255)}
 ROUTE_DONE = (118, 104, 150, 200)
 GLASS = (8, 12, 20, 132)
-TRAFFIC_CORE = {traffic.UNKNOWN: (150, 150, 168, 255), traffic.SLOW: (255, 128, 44, 255), traffic.JAM: (232, 58, 58, 255)}
 SOURCE_LABELS = {"comma": "Comma GPS", "car": "Car GPS", "phone": "Phone GPS"}
 REFERENCE_M_PER_PX = 1.4
 
@@ -305,8 +307,6 @@ def route_polylines(route, request: CanvasRequest, latitude: float) -> tuple[np.
   return points.astype(np.float64), offsets, width_scale
 
 
-def visible_runs(points: np.ndarray, bounds: tuple[float, float, float, float]) -> tuple[np.ndarray, np.ndarray]:
-  """The polyline's stretches whose segments can touch ``bounds``, as (points, offsets) for line_strip.
 def traffic_stretches(route, ahead, drives) -> list[tuple[tuple[int, int, int, int], np.ndarray]]:
   """(color, world points) of the route ahead (split_route) wherever it isn't known to be clear. drives: NavigationDisplay.traffic."""
   if route is None or ahead is None or not drives:
@@ -323,6 +323,8 @@ def traffic_stretches(route, ahead, drives) -> list[tuple[tuple[int, int, int, i
   return out
 
 
+def visible_runs(points: np.ndarray, bounds: tuple[float, float, float, float]) -> tuple[np.ndarray, np.ndarray]:
+  """The polyline's stretches whose segments can touch ``bounds``, as (points, offsets) for line_strip.
 
   A stretch is broken only where a whole segment lies outside, so seams never show inside the bounds.
   """
@@ -439,9 +441,9 @@ class MapInput:
   source: str = ''                                  # where the fix comes from: comma, car or phone
   maneuver_distance_m: float | None = None          # meters to the next turn while guiding (None for straight-on steps)
   road_name: str = ''                               # the road the car is on, from the map data
-
-
   traffic: tuple = ()                               # how the route drives: NavigationDisplay.traffic
+
+
 class TileReader:
   """Road tiles from disk, decoded on a worker thread; the render thread only reads the cache."""
 
@@ -590,9 +592,9 @@ class MapOverlay:
       glass = premultiplied(GLASS)
       self._cpu = CpuMap((glass.r, glass.g, glass.b, glass.a))
     self._software_route_points: tuple | None = None
+    self._software_traffic: list = []            # [(color, points, run offsets)] drawn over it
     self._shader: rl.Shader | None = None
     self._uniforms: dict[str, int] = {}
-    self._software_traffic: list = []            # [(color, points, run offsets)] drawn over it
     self._uniform_values = (rl.Vector2(), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32))
     self._pending_at = -math.inf
     self.has_roads = False
@@ -603,9 +605,9 @@ class MapOverlay:
     self._building: CanvasGeometry | None = None    # drawn a little each frame on the software map
     self.canvas_budget_s = CANVAS_BUDGET_S
     self._route_key: tuple | None = None
+    self._traffic: tuple = ()
     self._route_world: np.ndarray | None = None
     self._route_lengths: np.ndarray | None = None
-    self._traffic: tuple = ()
     self._route_last_shown: float | None = None   # clock time the route was last available this navigation session
     self._starting_since: float | None = None     # clock time "Starting navigation" went up
     self._generation_built = -1
@@ -951,11 +953,11 @@ class MapOverlay:
     if self._guidance_key != id(request) or moved > slack:
       _, ahead = split_route(self._route_world, self._world)
       self._software_route_points = route_polylines(ahead, request, self._latitude)
-      self._guidance_key = id(request)
-      self._guidance_at = self._world
       stretches = ((color, route_polylines(points, request, self._latitude))
                    for color, points in traffic_stretches(self._route_world, ahead, self._traffic))
       self._software_traffic = [(color, *lines[:2]) for color, lines in stretches if lines is not None]
+      self._guidance_key = id(request)
+      self._guidance_at = self._world
     return self._software_route_points
 
   def _puck(self, x: float, y: float) -> None:
@@ -1013,10 +1015,10 @@ class MapOverlay:
           if self._guidance_key != id(request) or moved > slack:
             _, ahead = split_route(self._route_world, self._world)
             self._route_layers = route_guidance(ahead, request, self._latitude)
-            self._guidance_key = id(request)
-            self._guidance_at = self._world
             for color, points in traffic_stretches(self._route_world, ahead, self._traffic):
               self._route_layers += [(premultiplied(color), strip) for _, strip in route_guidance(points, request, self._latitude)[1:]]
+            self._guidance_key = id(request)
+            self._guidance_at = self._world
           rl.rl_push_matrix()
           try:
             rl.rl_translatef(anchor.x, anchor.y, 0)
@@ -1350,13 +1352,15 @@ class MapFeed:
     self._route_stamp = None
     self._route_valid_until = 0
     self._route: tuple[tuple[float, float], ...] = ()
+    self._traffic: tuple = ()
     self._navigation_active = False
     self._destination = ''
-    self._traffic: tuple = ()
     self._maneuver_m: float | None = None
     self._road = ''
     self._road_at = -math.inf
     self._lanes = 0
+    self._split: tuple[float, int, int] | None = None
+    self._split_at = -math.inf
     self._acquisition = acquisition if acquisition is not None else GpsAcquisition()
     self._acquisition_polled = -math.inf
     self._measured = MeasuredClock()
@@ -1389,11 +1393,11 @@ class MapFeed:
       self._acquisition_polled = now
       self._acquisition.update(now)
     route: tuple[tuple[float, float], ...] = ()
+    drives: tuple = ()
     active = False
     if navigation_sm is not None:
       # Decode only new navigation messages and retain the same route tuple
       # while its points are unchanged. GPS acquisition still advances each read.
-    drives: tuple = ()
       try:
         stamp = (navigation_sm.logMonoTime["starpilotNavigation"], navigation_sm.valid["starpilotNavigation"])
       except Exception:
@@ -1402,27 +1406,27 @@ class MapFeed:
         self._route_stamp = stamp
         try:
           from openpilot.starpilot.navigation.wire import navigation_state
+          from openpilot.starpilot.ui.navigation_state import route_traffic
           nav = navigation_state(navigation_sm["starpilotNavigation"]) if navigation_sm.valid["starpilotNavigation"] else None
           active = bool(nav is not None and nav.enabled and nav.destinationName)
           self._destination = nav.destinationName if active else ''
           self._route_valid_until = 0
-          from openpilot.starpilot.ui.navigation_state import route_traffic
           self._maneuver_m = None
           if (nav is not None and nav.enabled and nav.status in ("guiding", "arrived") and
               0 < nav.frameMonoTime <= now_ns <= nav.frameMonoTime + 3_000_000_000):
             self._route_valid_until = nav.frameMonoTime + 3_000_000_000
             route = tuple((point.latitude, point.longitude) for point in nav.route)
+            drives = route_traffic(getattr(nav, 'traffic', ()))
             self._maneuver_m = self._maneuver(nav)
         except Exception:
           route = drives = ()
         if route != self._route:
-            drives = route_traffic(getattr(nav, 'traffic', ()))
           self._route = route
+        self._traffic = drives
         self._navigation_active = active
       if now_ns > self._route_valid_until:
         self._route = self._traffic = ()
         self._maneuver_m = None
-        self._traffic = drives
       route, active = self._route, self._navigation_active
     acquisition_elapsed = 0.0
     if not fresh:
@@ -1451,6 +1455,8 @@ class MapFeed:
       self._road = (out.roadName or out.wayName) if self.sm.valid["mapdOut"] else ''
       self._lanes = lanes_each_way(out) if self.sm.valid["mapdOut"] else 0
       self._road_at = now
+      if now - self._split_at >= SPLIT_EVERY_S:
+        self._split, self._split_at = next_split(out) if self.sm.valid["mapdOut"] else None, now
     return self._road if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else ''
 
   def road_name(self, now: float | None = None) -> str:
@@ -1458,10 +1464,34 @@ class MapFeed:
     now = time.monotonic() if now is None else now
     return self._road if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else ''
 
+  def split(self, now: float | None = None) -> tuple[float, int, int] | None:
+    """next_split of the last mapdOut looked at, the same tuple until the next one."""
+    now = time.monotonic() if now is None else now
+    return self._split if 0 <= now - self._split_at <= ROAD_NAME_MAX_AGE_S else None
+
   def lanes(self, now: float | None = None) -> int:
     """Lanes in the car's direction on the road mapd has the car on (OpenStreetMap's lanes tag), 0 when unknown."""
     now = time.monotonic() if now is None else now
     return self._lanes if 0 <= now - self._road_at <= ROAD_NAME_MAX_AGE_S else 0
+
+
+def next_split(out) -> tuple[float, int, int] | None:
+  """(m to it, lanes that go left, lanes that go right) of the next junction ahead in mapdOut, if it is a one-way road that
+  parts in two and shares its lanes out between them (OpenStreetMap's lanes tags); None for any other or when that isn't known."""
+  junction, ways = None, []
+  for row in out.navigationBranches:
+    here = row.junctionLatitude, row.junctionLongitude
+    if here != junction:
+      if len(ways) > 1:
+        break
+      junction, ways = here, []  # a single way on is no choice
+    ways.append((row.angleDegrees, row.lanes, row.lanesBefore, row.distanceMeters))
+  if len(ways) != 2:
+    return None
+  (left_deg, left, before, distance), (right_deg, right, _, _) = sorted(ways)
+  if not left or not right or left + right != before or max(-left_deg, right_deg) > SPLIT_MAX_DEG or right_deg - left_deg < SPLIT_MIN_DEG:
+    return None
+  return distance, left, right
 
 
 def lanes_each_way(out) -> int:

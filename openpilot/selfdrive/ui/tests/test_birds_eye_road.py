@@ -162,3 +162,13 @@ def test_it_is_followed_again_only_for_another_road_or_near_its_end():
   assert not own.wants([(anchor, HERE)], True, 5.0)
   assert own.wants([(anchor, (300.0, 0.0, 0.0))], True, 10.0), '100 m of it left'
   assert own.wants([(anchor, HERE)], False, 10.1), 'another road'
+
+
+def test_which_side_another_road_runs_on():
+  anchor = _anchor([(-50.0, 0.0), (300.0, 0.0)], [(20.0, 0.0), (120.0, 20.0)], [(20.0, 0.0), (300.0, -56.0)])
+  placed = [(anchor, HERE)]
+  own = _followed(placed)
+  right, left = (own.trace(placed, 0, segment, STREET) for segment in (1, 2))
+  assert own.beside(placed, right, 0.0, 70.0) == pytest.approx(10.0, abs=1.0)
+  assert own.beside(placed, left, 0.0, 70.0) == pytest.approx(-10.0, abs=1.0)
+  assert own.beside(placed, right, 0.0, 200.0) == 0.0, 'it ended before'

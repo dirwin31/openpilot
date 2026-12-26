@@ -563,6 +563,11 @@ class MapUnderlay:
     name = getattr(self._feed, 'road_name', None)
     return str(name()) if name is not None else ''
 
+  def split(self) -> tuple[float, int, int] | None:
+    """The next place the road parts in two and how it shares out its lanes (MapFeed.split), None when unknown."""
+    split = getattr(self._feed, 'split', None)
+    return split() if split is not None else None
+
   def lanes(self) -> int:
     """mapd's lane count in the car's direction (MapFeed.lanes), 0 when unknown."""
     lanes = getattr(self._feed, 'lanes', None)

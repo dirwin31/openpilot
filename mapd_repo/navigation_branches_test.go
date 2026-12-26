@@ -189,3 +189,33 @@ func TestSignedExitNumberReachesUnnamedBranch(t *testing.T) {
 		t.Fatalf("branch exit = %q, err = %v", got, err)
 	}
 }
+
+func TestNavigationBranchesTellTheLanesBeforeAndAfterASplit(t *testing.T) {
+	split := []syntheticWay{{1, 8, 35.14, -97.9, 35.151, -97.9, true, 4},
+		{2, 8, 35.151, -97.9, 35.155, -97.9, true, 3},
+		{3, 8, 35.151, -97.9, 35.155, -97.899, true, 1}}
+	for _, tc := range []struct {
+		twoWay int // which of them is
+		want   map[int64][2]uint8
+	}{
+		{-1, map[int64][2]uint8{2: {3, 4}, 3: {1, 4}}},
+		{0, map[int64][2]uint8{2: {3, 0}, 3: {1, 0}}},
+		{2, map[int64][2]uint8{2: {3, 4}, 3: {0, 4}}},
+	} {
+		ways := append([]syntheticWay{}, split...)
+		if tc.twoWay >= 0 {
+			ways[tc.twoWay].oneWay = false
+		}
+		_, out := decodedOutput(t, navigationState(t, ways, 0))
+		rows, err := out.NavigationBranches()
+		if err != nil || rows.Len() != 2 {
+			t.Fatalf("two-way %d: branches=%d err=%v", tc.twoWay, rows.Len(), err)
+		}
+		for i := range rows.Len() {
+			row := rows.At(i)
+			if got := [2]uint8{row.Lanes(), row.LanesBefore()}; got != tc.want[row.WayId()] {
+				t.Fatalf("two-way %d: way %d lanes = %v, want %v", tc.twoWay, row.WayId(), got, tc.want[row.WayId()])
+			}
+		}
+	}
+}

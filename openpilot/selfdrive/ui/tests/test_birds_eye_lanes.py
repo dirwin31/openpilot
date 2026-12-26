@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from openpilot.selfdrive.ui.onroad import birds_eye_lanes as lanes_mod
-from openpilot.selfdrive.ui.onroad.birds_eye_lanes import LaneGuide
+from openpilot.selfdrive.ui.onroad.birds_eye_lanes import LaneGuide, LaneSplit
 
 GRID = np.arange(0., 100., 5.)
 
@@ -81,3 +81,59 @@ def test_an_unsure_edge_at_a_red_light_does_not_move_the_arrows():
     return _scene(-3., 9.) if t < 1. else _scene(-9.5, 9., stds=(2.2, 2.2) if t < 2. else (.5, .5))
   _, frames = _drive(_nav((0,), 4, 'left'), scene, speed=0., start=60., bend=-1.)
   assert {_lit(rows[-1])[0] for rows in frames if rows} == {0.}
+
+
+def _place(index, count, *, sure=True, lines=True):
+  """The road with our lane at index of count lanes: its edges, and the lines of the lanes beside ours."""
+  scene = _scene(-1.85 - 3.7 * index - .4, 1.85 + 3.7 * (count - 1 - index) + .4, stds=(.5, .5) if sure else (4., 4.))
+  scene.lane_probs = [.9 if lines and index else .05, .9, .9, .9 if lines and index < count - 1 else .05]
+  return scene
+
+
+def _near_split(scene, lanes=(3, 1), *, start=150., speed=25., seconds=4., told=None):
+  """LaneSplit after each picture of a drive toward a split start m ahead, told of as mapd does: twice a second."""
+  guide, sides, split = LaneSplit(), [], None
+  for i in range(round(seconds * 20)):
+    t = i / 20
+    if i % 10 == 0:
+      split = (start - speed * t, *lanes) if told is None else told(t)
+    guide.update(10. + t, speed, split, scene(t) if callable(scene) else scene)
+    sides.append(guide.side)
+  return sides
+
+
+def test_the_way_our_lane_goes_follows_from_the_lanes_beside_it():
+  for index, side in enumerate((-1, -1, -1, 1)):
+    assert _near_split(_place(index, 4))[-1] == side, f'lane {index}: the right one of four leaves'
+  for index, side in enumerate((-1, 1, 1)):
+    assert _near_split(_place(index, 3), (1, 2))[-1] == side
+  sides = _near_split(_place(3, 4))
+  assert not any(sides[:5]), 'not from one look'
+
+
+def test_a_lane_that_may_go_either_way_says_nothing():
+  assert not any(_near_split(_place(3, 4, sure=False, lines=False))), 'neither edge is sure and no lane is seen beside ours'
+  assert _near_split(_place(1, 4, sure=False))[-1] == -1, 'a lane to our right is enough: only the last one leaves'
+  assert not any(_near_split(_place(1, 2))), 'the road is narrower than the map has it'
+  blind = _place(3, 4)
+  blind.lane_probs = [.9, .1, .9, .05]
+  assert not any(_near_split(blind)), 'our own lane is not seen'
+  assert not any(_near_split(_place(3, 4), start=600.)), 'far off yet'
+  assert not any(_near_split(_place(3, 4), told=lambda t: None))
+
+
+def test_the_answer_holds_through_the_split_and_goes_after_it():
+  # mapd loses the road where it parts, then tells of the next split; the model sees another road by then.
+  told = lambda t: (100. - 25. * t, 3, 1) if t < 3.5 else None if t < 5. else (900. - 25. * t, 2, 1)  # noqa: E731
+  sides = _near_split(lambda t: _place(3, 4) if t < 3.9 else _place(0, 2), told=told, seconds=9.)
+  assert sides[60] == 1 and set(sides[60:140]) == {1}, '80 m past it'
+  assert not any(sides[150:])
+
+
+def test_another_lane_is_looked_at_anew():
+  sides = _near_split(lambda t: _place(3, 4) if t < 2. else _place(2, 4), seconds=5.)
+  assert sides[38] == 1 and sides[-1] == -1
+  moved = _place(2, 4)
+  moved.lanes, moved.edges = ([line - 3.7 for line in lines] for lines in (moved.lanes, moved.edges))  # the same road, one lane over
+  sides = _near_split(lambda t: _place(3, 4) if t < 2. else moved, seconds=2.2)
+  assert sides[38] == 1 and sides[-1] == 0

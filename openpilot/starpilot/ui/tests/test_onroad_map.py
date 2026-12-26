@@ -972,7 +972,7 @@ def test_map_feed_reports_maneuver_distance_and_road_name(monkeypatch):
   sm.messages["starpilotNavigation"].navigation.instruction = NS(distanceMeters=240.)
   sm.updated["mapdOut"] = True
   sm.valid["mapdOut"] = True
-  sm.messages["mapdOut"] = NS(roadName="", wayName="Main Street")
+  sm.messages["mapdOut"] = NS(roadName="", wayName="Main Street", navigationBranches=())
   data = feed.read(sm)
   assert (data.maneuver_distance_m, data.road_name) == (240., "Main Street")
   clock[0] += 2.9
@@ -984,7 +984,7 @@ def test_map_feed_reports_maneuver_distance_and_road_name(monkeypatch):
   assert data.maneuver_distance_m is None, "no stale distance once the route lease lapses"
   assert data.road_name == "", "road names expire when mapd stops publishing"
   sm.updated["mapdOut"] = True
-  sm.messages["mapdOut"] = NS(roadName="", wayName="")
+  sm.messages["mapdOut"] = NS(roadName="", wayName="", navigationBranches=())
   assert feed.read(sm).road_name == "", "unnamed roads do not inherit the preceding road's name"
   sm.messages["mapdOut"] = NS(roadName="Desert Inn Road", wayName="")
   assert feed.read(sm).road_name == "Desert Inn Road"
@@ -1123,3 +1123,50 @@ def test_software_canvas_planned_under_google_tiles_rebuilds_its_roads_if_one_go
   finally:
     overlay._cpu = None
     overlay.close()
+
+
+def _branch(deg, lanes, before=4, *, at=(36.0, -115.0), distance=150.0):
+  return NS(junctionLatitude=at[0], junctionLongitude=at[1], angleDegrees=deg, lanes=lanes, lanesBefore=before, distanceMeters=distance)
+
+
+def test_a_split_is_told_only_where_the_lanes_add_up():
+  from openpilot.starpilot.ui.onroad_map import next_split
+  split = lambda *rows: next_split(NS(navigationBranches=list(rows)))  # noqa: E731
+  through, exit_ = _branch(0.0, 3), _branch(12.0, 1)
+  assert split(through, exit_) == split(exit_, through) == (150.0, 3, 1)
+  assert split(_branch(-12.0, 2), _branch(0.0, 2)) == (150.0, 2, 2)
+  assert split() is None and split(exit_) is None
+  assert split(_branch(0.0, 4), exit_) is None, 'a lane that is shared, or is added there'
+  assert split(_branch(0.0, 0), exit_) is None and split(_branch(0.0, 3, 0), _branch(12.0, 1, 0)) is None, 'not known, or two-way'
+  assert split(through, _branch(90.0, 1)) is None and split(through, _branch(1.0, 1)) is None, 'a turn, and no telling left from right'
+  assert split(_branch(-15.0, 1), _branch(0.0, 2), exit_) is None, 'three ways'
+  # A place with a single way on is no choice; the next one after the first choice doesn't count.
+  before, after = {'at': (35.9, -115.0), 'distance': 60.0}, {'at': (36.1, -115.0), 'distance': 400.0}
+  assert split(_branch(0.0, 4, **before), through, exit_, _branch(0.0, 2, 3, **after), _branch(9.0, 1, 3, **after)) == (150.0, 3, 1)
+  assert split(_branch(0.0, 4, **before), _branch(80.0, 1, **before), through, exit_) is None
+
+
+def test_the_split_is_looked_up_now_and_then_and_goes_when_stale(monkeypatch):
+  from openpilot.starpilot.ui.onroad_map import MapFeed, ROAD_NAME_MAX_AGE_S
+  clock = [100.0]
+  monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+  out = NS(roadName='I 15', wayName='', lanes=4, oneWay=True, navigationBranches=[_branch(0.0, 3), _branch(12.0, 1)])
+
+  class Master(dict):
+    updated, valid = {'mapdOut': True}, {'mapdOut': True}
+  feed = MapFeed(Master(mapdOut=out), acquisition=Mock())
+  assert feed.split() is None
+  feed._road_name(clock[0])
+  first = feed.split()
+  assert first == (150.0, 3, 1)
+  clock[0] += 0.1
+  feed._road_name(clock[0])
+  assert feed.split() is first, 'the same one, so the distance is not taken for a new one'
+  clock[0] += 0.5
+  feed._road_name(clock[0])
+  assert feed.split() == first and feed.split() is not first
+  assert feed.split(clock[0] + ROAD_NAME_MAX_AGE_S + 0.1) is None
+  Master.valid = {'mapdOut': False}
+  clock[0] += 0.6
+  feed._road_name(clock[0])
+  assert feed.split() is None

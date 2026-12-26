@@ -13,10 +13,11 @@ const navigationLookaheadMeters = 1500
 const maxNavigationWays = 8
 
 type navigationBranch struct {
-	way      maps.Way
-	junction m.Position
-	distance float32
-	angle    float32
+	way         maps.Way
+	lanesBefore uint8 // of the one-way road it leaves
+	junction    m.Position
+	distance    float32
+	angle       float32
 }
 
 // localNavigationBranches lists connections from the matched road; it never picks one or builds a route.
@@ -116,7 +117,7 @@ func (s *State) navigationBranchesFrom(cw CurrentWay) []navigationBranch {
 					return
 				}
 				seen[key] = true
-				result = append(result, navigationBranch{candidate, node, along, float32(angle)})
+				result = append(result, navigationBranch{candidate, oneWayLanes(&w), node, along, float32(angle)})
 			}
 			// At an interior junction, continuing on the current road is also an option.
 			if index+step >= 0 && index+step < w.Nodes.Len() {
@@ -169,6 +170,14 @@ func (s *State) navigationBranchesFrom(cw CurrentWay) []navigationBranch {
 		}
 	}
 	return result
+}
+
+// oneWayLanes is a one-way road's lane count; a two-way road's says nothing about either direction.
+func oneWayLanes(w *maps.Way) uint8 {
+	if !w.OneWay() {
+		return 0
+	}
+	return uint8(min(max(w.Lanes(), 0), math.MaxUint8))
 }
 
 func sameRoad(a, b *maps.Way) bool {
@@ -268,6 +277,8 @@ func (s *State) setNavigationBranches(out custom.MapdOut) error {
 		item.SetDistanceMeters(branch.distance)
 		item.SetAngleDegrees(branch.angle)
 		item.SetHighwayClass(custom.HighwayClass(branch.way.HighwayClass()))
+		item.SetLanes(oneWayLanes(&branch.way))
+		item.SetLanesBefore(branch.lanesBefore)
 		if branch.way.Nodes.Len() > 0 && branch.junction.Equals(branch.way.Nodes.At(0)) {
 			number, err := branch.way.Way.ExitNumber()
 			if err != nil {

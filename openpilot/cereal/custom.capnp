@@ -1277,6 +1277,8 @@ struct MapdOut @0xa4f1eb3323f5f582 {
     roadName @5 :Text;
     highwayClass @6 :HighwayClass;
     exitNumber @7 :Text;  # Signed exit at the ramp entry, when known.
+    lanes @8 :UInt8;  # Of a one-way branch, 0 when unknown.
+    lanesBefore @9 :UInt8;  # Of the one-way road it leaves, just before the junction, 0 when unknown.
   }
 
   enum SampleStatus {

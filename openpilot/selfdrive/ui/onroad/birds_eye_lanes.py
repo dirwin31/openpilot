@@ -27,6 +27,11 @@ COUNT_S = 1.0
 KEEP_LANE = 0.6      # lanes the count must be off before we are taken to be in another one
 LINE_PROB = 0.3
 WIDTHS = (2.5, 5.0)
+SPLIT_NEAR_M, SPLIT_PAST_M = 200.0, 80.0  # m before a split from which our lane is looked at, and past it for which the answer holds
+SPLIT_SURE_M = 15.0     # m driven in a lane that goes one way before it is believed
+SPLIT_SAME_M = 40.0     # m a split may be reported off its expected place and still be the same one
+LANE_SHORT = 0.12       # lanes a space may fall short of a whole lane and still hold it
+BESIDE_PROB = 0.5       # a line on the far side of the lane beside ours at least this sure: there is a lane
 
 
 class LaneGuide:
@@ -142,3 +147,59 @@ class LaneGuide:
                   self.fade * min(1.0, (end - x) / FAR_FADE)))
       x += ROW_SPACING
     return out
+
+
+class LaneSplit:
+  """Which way our lane goes where the road splits. Where the lanes after a split add up to those before it, each leads one
+  way. Which one is ours is told by the lanes that fit beside it; when several may be ours, all of them must go the same way."""
+
+  def __init__(self):
+    self._lanes = self._told = self._at = self._centre = None
+    self._ahead = self._sure = 0.0
+
+  @property
+  def side(self) -> int:
+    """-1 left, 1 right, 0 when that isn't sure or no split is near."""
+    return int(self._sure) if self._lanes is not None and self._ahead <= SPLIT_NEAR_M else 0
+
+  def update(self, now, speed, split, scene) -> None:
+    """split: (m to the next one, lanes that go left, lanes that go right), a new tuple each time it is told, or None."""
+    driven = 0.0 if self._at is None else min(0.5, max(0.0, now - self._at)) * speed
+    self._at = now
+    self._ahead -= driven
+    if self._lanes is not None and self._ahead < -SPLIT_PAST_M:
+      self._lanes, self._sure = None, 0.0
+    if split is not None and split is not self._told:
+      ahead, *lanes = split
+      same = lanes == self._lanes and abs(ahead - self._ahead) <= SPLIT_SAME_M
+      if not same and (self._lanes is None or self._ahead > SPLIT_SAME_M):  # the one here or just passed is kept: the road parts there
+        self._lanes, self._sure, same = lanes, 0.0, True
+      if same:
+        self._ahead = ahead
+    self._told = split
+    if self._lanes is not None and 0 < self._ahead <= SPLIT_NEAR_M:
+      self._sure = max(-1.0, min(1.0, self._sure + self._goes(scene) * driven / SPLIT_SURE_M))
+
+  def _goes(self, scene) -> int:
+    """Which way our lane goes by this look at the road, 0 when it can't tell."""
+    if len(scene.lanes) != 4 or len(scene.lane_probs) != 4 or len(scene.edges) != 2 or len(scene.edge_stds) != 2:
+      return 0
+    far_left, left, right, far_right = (bem.lateral_at(scene.grid, line, COUNT_X, math.nan) for line in scene.lanes)
+    edges = [bem.lateral_at(scene.grid, edge, COUNT_X, math.nan) for edge in scene.edges]
+    width = right - left
+    if not WIDTHS[0] <= width <= WIDTHS[1] or min(scene.lane_probs[1:3]) <= LINE_PROB:
+      return 0
+    centre = (left + right) / 2
+    if self._centre is not None and abs(centre - self._centre) > width / 2:
+      self._sure = 0.0  # we are in another lane
+    self._centre = centre
+    goes_left, count = self._lanes[0], sum(self._lanes)
+    fits = [math.floor(space / width + LANE_SHORT) if math.isfinite(space) and std <= EDGE_STD else count
+            for space, std in zip((left - edges[0], edges[1] - right), scene.edge_stds, strict=True)]
+    beside = [prob > BESIDE_PROB and WIDTHS[0] <= space <= WIDTHS[1]
+              for prob, space in ((scene.lane_probs[0], left - far_left), (scene.lane_probs[3], far_right - right))]
+    first = max(count - 1 - fits[1], int(beside[0]))  # the fewest lanes there may be to our left, and the most
+    last = min(fits[0], count - 1 - int(beside[1]))
+    if first > last:
+      return 0  # the road is not as wide as the map has it
+    return -1 if last < goes_left else int(first >= goes_left)

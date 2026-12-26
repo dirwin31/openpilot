@@ -37,7 +37,7 @@ from opendbc.car.honda.camera_objects import CAMERA_TRACK_ID_BASE
 from openpilot.selfdrive.ui.onroad import birds_eye_gpu as beg
 from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
-from openpilot.selfdrive.ui.onroad.birds_eye_lanes import LaneGuide
+from openpilot.selfdrive.ui.onroad.birds_eye_lanes import LaneGuide, LaneSplit
 from openpilot.selfdrive.ui.onroad.birds_eye_objects import LeadCourses, ObjectLayer, cross_streets
 from openpilot.starpilot.navigation import traffic
 from openpilot.starpilot.render_objects.classes import HYDRANT, STOP_SIGN as CAMERA_STOP, TRAFFIC_LIGHT, VEHICLE
@@ -348,6 +348,8 @@ MAP_FITS_M = 1.0               # m (rms): while the car's road runs this much li
 MAP_LOST_M = 3.5               # m (rms): one that differs more than this is not explained by the map's line stepping aside
 MAP_FIT_X = np.array([10.0, 20.0, 30.0, 45.0, 60.0, 75.0, 90.0])  # both compared at these m ahead ...
 MAP_FITS_BETTER_M, MAP_OTHER_ROAD_M = 1.5, 20.0  # ... and one that does so this much better over this many m driven is the car's
+MAP_SPLIT_FOR, MAP_SPLIT_AGAINST = 0.5, 2.0  # times that far where the car's lane leads to it, or to the road followed (LaneSplit)
+MAP_SPLIT_BESIDE = 1.0         # m the two run apart before that counts
 MAP_SETTLE_S = 2.0             # s: just out of a turn the map goes straight to the new road
 TURN_YAW = 0.2                 # rad/s: turning this hard, or ...
 TURN_YAW_CUT = 0.06            # ... this hard where the path leaves the lane within TURN_CUT_M, is a turn off the road:
@@ -439,9 +441,9 @@ BRAKE_GLOW = (0.9, 0.8, 1.1, 70)   # m half length and half width of the red lig
 GPU_ROUTE_WIDTH, GPU_ROUTE_ALPHA = 1.3, 150  # m: a thin line like a navigation app's, see-through
 GPU_ROUTE_RGB, GPU_ROUTE_CASING = (130, 185, 255), (80, 130, 215)
 GPU_ROUTE_CASING_WIDTH = 0.35                 # m of darker casing either side
+TRAFFIC_RGB = {traffic.UNKNOWN: (136, 152, 176), traffic.CLEAR: GPU_ROUTE_RGB, traffic.SLOW: (255, 128, 44), traffic.JAM: (232, 58, 58)}
 GPU_PATH_ALPHA = 0.8                          # the path, toned down: the map is the context, the path a guide on it
 ROAD_NAME_ALPHA = 200
-TRAFFIC_RGB = {traffic.UNKNOWN: (136, 152, 176), traffic.CLEAR: GPU_ROUTE_RGB, traffic.SLOW: (255, 128, 44), traffic.JAM: (232, 58, 58)}
 STREET_LABEL_MAX = 3            # cross streets named on the map at once, nearest first
 STREET_LABEL_RECHECK_S = 0.5    # s: which streets are named is worked out again this often; positions follow every frame
 STREET_LABEL_NEAR = 4.0         # m ahead of the car where labels start
@@ -1618,6 +1620,7 @@ class BirdsEyeRenderer(Widget):
     self.speed_limit_sign = True  # off when the layout's own speed-limit widget draws above the view
     self._maneuver = None
     self._lane_guide = LaneGuide()
+    self._lane_split = LaneSplit()
     self._maneuver_pin = None
     self._exit_foot = None
     self._exit_y = None  # (at, lateral place (m)) of the exit sign
@@ -1678,10 +1681,10 @@ class BirdsEyeRenderer(Widget):
     self._map_retry_at = 0.0
     self._control_masks: dict = {}  # id(BuildingMesh) -> (mesh, when, which of its controls are on the car's road)
     self._route_dense: tuple = (None, [])
+    self._route_drives: tuple = (None, (), [])  # (the pieces of _route_dense, the traffic, _route_traffic's answer)
     self._route_jobs: bew.LatestJob | None = None
     self._route_lock = 0.0          # m: the route shifted sideways near the car onto the car's lane
     self._route_lock_at: float | None = None
-    self._route_drives: tuple = (None, (), [])  # (the pieces of _route_dense, the traffic, _route_traffic's answer)
     self.parent_clip: rl.Rectangle | None = None
     self.clock = time.monotonic
     self.clock_ns = time.monotonic_ns  # the logMonoTime clock lane-centering freshness is judged against
@@ -3217,6 +3220,8 @@ class BirdsEyeRenderer(Widget):
     self._lane_guide.update(self.clock(), max(0.0, scene.v_ego or 0.0), nav,
                             None if self._maneuver is None else self._maneuver.distance,
                             nav_bend(getattr(nav, 'modifier', None)), scene, self._lateral_at)
+    split = getattr(self.map_underlay, 'split', None)
+    self._lane_split.update(self.clock(), max(0.0, scene.v_ego or 0.0), None if split is None else split(), scene)
 
   def _advance_maneuver(self):
     """Advance sparse navigation distances with odometry and ease in new observations."""
@@ -4003,11 +4008,6 @@ class BirdsEyeRenderer(Widget):
   def _match_route(lines, parts):
     return bew.match_route(lines, parts)
 
-  def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float, tiles=()) -> list:
-    """Route shoulders around the model path: blue, or in the colors of its traffic; dashed amber when GPS placement is approximate."""
-    from openpilot.starpilot.ui.birds_eye_map import to_car
-    key = (id(anchor), tuple(id(tile) for tile, _ in tiles))
-    if self._route_dense[0] != key:
   def _route_traffic(self) -> list:
     """[(first row, last row, RGB), ...] of each piece of the route by how it drives, worked out once."""
     _, pieces, anchor = self._route_dense
@@ -4022,6 +4022,11 @@ class BirdsEyeRenderer(Widget):
       held = self._route_drives = pieces, now, runs
     return held[2]
 
+  def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float, tiles=()) -> list:
+    """Route shoulders around the model path: blue, or in the colors of its traffic; dashed amber when GPS placement is approximate."""
+    from openpilot.starpilot.ui.birds_eye_map import to_car
+    key = (id(anchor), tuple(id(tile) for tile, _ in tiles))
+    if self._route_dense[0] != key:
       lines = tuple(np.asarray(line, dtype=np.float64) for _, line in anchor.lines if len(line) >= 2)
       if not any(len(tile.segments) for tile, _ in tiles):
         self._route_dense = key, bew.route_pieces(lines, (), ROUTE_STEP), anchor
@@ -4075,6 +4080,7 @@ class BirdsEyeRenderer(Widget):
       shown = (car[:, 0] > -MAP_BEHIND) & (car[:, 0] < x_max)
       if not aligned:
         shown &= dash
+        drives = [(0, len(car) - 1, (245, 185, 91))]
       for lo, hi in bem.valid_runs(shown):
         if hi - lo >= 2:
           left, right = _ribbon(car[lo:hi], 1.35)
@@ -4084,7 +4090,6 @@ class BirdsEyeRenderer(Widget):
               ops.append(_strip(bem.strip_points(left[first:last], right[first:last]), _rgba(rgb, 200 * self.opacity)))
     self._route_approximate = bool(ops) and not aligned
     return ops
-        drives = [(0, len(car) - 1, (245, 185, 91))]
 
   def _near_segments(self, anchor, pose) -> np.ndarray:
     """A tile's segments within MAP_NEAR of the car, re-selected only after it moves MAP_NEAR_STEP."""
@@ -4269,12 +4274,14 @@ class BirdsEyeRenderer(Widget):
           roads.append(known[key])
     for road, leaves in roads:
       if (leaves or misfit > MAP_LOST_M) and (off := own.misfit(placed, road, turn, slack, x, y)) < (misfit if best is None else best[1]):
-        best = road, off
+        best = road, off, leaves
     if best is None:
       return None
-    road, off = best
-    better = min((misfit - off) / MAP_FITS_BETTER_M, 1.0)
-    sure = (held[1] if held is not None and held[0] is road else 0.0) + better * max(scene.v_ego or 0.0, 0.0) * dt / MAP_OTHER_ROAD_M
+    road, off, leaves = best
+    better, over = min((misfit - off) / MAP_FITS_BETTER_M, 1.0), MAP_OTHER_ROAD_M
+    if leaves and (side := self._lane_split.side) and abs(beside := own.beside(placed, road, turn, float(x[-1]))) > MAP_SPLIT_BESIDE:
+      over *= MAP_SPLIT_FOR if side * beside > 0 else MAP_SPLIT_AGAINST
+    sure = (held[1] if held is not None and held[0] is road else 0.0) + better * max(scene.v_ego or 0.0, 0.0) * dt / over
     if sure >= 1.0:
       return road
     self._map_other = road, sure

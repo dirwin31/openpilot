@@ -199,7 +199,7 @@ func navigationApproach(offlineMaps *maps.Offline, location log.GpsLocationData)
 			}
 			bearing := math.Atan2(sign*c.dx, sign*c.dy)
 			angle := math.Mod((bearing-heading)*180/math.Pi+540, 360) - 180
-			result = append(result, navigationBranch{c.way, junction, float32(c.along), float32(angle)})
+			result = append(result, navigationBranch{c.way, 0, junction, float32(c.along), float32(angle)})
 		}
 	}
 	return result

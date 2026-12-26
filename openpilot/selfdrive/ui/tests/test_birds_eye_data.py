@@ -893,3 +893,31 @@ def test_exit_stays_on_approach_through_route_refresh_and_edge_jumps(monkeypatch
   view.navigation = replace(view.navigation, exit='43', distance_m=2000.)
   view._advance_maneuver()
   assert view._exit_foot is None and not view._maneuver.exit_horizon
+
+
+def test_the_lane_the_car_is_in_makes_a_fork_surer_or_less_so():
+  from types import SimpleNamespace
+  from openpilot.selfdrive.ui.onroad.birds_eye_road import OwnRoad
+  from openpilot.starpilot.ui import birds_eye_map as bm
+  ramp = np.array([[20.0, 0.0], [60.0, 4.0], [100.0, 14.0], [200.0, 60.0]])
+
+  def driven(side, way=1.0):
+    """m driven until the ramp, to the right (way 1) or the left, replaces the road straight on, with the lane along the ramp."""
+    view, _ = _nav_view()
+    lines = [(bm.LINK, np.array([[-100.0, 0.0], [20.0, 0.0], [300.0, 0.0]])), (bm.LINK, ramp * (1.0, way))]
+    anchor = bm.Anchor(0.0, 0.0, 1.0, tuple(lines), bm.segments_of(lines))
+    placed = [(anchor, (0.0, 0.0, 0.0))]
+    view._own_road = OwnRoad()
+    view._own_road.follow(placed, 0, 0, bm.LINK, 0.0)
+    view._map_turn_doubt, view._map_other_at, view._lane_split = 0.0, 0.0, SimpleNamespace(side=side)
+    middle = np.interp(view.scene.grid, *(ramp * (1.0, way)).T)
+    scene = SimpleNamespace(grid=view.scene.grid, lanes=[middle + y for y in (-5.4, -1.8, 1.8, 5.4)], draw_distance=95.0, v_ego=20.0)
+    for i in range(200):
+      if (road := view._other_road(scene, placed, i * 0.05)) is not None:
+        assert view._own_road.beside(placed, road, 0.0, 80.0) * way > 5.0
+        return i * 0.05 * 20.0
+    return math.inf
+  plain = driven(0)
+  assert plain == pytest.approx(20.0, abs=6.0)
+  for way in (1.0, -1.0):
+    assert driven(way, way) == pytest.approx(plain / 2, abs=1.5) and driven(-way, way) == pytest.approx(plain * 2, abs=2.0)
