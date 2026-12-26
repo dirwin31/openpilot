@@ -53,6 +53,15 @@ CAPNP_DECLARE_SCHEMA(83e5f5472aa434b0);
 CAPNP_DECLARE_SCHEMA(837ff4be1f1a9263);
 CAPNP_DECLARE_SCHEMA(e4b42a95dcb60d90);
 CAPNP_DECLARE_SCHEMA(ee74a80b1d309a72);
+CAPNP_DECLARE_SCHEMA(9b25c4eea84fc0cb);
+CAPNP_DECLARE_SCHEMA(e5145db2c8bdcc7a);
+enum class Level_e5145db2c8bdcc7a: uint16_t {
+  UNKNOWN,
+  CLEAR,
+  SLOW,
+  JAM,
+};
+CAPNP_DECLARE_ENUM(Level, e5145db2c8bdcc7a);
 CAPNP_DECLARE_SCHEMA(d2fc84e59fa67897);
 CAPNP_DECLARE_SCHEMA(98efbcb40a571c11);
 CAPNP_DECLARE_SCHEMA(aedffd8f31e7b55d);
@@ -514,9 +523,10 @@ struct StarPilotCarControl::Navigation {
   struct Coordinate;
   struct Instruction;
   struct Lane;
+  struct Traffic;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(83e5f5472aa434b0, 5, 9)
+    CAPNP_DECLARE_STRUCT_HEADER(83e5f5472aa434b0, 5, 10)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -562,6 +572,23 @@ struct StarPilotCarControl::Navigation::Lane {
 
   struct _capnpPrivate {
     CAPNP_DECLARE_STRUCT_HEADER(ee74a80b1d309a72, 1, 2)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct StarPilotCarControl::Navigation::Traffic {
+  Traffic() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+  typedef ::capnp::schemas::Level_e5145db2c8bdcc7a Level;
+
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(9b25c4eea84fc0cb, 1, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -2302,6 +2329,9 @@ public:
   inline bool hasPhoneCardState() const;
   inline  ::capnp::Text::Reader getPhoneCardState() const;
 
+  inline bool hasTraffic() const;
+  inline  ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>::Reader getTraffic() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -2419,6 +2449,13 @@ public:
   inline  ::capnp::Text::Builder initPhoneCardState(unsigned int size);
   inline void adoptPhoneCardState(::capnp::Orphan< ::capnp::Text>&& value);
   inline ::capnp::Orphan< ::capnp::Text> disownPhoneCardState();
+
+  inline bool hasTraffic();
+  inline  ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>::Builder getTraffic();
+  inline void setTraffic( ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>::Reader value);
+  inline  ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>::Builder initTraffic(unsigned int size);
+  inline void adoptTraffic(::capnp::Orphan< ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>>&& value);
+  inline ::capnp::Orphan< ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>> disownTraffic();
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -2739,6 +2776,87 @@ private:
 class StarPilotCarControl::Navigation::Lane::Pipeline {
 public:
   typedef Lane Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class StarPilotCarControl::Navigation::Traffic::Reader {
+public:
+  typedef Traffic Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline float getEnd() const;
+
+  inline  ::cereal::StarPilotCarControl::Navigation::Traffic::Level getLevel() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class StarPilotCarControl::Navigation::Traffic::Builder {
+public:
+  typedef Traffic Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline float getEnd();
+  inline void setEnd(float value);
+
+  inline  ::cereal::StarPilotCarControl::Navigation::Traffic::Level getLevel();
+  inline void setLevel( ::cereal::StarPilotCarControl::Navigation::Traffic::Level value);
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class StarPilotCarControl::Navigation::Traffic::Pipeline {
+public:
+  typedef Traffic Pipelines;
 
   inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
   inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
@@ -11563,6 +11681,10 @@ public:
   inline bool hasExitNumber() const;
   inline  ::capnp::Text::Reader getExitNumber() const;
 
+  inline  ::uint8_t getLanes() const;
+
+  inline  ::uint8_t getLanesBefore() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -11622,6 +11744,12 @@ public:
   inline  ::capnp::Text::Builder initExitNumber(unsigned int size);
   inline void adoptExitNumber(::capnp::Orphan< ::capnp::Text>&& value);
   inline ::capnp::Orphan< ::capnp::Text> disownExitNumber();
+
+  inline  ::uint8_t getLanes();
+  inline void setLanes( ::uint8_t value);
+
+  inline  ::uint8_t getLanesBefore();
+  inline void setLanesBefore( ::uint8_t value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -16491,6 +16619,40 @@ inline ::capnp::Orphan< ::capnp::Text> StarPilotCarControl::Navigation::Builder:
       ::capnp::bounded<8>() * ::capnp::POINTERS));
 }
 
+inline bool StarPilotCarControl::Navigation::Reader::hasTraffic() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<9>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarControl::Navigation::Builder::hasTraffic() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<9>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>::Reader StarPilotCarControl::Navigation::Reader::getTraffic() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>>::get(_reader.getPointerField(
+      ::capnp::bounded<9>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>::Builder StarPilotCarControl::Navigation::Builder::getTraffic() {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>>::get(_builder.getPointerField(
+      ::capnp::bounded<9>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarControl::Navigation::Builder::setTraffic( ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>>::set(_builder.getPointerField(
+      ::capnp::bounded<9>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>::Builder StarPilotCarControl::Navigation::Builder::initTraffic(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>>::init(_builder.getPointerField(
+      ::capnp::bounded<9>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarControl::Navigation::Builder::adoptTraffic(
+    ::capnp::Orphan< ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<9>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>> StarPilotCarControl::Navigation::Builder::disownTraffic() {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotCarControl::Navigation::Traffic,  ::capnp::Kind::STRUCT>>::disown(_builder.getPointerField(
+      ::capnp::bounded<9>() * ::capnp::POINTERS));
+}
+
 inline double StarPilotCarControl::Navigation::Coordinate::Reader::getLatitude() const {
   return _reader.getDataField<double>(
       ::capnp::bounded<0>() * ::capnp::ELEMENTS);
@@ -16781,6 +16943,34 @@ inline void StarPilotCarControl::Navigation::Lane::Builder::adoptActiveDirection
 inline ::capnp::Orphan< ::capnp::Text> StarPilotCarControl::Navigation::Lane::Builder::disownActiveDirection() {
   return ::capnp::_::PointerHelpers< ::capnp::Text>::disown(_builder.getPointerField(
       ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+
+inline float StarPilotCarControl::Navigation::Traffic::Reader::getEnd() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarControl::Navigation::Traffic::Builder::getEnd() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarControl::Navigation::Traffic::Builder::setEnd(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::cereal::StarPilotCarControl::Navigation::Traffic::Level StarPilotCarControl::Navigation::Traffic::Reader::getLevel() const {
+  return _reader.getDataField< ::cereal::StarPilotCarControl::Navigation::Traffic::Level>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline  ::cereal::StarPilotCarControl::Navigation::Traffic::Level StarPilotCarControl::Navigation::Traffic::Builder::getLevel() {
+  return _builder.getDataField< ::cereal::StarPilotCarControl::Navigation::Traffic::Level>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarControl::Navigation::Traffic::Builder::setLevel( ::cereal::StarPilotCarControl::Navigation::Traffic::Level value) {
+  _builder.setDataField< ::cereal::StarPilotCarControl::Navigation::Traffic::Level>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t StarPilotCarControl::PreapRadarStartup::Reader::getVersion() const {
@@ -30949,6 +31139,34 @@ inline void MapdOut::NavigationBranch::Builder::adoptExitNumber(
 inline ::capnp::Orphan< ::capnp::Text> MapdOut::NavigationBranch::Builder::disownExitNumber() {
   return ::capnp::_::PointerHelpers< ::capnp::Text>::disown(_builder.getPointerField(
       ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+
+inline  ::uint8_t MapdOut::NavigationBranch::Reader::getLanes() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<34>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t MapdOut::NavigationBranch::Builder::getLanes() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<34>() * ::capnp::ELEMENTS);
+}
+inline void MapdOut::NavigationBranch::Builder::setLanes( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<34>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t MapdOut::NavigationBranch::Reader::getLanesBefore() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<35>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t MapdOut::NavigationBranch::Builder::getLanesBefore() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<35>() * ::capnp::ELEMENTS);
+}
+inline void MapdOut::NavigationBranch::Builder::setLanesBefore( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<35>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t LearningControlEvidence::Reader::getVersion() const {
