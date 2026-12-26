@@ -100,6 +100,19 @@ struct StarPilotCarControl @0x81c2f05a394cf4af {
     distanceKnown @15 :Bool;
     totalsKnown @16 :Bool;
     phoneCardState @17 :Text;  # Display only. Empty for the normal maneuver card.
+    traffic @18 :List(Traffic);  # Display only. How `route` drives, end to end; empty when its source doesn't say.
+
+    struct Traffic {
+      end @0 :Float32;  # In points of `route`: 3.25 is a quarter of the way from its fourth to its fifth. Starts where the last ends.
+      level @1 :Level;
+
+      enum Level {
+        unknown @0;
+        clear @1;
+        slow @2;
+        jam @3;
+      }
+    }
   }
 
   phoneGps @3 :StarPilotCarState.Gps;  # sourceMonoTime is comma receive time minus the phone's fix age

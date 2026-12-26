@@ -6,6 +6,7 @@ import math
 import time
 import uuid
 
+from openpilot.starpilot.navigation.mapbox_budget import BudgetExhausted
 from openpilot.starpilot.navigation.owner import ConflictError, NavigationOwner, ValidationError, ROUTE_AVOIDANCES
 from openpilot.starpilot.navigation.route_engine import SLOW_MPS, MapboxRouteEngine, NavigationRoute, distance
 from openpilot.starpilot.navigation.google_routes import (
@@ -24,6 +25,9 @@ MOVING_MPS = 5.                 # a Google route asked for faster than this star
 TRAFFIC_EVERY_NS = 450_000_000_000  # Google's traffic corrects the arrival time this often (one Pro request)
 TRAFFIC_MIN_M = 2000.           # ...but not this close to the destination
 TRAFFIC_MATCH_M = 500.          # Google's answer must be for about the same remaining distance
+SLOWDOWNS_EVERY_NS = 300_000_000_000    # Mapbox is asked again how its route drives this often ...
+SLOWDOWNS_RETRY_NS = 120_000_000_000    # ... or, without an answer, this long after
+SLOWDOWNS_MAX_AGE_NS = 600_000_000_000  # older than this it is unknown, not clear
 OFF_ROUTE_NS = 2_000_000_000    # off the route this long reroutes
 SLOW_OFF_ROUTE_NS = 8_000_000_000  # ...or this long when slower than SLOW_MPS (garages, lots)
 JOINED_M = 25.                  # this close to the line, the car has joined the route
@@ -58,6 +62,9 @@ class RouteRuntime:
     self.traffic_future = None
     self.traffic_job = None
     self.traffic_due = 0
+    self.slowdowns_future = None
+    self.slowdowns_job = None
+    self.slowdowns_due = 0
     self.executor = executor or ThreadPoolExecutor(max_workers=1, thread_name_prefix='route')
     self.traffic_executor = executor or ThreadPoolExecutor(max_workers=1, thread_name_prefix='traffic')
     self.key = None
@@ -130,6 +137,8 @@ class RouteRuntime:
       if self.fetch_key == self.key:
         self.routes = getattr(route, 'alternatives', [route]) if route is not None else []
         self.route = route
+        for row in self.routes:
+          row.traffic_ns = now_ns
         if self.routes:
           self.owner.record_routes(settings['revision'], self.routes)
         self.retry_after = now_ns + 30_000_000_000 if route is None else 0
@@ -197,6 +206,8 @@ class RouteRuntime:
       self._end_route(settings['revision'])
     result.update(status='arrived' if arrived else 'guiding', instruction=progress.instruction,
                   nextManeuver=progress.next_maneuver, route=self.route.preview(),
+                  traffic=self._slowdowns(now_ns, drive_id, credentials[0], coordinates, bearing, settings['destination'], exclusions,
+                                          progress.instruction['remainingDistanceMeters']),
                   controlValid=bool(speed is not None and fresh and drive_id > 0 and not progress.off_route and not arriving and stamp >= drive_id))
     return result
 
@@ -249,6 +260,29 @@ class RouteRuntime:
       self.traffic_future = self.traffic_executor.submit(self.google_engine.traffic, key, coordinates, destination,
                                                  bearing if moving else None, exclusions)
     instruction['remainingDurationSeconds'] = static * self.eta_ratio
+
+  def _slowdowns(self, now_ns: int, drive_id: int, token: str, coordinates, bearing, destination, exclusions, remaining: float) -> list[dict]:
+    """How the route drives, asked again on the way. Empty for a route that came without it, unknown once it is old."""
+    if self.slowdowns_future is not None and self.slowdowns_future.done() and self.slowdowns_job is not None:
+      route, asked_ns = self.slowdowns_job
+      try:
+        renewed = self.slowdowns_future.result()
+      except (BudgetExhausted, ValidationError, OSError, ValueError):
+        renewed = None
+      if renewed is not None:
+        route.traffic, route.traffic_ns = renewed, asked_ns
+      self.slowdowns_future = None
+    route = self.route
+    if not route.traffic:
+      return []
+    age = now_ns - route.traffic_ns
+    if (drive_id > 0 and age >= SLOWDOWNS_EVERY_NS and now_ns >= self.slowdowns_due and self.slowdowns_future is None and
+        remaining > TRAFFIC_MIN_M):
+      self.slowdowns_due = now_ns + SLOWDOWNS_RETRY_NS
+      self.slowdowns_job = route, now_ns
+      self.slowdowns_future = self.traffic_executor.submit(self.engine.traffic, token, coordinates, destination, bearing, exclusions,
+                                                          route, remaining)
+    return route.traffic if age <= SLOWDOWNS_MAX_AGE_NS else [{'end': len(route.preview()) - 1., 'level': 'unknown'}]
 
   def _fetcher(self, credentials):
     return (self._fetch_google, credentials) if credentials[1] else (self.engine.fetch, credentials[0])

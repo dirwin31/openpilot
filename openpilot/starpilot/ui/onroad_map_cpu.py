@@ -10,6 +10,7 @@ The route, the car and the compass are drawn on top, smoothed with OpenCV's anti
 
 from __future__ import annotations
 
+import itertools
 import math
 import time
 from collections.abc import Iterator
@@ -439,6 +440,9 @@ class CpuMap:
         for color, thickness in (((150, 110, 255, 90), glow), ((178, 150, 255, 255), max(1, round(7.0 * width_scale * unit)))):
           premultiplied = tuple(round(c * color[3] / 255) for c in color[:3]) + (color[3],)
           cv2.polylines(buffer, lines, False, premultiplied, thickness, cv2.LINE_AA, SUBPIXEL_BITS)
+        for color, points, offsets in overlay._software_traffic:
+          placed = np.rint((points @ transform[:, :2].T + transform[:, 2]) * scale).astype(np.int32)
+          cv2.polylines(buffer, [placed[a:b] for a, b in itertools.pairwise(offsets)], False, color, thickness, cv2.LINE_AA, SUBPIXEL_BITS)
         allpoints = np.concatenate(runs)
         pad = glow
         x0 = max(0, math.floor(allpoints[:, 0].min()) - pad)

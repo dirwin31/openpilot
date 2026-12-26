@@ -709,3 +709,85 @@ def test_phone_gps_log_key_changes_with_the_reason_not_the_counts():
   assert phone_gps_line(status) == phone_gps_line({**status, 'rejectedCount': 10}) == ('delayed', False)
   assert phone_gps_line({**status, 'reason': 'accepted', 'usable': True}) == ('accepted', True)
   assert phone_gps_line({**status, 'receivedAgeMs': 10_001.}) == ('silent', False)
+
+
+SECOND = 1_000_000_000
+
+
+def slowed_route(level='low'):
+  from openpilot.starpilot.navigation.tests.test_traffic import answer, corners
+  return NavigationRoute(answer(corners(), [level] * 9))
+
+
+def guiding(tmp_path, route):
+  owner, executor = configured(tmp_path), Executor()
+  executor.asked = []
+  submit = executor.submit
+  executor.submit = lambda *args: executor.asked.append(args) or submit(*args)
+  runtime = RouteRuntime(owner, engine=SimpleNamespace(fetch='fetch', traffic='traffic'), executor=executor)
+
+  def step(seconds, drive=1):
+    now = seconds * SECOND
+    return runtime.update(now, (now, (.001, 0.), 20., 90.), drive)
+  step(10)
+  executor.jobs[0].set_result(route)
+  return runtime, executor, step
+
+
+def test_slowdowns_are_asked_again_on_the_way_and_go_unknown_when_old(tmp_path):
+  from openpilot.starpilot.navigation.mapbox_budget import BudgetExhausted
+  route = slowed_route()
+  runtime, executor, step = guiding(tmp_path, route)
+  clear, unknown, jam = ([{'end': 9., 'level': level}] for level in ('clear', 'unknown', 'jam'))
+  assert step(11)['traffic'] == clear and step(300)['traffic'] == clear and len(executor.jobs) == 1
+  assert step(311)['traffic'] == clear and len(executor.jobs) == 2
+  assert executor.asked[1][0] == 'traffic' and executor.asked[1][6] is route
+  executor.jobs[1].set_exception(BudgetExhausted('used up'))
+  assert step(312)['traffic'] == clear and step(430)['traffic'] == clear and len(executor.jobs) == 2, 'not at once'
+  assert step(432)['traffic'] == clear and len(executor.jobs) == 3
+  executor.jobs[2].set_result(None)  # an answer about another way
+  assert step(433)['traffic'] == clear
+  assert step(612)['traffic'] == unknown, 'old traffic is not clear'
+  executor.jobs[3].set_result(jam)
+  assert step(613)['traffic'] == jam and step(900)['traffic'] == jam and len(executor.jobs) == 4
+  assert step(913)['traffic'] == jam and len(executor.jobs) == 5
+
+
+def test_slowdowns_of_the_last_route_are_not_shown_on_the_next(tmp_path):
+  runtime, executor, step = guiding(tmp_path, slowed_route())
+  step(11)
+  step(311)
+  runtime.route, runtime.routes = None, []
+  step(312)
+  executor.jobs[1].set_result([{'end': 9., 'level': 'jam'}])
+  executor.jobs[2].set_result(slowed_route('moderate'))
+  assert step(313)['traffic'] == [{'end': 9., 'level': 'slow'}]
+
+
+def test_slowdowns_are_not_asked_for_parked_or_without_any(tmp_path, route):
+  _, executor, step = guiding(tmp_path / 'parked', slowed_route())
+  step(11, 0)
+  for job in executor.jobs[1:]:
+    job.set_result(slowed_route())
+  step(12, 0)
+  asked = len(executor.jobs)
+  step(400, 0)
+  assert len(executor.jobs) == asked
+  _, executor, step = guiding(tmp_path / 'without', route)
+  assert step(11)['traffic'] == [] and step(400)['traffic'] == [] and len(executor.jobs) == 1
+
+
+def test_traffic_reaches_the_screen_over_the_wire():
+  from openpilot.cereal import log, messaging
+  from openpilot.starpilot.navigation import traffic
+  from openpilot.starpilot.navigation.wire import navigation_envelope, navigation_state
+  from openpilot.starpilot.ui.navigation_state import navigation_display
+  message = messaging.new_message('starpilotNavigation')
+  message.starpilotNavigation = navigation_envelope({
+    'sessionId': 'a', 'enabled': True, 'status': 'guiding', 'startedMonoTime': 1, 'frameMonoTime': 10, 'locationMonoTime': 10,
+    'instruction': {'text': 'Turn right', 'maneuverType': 'turn'}, 'route': slowed_route().preview(),
+    'traffic': [{'end': 2.5, 'level': name} for name in traffic.NAMES]})
+  with log.Event.from_bytes(message.to_bytes()) as decoded:
+    shown, again = (navigation_display(navigation_state(decoded.starpilotNavigation), now_ns=11, drive_id=1) for _ in range(2))
+  assert shown.traffic == tuple((2.5, level) for level in (traffic.UNKNOWN, traffic.CLEAR, traffic.SLOW, traffic.JAM))
+  assert again.traffic is shown.traffic, 'unchanged traffic is not worked out again'

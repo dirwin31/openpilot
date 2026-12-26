@@ -61,6 +61,7 @@ class Anchor:
   seg_class: np.ndarray | None = None  # (M,) int8: each segment's road class as drawn (turn lanes as streets)
   seg_level: np.ndarray | None = None  # (M,) int8: 1-3 for a segment on a bridge deck at that level, else 0
   line_start: np.ndarray | None = None  # (L + 1,): the first segment of each line
+  places: tuple = ()      # of a cut route: where each point of its lines is in the whole one (2.5: halfway from its third to its fourth)
 
   def oneway_mask(self) -> np.ndarray:
     return self.oneway if self.oneway is not None and len(self.oneway) == len(self.segments) else np.zeros(len(self.segments), bool)
@@ -181,19 +182,23 @@ def route_anchor(route, ax: float, ay: float, reach: float = ROUTE_REACH_M) -> A
   lo = np.maximum(0.0, np.where(delta != 0, np.minimum(t0, t1), -np.inf).max(axis=1))
   hi = np.minimum(1.0, np.where(delta != 0, np.maximum(t0, t1), np.inf).min(axis=1))
   hits = np.flatnonzero((lo < hi) & np.all((delta != 0) | (np.abs(start) <= reach), axis=1))
-  lines = []
-  run = []
+  lines, places = [], []
+  run, place = [], []
   for i in hits:
     first, last = start[i] + lo[i] * delta[i], start[i] + hi[i] * delta[i]
     if run and not np.allclose(run[-1], first, rtol=0, atol=1e-6):
       lines.append((LINK, np.asarray(run)))
-      run = []
+      places.append(np.asarray(place))
+      run, place = [], []
     if not run:
       run.append(first)
+      place.append(i + lo[i])
     run.append(last)
+    place.append(i + hi[i])
   if run:
     lines.append((LINK, np.asarray(run)))
-  return Anchor(ax, ay, meters, tuple(lines), segments_of(lines))
+    places.append(np.asarray(place))
+  return Anchor(ax, ay, meters, tuple(lines), segments_of(lines), places=tuple(places))
 
 
 def segments_of(lines) -> np.ndarray:

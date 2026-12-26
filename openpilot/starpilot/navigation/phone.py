@@ -378,5 +378,5 @@ def select_navigation(mapbox, phone, *, now_ns, drive_id, official_active=False,
           'startedMonoTime': drive_id, 'locationMonoTime': observed if controlled else 0, 'observationMonoTime': observed,
           'distanceKnown': controlled or exit_distance is not None or phone.get('distanceMeters') is not None,
           'totalsKnown': phone.get('remainingMeters') is not None and phone.get('remainingSeconds') is not None,
-          'destinationName': '', 'route': [], 'nextManeuver': {}, 'controlValid': controlled,
+          'destinationName': '', 'route': [], 'traffic': [], 'nextManeuver': {}, 'controlValid': controlled,
           **({'phoneCardState': 'waiting' if iphone_link_alive(phone, now_ns) else 'completed'} if completed else {}), 'instruction': instruction}

@@ -375,6 +375,17 @@ def route_pieces(lines, parts, step: float, oneway=None) -> list:
   return pieces
 
 
+def route_traffic(line, places, count: int, step: float, traffic) -> list:
+  """[(first row, last row, level)] of a route line's rows (resample) end to end, by how the route drives: places, where
+  the line's points are along the whole route; traffic, ((where it ends there, level), ...)."""
+  along = np.concatenate(([0.0], np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))))
+  middle = np.interp((np.arange(count - 1) + 0.5) * step, along, places)
+  which = np.minimum(np.searchsorted([end for end, _ in traffic], middle), len(traffic) - 1)
+  levels = np.array([level for _, level in traffic])[which]
+  ends = np.append(np.flatnonzero(np.diff(levels)) + 1, count - 1).tolist()
+  return [(first, last, int(levels[first])) for first, last in zip([0, *ends], ends, strict=False)]
+
+
 def route_offset_at_car(lines) -> float | None:
   """Sideways meters (car frame, right positive) of the route where it passes the car heading the car's way, or None.
 

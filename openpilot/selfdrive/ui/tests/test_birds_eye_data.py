@@ -674,6 +674,48 @@ def test_route_remains_visible_on_the_road_and_dashes_without_alignment():
   assert view._route_approximate
 
 
+def test_the_route_shows_how_it_drives_and_marks_what_is_not_known():
+  from dataclasses import replace
+  from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber
+  from openpilot.starpilot.navigation import traffic
+  from openpilot.starpilot.ui import birds_eye_map as bm
+  view, _ = _nav_view()
+  line = np.array([[-20.0, 0.0], [30.0, 0.0], [90.0, 0.0]])
+  anchor = bm.Anchor(0.0, 0.0, 1.0, ((bm.LINK, line),), bm.segments_of([(bm.LINK, line)]), places=(np.array([4.0, 5.0, 6.0]),))
+  view._map_locked = True
+  plain = _nav(70.0)
+
+  def drawn(drives):
+    view.navigation = replace(plain, traffic=drives)
+    out = []
+    for op in view._route_ops(view.scene, anchor, (0.0, 0.0, 0.0), 0.0, 0.0, 100.0):
+      x = _op_points(op)[:, 0]
+      out.append(((op[3].r, op[3].g, op[3].b), round(float(x.min())), round(float(x.max()))))
+    return out
+  levels = ((4.6, traffic.CLEAR), (5.0, traffic.UNKNOWN), (5.5, traffic.SLOW), (9.0, traffic.JAM))
+  got = drawn(levels)
+  assert [rgb for rgb, _, _ in got] == [ber.TRAFFIC_RGB[level] for _, level in levels]
+  assert len({rgb for rgb, _, _ in got}) == 4
+  assert [x for _, _, x in got] == [10, 30, 60, 90] and [x for _, x, _ in got][1:] == [10, 30, 60], 'without a gap or an overlap'
+  whole, = drawn(())
+  assert whole[0] == ber.GPU_ROUTE_RGB, 'a route that says nothing about traffic looks as it did'
+  assert drawn(((9.0, traffic.JAM),)) == [(ber.TRAFFIC_RGB[traffic.JAM], *whole[1:])], 'and nothing stays of the colors before'
+  view._map_locked = False
+  approximate = drawn(levels)
+  assert view._route_approximate and len({rgb for rgb, _, _ in approximate}) == 1, 'a route that may be on another road shows none'
+
+
+def test_a_cut_route_knows_where_it_is_in_the_whole_one():
+  from openpilot.starpilot.navigation.road_tiles import world_xy
+  from openpilot.starpilot.ui import birds_eye_map as bm
+  route = tuple((36.0 + i * 0.01, -115.0) for i in range(5))  # 1.1 km apart
+  anchor = bm.route_anchor(route, *world_xy(36.015, -115.0))
+  (_, line), = anchor.lines
+  places, = anchor.places
+  assert len(places) == len(line) and places[1:-1].tolist() == [1.0, 2.0]
+  assert places[[0, -1]] == pytest.approx([0.15, 2.85], abs=0.01), '1.5 km either side of a point between the second and the third'
+
+
 def test_exit_sign_uses_navigation_range_and_accepts_unnumbered_off_ramps(monkeypatch):
   from dataclasses import replace
   from openpilot.selfdrive.ui.onroad import birds_eye_renderer as ber

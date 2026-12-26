@@ -222,3 +222,21 @@ def test_new_tiles_are_pasted_a_few_per_frame(fake):
   textures = {TileKey(2, x, 0): np.full((4, 4, 4), 255, np.uint8) for x in range(3)}
   assert composer.paste(request, textures, 4.0, 2, 0.0) == (3, False) and len(composer.pasted) == 1
   assert composer.paste(request, textures, 4.0, 2) == (3, True) and len(composer.pasted) == 3
+
+
+def test_traffic_is_drawn_over_the_route_and_goes_with_it(fake):
+  pytest.importorskip("cv2")
+  composer = cpu.CpuMap((0, 0, 0, 0))
+  composer.build(512, [])
+  overlay = overlay_at((10.0, 20.0))
+
+  def red(traffic):
+    line = np.array([[256.0, 256.0], [256.0, 100.0]])
+    overlay._software_route = lambda: (line, np.array([0, 2]), 1.0)
+    overlay._software_traffic = traffic
+    composer.draw(overlay, NS(x=0, y=0, width=200, height=150), 1.0, 0.0)
+    r, g, b = (composer._route[..., i].astype(int) for i in range(3))
+    return int(((r > 200) & (g < 90) & (b < 90)).sum())
+  assert red([]) == 0
+  assert red([((232, 58, 58, 255), np.array([[256.0, 220.0], [256.0, 190.0]]), np.array([0, 2]))]) > 60
+  assert red([]) == 0

@@ -676,6 +676,60 @@ def test_cached_map_route_expires_without_a_new_navigation_message(monkeypatch):
   assert feed.read(sm).route == tuple(points)
 
 
+def test_traffic_goes_with_its_route(monkeypatch):
+  from openpilot.starpilot.navigation import traffic
+  from openpilot.starpilot.ui.onroad_map import MapFeed
+  clock = [100.0]
+  monkeypatch.setattr(time, 'monotonic', lambda: clock[0])
+  monkeypatch.setattr(time, 'monotonic_ns', lambda: int(clock[0] * 1e9))
+  sm = FakeNavigationMaster()
+  acquisition = Mock(since=clock[0])
+  acquisition.satellites.return_value = None
+  feed = MapFeed(sm, acquisition=acquisition)
+  points = [(36.0, -115.0), (36.1, -115.1)]
+  sm.put_route(1, points)
+  assert feed.read(sm).traffic == ()
+  sm.put_route(2, points)
+  sm['starpilotNavigation'].navigation.traffic = [NS(end=1.0, level=NS(raw=traffic.JAM))]
+  route = feed.read(sm)
+  assert route.traffic == ((1.0, traffic.JAM),) and route.route == tuple(points)
+  clock[0] += 3.1
+  assert feed.read(sm).traffic == ()
+
+
+def test_only_the_traffic_ahead_of_the_car_is_drawn():
+  from openpilot.starpilot.navigation import traffic
+  from openpilot.starpilot.ui.onroad_map import TRAFFIC_CORE, split_route, traffic_stretches
+  route = np.array([[0., 0.], [10., 0.], [10., 10.], [20., 10.]])
+  _, ahead = split_route(route, (5., 1.))
+  drives = ((0.75, traffic.JAM), (1.5, traffic.CLEAR), (2.5, traffic.SLOW), (3., traffic.UNKNOWN))
+  jam, slow, unknown = traffic_stretches(route, ahead, drives)
+  assert [color for color, _ in (jam, slow, unknown)] == [TRAFFIC_CORE[level] for level in (traffic.JAM, traffic.SLOW, traffic.UNKNOWN)]
+  np.testing.assert_allclose(jam[1], [[5., 0.], [7.5, 0.]])
+  np.testing.assert_allclose(slow[1], [[10., 5.], [10., 10.], [15., 10.]])
+  np.testing.assert_allclose(unknown[1], [[15., 10.], [20., 10.]])
+  assert traffic_stretches(route, split_route(route, (20., 10.))[1], drives) == []
+  assert traffic_stretches(route, ahead, ()) == [] and traffic_stretches(None, None, drives) == []
+
+
+def test_new_traffic_is_drawn_on_the_same_route(tmp_path, monkeypatch):
+  from openpilot.starpilot.navigation import traffic
+  from openpilot.starpilot.ui.onroad_map import TRAFFIC_CORE, premultiplied
+  overlay, route, _ = guidance_overlay(tmp_path, monkeypatch, [100.0])
+
+  def colors(drives):
+    overlay._route(route, drives)
+    overlay._compose_layer(400, 300, True)
+    return [(c.r, c.g, c.b, c.a) for c, _ in overlay._route_layers]
+  try:
+    plain = colors(())
+    jam = premultiplied(TRAFFIC_CORE[traffic.JAM])
+    assert colors(((399., traffic.JAM),)) == [*plain, (jam.r, jam.g, jam.b, jam.a)]
+    assert colors(((399., traffic.CLEAR),)) == plain, 'a jam that cleared leaves nothing'
+  finally:
+    overlay.close()
+
+
 def guidance_overlay(tmp_path, monkeypatch, clock):
   from openpilot.starpilot.ui import onroad_map
   overlay = MapOverlay(tmp_path, clock=lambda: clock[0])

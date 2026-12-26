@@ -39,6 +39,7 @@ from openpilot.selfdrive.ui.onroad import birds_eye_math as bem
 from openpilot.selfdrive.ui.onroad import birds_eye_worker as bew
 from openpilot.selfdrive.ui.onroad.birds_eye_lanes import LaneGuide
 from openpilot.selfdrive.ui.onroad.birds_eye_objects import LeadCourses, ObjectLayer, cross_streets
+from openpilot.starpilot.navigation import traffic
 from openpilot.starpilot.render_objects.classes import HYDRANT, STOP_SIGN as CAMERA_STOP, TRAFFIC_LIGHT, VEHICLE
 from openpilot.selfdrive.ui.onroad.birds_eye_worker import MAP_CELL, MAP_DECK_KEY, MAP_DECK_LEVELS, MAP_EDGE_KEY, \
   MAP_TUNNEL_KEY, key_order, line_keys
@@ -440,6 +441,7 @@ GPU_ROUTE_RGB, GPU_ROUTE_CASING = (130, 185, 255), (80, 130, 215)
 GPU_ROUTE_CASING_WIDTH = 0.35                 # m of darker casing either side
 GPU_PATH_ALPHA = 0.8                          # the path, toned down: the map is the context, the path a guide on it
 ROAD_NAME_ALPHA = 200
+TRAFFIC_RGB = {traffic.UNKNOWN: (136, 152, 176), traffic.CLEAR: GPU_ROUTE_RGB, traffic.SLOW: (255, 128, 44), traffic.JAM: (232, 58, 58)}
 STREET_LABEL_MAX = 3            # cross streets named on the map at once, nearest first
 STREET_LABEL_RECHECK_S = 0.5    # s: which streets are named is worked out again this often; positions follow every frame
 STREET_LABEL_NEAR = 4.0         # m ahead of the car where labels start
@@ -1679,6 +1681,7 @@ class BirdsEyeRenderer(Widget):
     self._route_jobs: bew.LatestJob | None = None
     self._route_lock = 0.0          # m: the route shifted sideways near the car onto the car's lane
     self._route_lock_at: float | None = None
+    self._route_drives: tuple = (None, (), [])  # (the pieces of _route_dense, the traffic, _route_traffic's answer)
     self.parent_clip: rl.Rectangle | None = None
     self.clock = time.monotonic
     self.clock_ns = time.monotonic_ns  # the logMonoTime clock lane-centering freshness is judged against
@@ -4001,10 +4004,24 @@ class BirdsEyeRenderer(Widget):
     return bew.match_route(lines, parts)
 
   def _route_ops(self, scene, anchor, pose, lateral: float, turn: float, x_max: float, tiles=()) -> list:
-    """Blue route shoulders around the model path; dashed amber when GPS placement is approximate."""
+    """Route shoulders around the model path: blue, or in the colors of its traffic; dashed amber when GPS placement is approximate."""
     from openpilot.starpilot.ui.birds_eye_map import to_car
     key = (id(anchor), tuple(id(tile) for tile, _ in tiles))
     if self._route_dense[0] != key:
+  def _route_traffic(self) -> list:
+    """[(first row, last row, RGB), ...] of each piece of the route by how it drives, worked out once."""
+    _, pieces, anchor = self._route_dense
+    held, now = self._route_drives, getattr(self.navigation, 'traffic', ())
+    if held[0] is not pieces or held[1] is not now:
+      places = getattr(anchor, 'places', ())
+      if now and len(places) == len(pieces):
+        runs = [[(first, last, TRAFFIC_RGB[level]) for first, last, level in bew.route_traffic(line, at, len(points), ROUTE_STEP, now)]
+                for (_, line), at, (points, _) in zip(anchor.lines, places, pieces, strict=True)]
+      else:
+        runs = [[(0, len(points) - 1, GPU_ROUTE_RGB)] for points, _ in pieces]
+      held = self._route_drives = pieces, now, runs
+    return held[2]
+
       lines = tuple(np.asarray(line, dtype=np.float64) for _, line in anchor.lines if len(line) >= 2)
       if not any(len(tile.segments) for tile, _ in tiles):
         self._route_dense = key, bew.route_pieces(lines, (), ROUTE_STEP), anchor
@@ -4053,18 +4070,21 @@ class BirdsEyeRenderer(Widget):
       if self._maneuver_pin is not None and self._maneuver_pin[0] is anchor:
         self._turn_position = to_car(self._maneuver_pin[1], *pose, lateral, turn)
     aligned = self._map_locked and any(np.any((np.abs(car[:, 0]) < 4) & (np.abs(car[:, 1]) < 6)) for car, _ in placed)
-    rgb = GPU_ROUTE_RGB if aligned else (245, 185, 91)
-    rgba = _rgba(rgb, 200 * self.opacity)
     ops = []
-    for car, dash in placed:
+    for (car, dash), drives in zip(placed, self._route_traffic(), strict=True):
       shown = (car[:, 0] > -MAP_BEHIND) & (car[:, 0] < x_max)
       if not aligned:
         shown &= dash
       for lo, hi in bem.valid_runs(shown):
         if hi - lo >= 2:
-          ops.append(_strip(bem.strip_points(*_ribbon(car[lo:hi], 1.35)), rgba))
+          left, right = _ribbon(car[lo:hi], 1.35)
+          for first, last, rgb in drives:
+            first, last = max(first - lo, 0), min(last + 1 - lo, hi - lo)
+            if last - first >= 2:
+              ops.append(_strip(bem.strip_points(left[first:last], right[first:last]), _rgba(rgb, 200 * self.opacity)))
     self._route_approximate = bool(ops) and not aligned
     return ops
+        drives = [(0, len(car) - 1, (245, 185, 91))]
 
   def _near_segments(self, anchor, pose) -> np.ndarray:
     """A tile's segments within MAP_NEAR of the car, re-selected only after it moves MAP_NEAR_STEP."""

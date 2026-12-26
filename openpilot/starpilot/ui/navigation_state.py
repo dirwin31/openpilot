@@ -28,11 +28,13 @@ class NavigationDisplay:
   cue: str = ''
   exit: str = ''                                   # the highway exit number in the instruction, or ''
   route: tuple = field(default=(), compare=False)  # ((latitude, longitude), ...) of the whole route
+  traffic: tuple = field(default=(), compare=False)  # how it drives, end to end: ((end, UNKNOWN to JAM), ...), in its points
   waiting: bool = False
   reminder: bool = False
 
 
 _route_cache: tuple = ((), ())
+_traffic_cache: tuple = ()
 
 
 def route_points(coordinates) -> tuple:
@@ -49,6 +51,15 @@ def route_points(coordinates) -> tuple:
     return _route_cache[1]
   except (AttributeError, TypeError, IndexError):
     return ()
+
+
+def route_traffic(found) -> tuple:
+  """A message's traffic as NavigationDisplay has it, the same tuple for as long as it stays the same."""
+  global _traffic_cache
+  traffic = tuple((run.end, run.level.raw) for run in found)
+  if traffic != _traffic_cache:
+    _traffic_cache = traffic
+  return _traffic_cache
 
 
 def exit_number(text: str, maneuver_type: str) -> str:
@@ -111,7 +122,8 @@ def navigation_display(message, *, now_ns: int, drive_id: int, v_ego: float | No
                              () if arrived else lanes,
                              not phone or message.distanceKnown, not phone or message.totalsKnown,
                              exit='' if arrived else exit_number(text, instruction.maneuverType),
-                             route=() if arrived else route_points(message.route))
+                             route=() if arrived else route_points(message.route),
+                             traffic=() if arrived else route_traffic(getattr(message, 'traffic', ())))
   except (AttributeError, TypeError, ValueError, OverflowError):
     return None
 

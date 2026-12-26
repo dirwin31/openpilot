@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 
+from openpilot.starpilot.navigation import traffic
 from openpilot.starpilot.navigation.owner import ValidationError, response_json
 
 EARTH_RADIUS = 6371007.2
@@ -165,12 +166,27 @@ class NavigationRoute:
         min_y, max_y = min(ys), max(ys)
         blocks.append((i, min(i + 64, len(self.points) - 1), min(xs), max(xs), min_y, max_y, max(abs(min_y), abs(max_y))))
       self._blocks = tuple(blocks)
-      self._preview = [{'longitude': self.points[i][0], 'latitude': self.points[i][1]} for i in simplify(self.points)]
+      kept = simplify(self.points)
+      self._preview = [{'longitude': self.points[i][0], 'latitude': self.points[i][1]} for i in kept]
     except (KeyError, TypeError, IndexError, AttributeError):
       raise ValidationError('The map service returned an incomplete route') from None
+    self._along = np.asarray(self.cumulative)
+    self._places = np.interp(self._along, self._along[kept], np.arange(len(kept)))
+    levels = traffic.leg_levels(data['legs'][0], len(self.points))
+    self.traffic = [] if levels is None else traffic.runs(levels, self._along, self._places)
+    self.traffic_ns = 0  # when that was so
 
   def preview(self) -> list[dict]:
     return self._preview
+
+  def renewed_traffic(self, points, levels, remaining: float) -> list[dict] | None:
+    """The route's traffic by a newer answer, None when that goes another way than the route's remaining meters."""
+    levels, same = traffic.carried(self.points, points, levels)
+    start = self._along[-1] * (1. - remaining / max(self.steps[-1].end, 1.))
+    ahead = np.diff(np.clip(self._along, start, start + traffic.SAME_AHEAD_M))
+    if ahead[same].sum() < traffic.SAME_SHARE * ahead.sum():
+      return None
+    return traffic.runs(levels, self._along, self._places)
 
   def progress(self, position, speed: float | None, bearing: float | None = None) -> Progress:
     px, py = float(position[0]), float(position[1])
@@ -240,9 +256,28 @@ class MapboxRouteEngine:
             exclusions: tuple[str, ...] = ()) -> NavigationRoute:
     if self.budget is not None:
       self.budget.spend(enforce=False)  # upstream routing: counted for Setup, never refused
+    rows = self._ask(token, position, destination, bearing, exclusions, steps='true', banner_instructions='true', alternatives='true')
+    routes = [NavigationRoute(row) for row in rows[:3]]
+    routes[0].alternatives = routes
+    return routes[0]
+
+  def traffic(self, token: str, position, destination: dict, bearing: float | None, exclusions: tuple[str, ...],
+              route: NavigationRoute, remaining: float) -> list[dict] | None:
+    """How the rest of a route drives by now, None when that can't be told. Never past the free allowance."""
+    if self.budget is not None:
+      self.budget.spend()
+    row = self._ask(token, position, destination, bearing, exclusions)[0]
+    try:
+      points = [point(value) for value in row['geometry']['coordinates']]
+      levels = traffic.leg_levels(row['legs'][0], len(points))
+    except (KeyError, TypeError, IndexError):
+      raise ValidationError('The map service returned an incomplete route') from None
+    return None if levels is None else route.renewed_traffic(points, levels, remaining)
+
+  def _ask(self, token: str, position, destination: dict, bearing: float | None, exclusions: tuple[str, ...], **more) -> list[dict]:
     url = ('https://api.mapbox.com/directions/v5/mapbox/driving-traffic/' +
            f'{position[0]},{position[1]};{destination["longitude"]},{destination["latitude"]}')
-    params = {'access_token': token, 'geometries': 'geojson', 'steps': 'true', 'overview': 'full', 'banner_instructions': 'true', 'alternatives': 'true'}
+    params = {'access_token': token, 'geometries': 'geojson', 'overview': 'full', 'annotations': 'congestion', **more}
     if exclusions:
       params['exclude'] = ','.join(exclusions)
     if bearing is not None:
@@ -250,6 +285,4 @@ class MapboxRouteEngine:
     data = response_json(self.session, url, params)
     if data.get('code') != 'Ok' or not data.get('routes'):
       raise ValidationError('No driving route was found')
-    routes = [NavigationRoute(row) for row in data['routes'][:3]]
-    routes[0].alternatives = routes
-    return routes[0]
+    return data['routes']

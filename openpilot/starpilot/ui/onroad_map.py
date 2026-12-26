@@ -30,6 +30,7 @@ from openpilot.starpilot.ui.raylib import draw_triangle_strip, rl
 
 from openpilot.starpilot.gps.acquisition import GpsAcquisition, acquisition_progress
 from openpilot.starpilot.gps.source import GPS_MAX_AGE_NS, PHONE_MAX_AGE_NS
+from openpilot.starpilot.navigation import traffic
 from openpilot.starpilot.navigation.road_tiles import (
   DATA_ZOOM, EXTENT, LINK, MAJOR, MINOR, MOTORWAY, STREET, RoadTile, TileFormatError, TileKey, decode_road_tile,
   encode_road_tile, lat_lon, meters_per_tile, world_xy,
@@ -100,6 +101,7 @@ ROUTE_GLOW = (150, 110, 255, 90)
 ROUTE_CORE = (178, 150, 255, 255)
 ROUTE_DONE = (118, 104, 150, 200)
 GLASS = (8, 12, 20, 132)
+TRAFFIC_CORE = {traffic.UNKNOWN: (150, 150, 168, 255), traffic.SLOW: (255, 128, 44, 255), traffic.JAM: (232, 58, 58, 255)}
 SOURCE_LABELS = {"comma": "Comma GPS", "car": "Car GPS", "phone": "Phone GPS"}
 REFERENCE_M_PER_PX = 1.4
 
@@ -305,6 +307,22 @@ def route_polylines(route, request: CanvasRequest, latitude: float) -> tuple[np.
 
 def visible_runs(points: np.ndarray, bounds: tuple[float, float, float, float]) -> tuple[np.ndarray, np.ndarray]:
   """The polyline's stretches whose segments can touch ``bounds``, as (points, offsets) for line_strip.
+def traffic_stretches(route, ahead, drives) -> list[tuple[tuple[int, int, int, int], np.ndarray]]:
+  """(color, world points) of the route ahead (split_route) wherever it isn't known to be clear. drives: NavigationDisplay.traffic."""
+  if route is None or ahead is None or not drives:
+    return []
+  driven = len(route) - len(ahead)
+  length = math.hypot(*(route[driven + 1] - route[driven]))
+  start = driven + (math.hypot(*(ahead[0] - route[driven])) / length if length > 0 else 0.0)
+  out = []
+  for end, level in drives:
+    if level in TRAFFIC_CORE and end > start:
+      at = np.concatenate(([start], np.arange(math.floor(start) + 1, math.ceil(end)), [end]))
+      out.append((TRAFFIC_CORE[level], np.column_stack([np.interp(at, np.arange(len(route)), axis) for axis in route.T])))
+    start = max(start, end)
+  return out
+
+
 
   A stretch is broken only where a whole segment lies outside, so seams never show inside the bounds.
   """
@@ -423,6 +441,7 @@ class MapInput:
   road_name: str = ''                               # the road the car is on, from the map data
 
 
+  traffic: tuple = ()                               # how the route drives: NavigationDisplay.traffic
 class TileReader:
   """Road tiles from disk, decoded on a worker thread; the render thread only reads the cache."""
 
@@ -573,6 +592,7 @@ class MapOverlay:
     self._software_route_points: tuple | None = None
     self._shader: rl.Shader | None = None
     self._uniforms: dict[str, int] = {}
+    self._software_traffic: list = []            # [(color, points, run offsets)] drawn over it
     self._uniform_values = (rl.Vector2(), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32), np.zeros(1, dtype=np.float32))
     self._pending_at = -math.inf
     self.has_roads = False
@@ -585,6 +605,7 @@ class MapOverlay:
     self._route_key: tuple | None = None
     self._route_world: np.ndarray | None = None
     self._route_lengths: np.ndarray | None = None
+    self._traffic: tuple = ()
     self._route_last_shown: float | None = None   # clock time the route was last available this navigation session
     self._starting_since: float | None = None     # clock time "Starting navigation" went up
     self._generation_built = -1
@@ -684,7 +705,10 @@ class MapOverlay:
     if not name or now - self._name_since >= NAME_HOLD_S:
       self._name = name
 
-  def _route(self, route: tuple[tuple[float, float], ...]) -> None:
+  def _route(self, route: tuple[tuple[float, float], ...], traffic: tuple = ()) -> None:
+    if traffic is not self._traffic:
+      self._traffic = traffic
+      self._guidance_pixels_key = self._guidance_key = None
     if route is self._route_key:
       return                                                   # MapFeed hands back the same tuple until the route changes
     if route != self._route_key:
@@ -929,6 +953,9 @@ class MapOverlay:
       self._software_route_points = route_polylines(ahead, request, self._latitude)
       self._guidance_key = id(request)
       self._guidance_at = self._world
+      stretches = ((color, route_polylines(points, request, self._latitude))
+                   for color, points in traffic_stretches(self._route_world, ahead, self._traffic))
+      self._software_traffic = [(color, *lines[:2]) for color, lines in stretches if lines is not None]
     return self._software_route_points
 
   def _puck(self, x: float, y: float) -> None:
@@ -988,6 +1015,8 @@ class MapOverlay:
             self._route_layers = route_guidance(ahead, request, self._latitude)
             self._guidance_key = id(request)
             self._guidance_at = self._world
+            for color, points in traffic_stretches(self._route_world, ahead, self._traffic):
+              self._route_layers += [(premultiplied(color), strip) for _, strip in route_guidance(points, request, self._latitude)[1:]]
           rl.rl_push_matrix()
           try:
             rl.rl_translatef(anchor.x, anchor.y, 0)
@@ -1034,7 +1063,7 @@ class MapOverlay:
     if not self._ensure_targets(width, height, 0):
       return
     now = self.clock()
-    self._route(data.route)
+    self._route(data.route, data.traffic)
     self._advance(data, now)
     self._track_route(data, now)
     if self._world is not None:
@@ -1323,6 +1352,7 @@ class MapFeed:
     self._route: tuple[tuple[float, float], ...] = ()
     self._navigation_active = False
     self._destination = ''
+    self._traffic: tuple = ()
     self._maneuver_m: float | None = None
     self._road = ''
     self._road_at = -math.inf
@@ -1363,6 +1393,7 @@ class MapFeed:
     if navigation_sm is not None:
       # Decode only new navigation messages and retain the same route tuple
       # while its points are unchanged. GPS acquisition still advances each read.
+    drives: tuple = ()
       try:
         stamp = (navigation_sm.logMonoTime["starpilotNavigation"], navigation_sm.valid["starpilotNavigation"])
       except Exception:
@@ -1375,6 +1406,7 @@ class MapFeed:
           active = bool(nav is not None and nav.enabled and nav.destinationName)
           self._destination = nav.destinationName if active else ''
           self._route_valid_until = 0
+          from openpilot.starpilot.ui.navigation_state import route_traffic
           self._maneuver_m = None
           if (nav is not None and nav.enabled and nav.status in ("guiding", "arrived") and
               0 < nav.frameMonoTime <= now_ns <= nav.frameMonoTime + 3_000_000_000):
@@ -1382,13 +1414,15 @@ class MapFeed:
             route = tuple((point.latitude, point.longitude) for point in nav.route)
             self._maneuver_m = self._maneuver(nav)
         except Exception:
-          route = ()
+          route = drives = ()
         if route != self._route:
+            drives = route_traffic(getattr(nav, 'traffic', ()))
           self._route = route
         self._navigation_active = active
       if now_ns > self._route_valid_until:
-        self._route = ()
+        self._route = self._traffic = ()
         self._maneuver_m = None
+        self._traffic = drives
       route, active = self._route, self._navigation_active
     acquisition_elapsed = 0.0
     if not fresh:
@@ -1398,7 +1432,8 @@ class MapFeed:
     return MapInput(self._fix, route, active if navigation_requested is None else navigation_requested,
                     None if fresh else self._acquisition.satellites(now),
                     acquisition_elapsed, self._destination if destination is None else destination,
-                    self._source if self._fix is not None else '', self._maneuver_m if route else None, self._road_name(now))
+                    self._source if self._fix is not None else '', self._maneuver_m if route else None, self._road_name(now),
+                    self._traffic if route else ())
 
   @staticmethod
   def _maneuver(nav) -> float | None:
