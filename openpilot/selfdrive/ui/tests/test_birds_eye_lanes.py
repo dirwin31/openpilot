@@ -137,3 +137,10 @@ def test_another_lane_is_looked_at_anew():
   moved.lanes, moved.edges = ([line - 3.7 for line in lines] for lines in (moved.lanes, moved.edges))  # the same road, one lane over
   sides = _near_split(lambda t: _place(3, 4) if t < 2. else moved, seconds=2.2)
   assert sides[38] == 1 and sides[-1] == 0
+
+
+def test_an_exit_lane_that_opens_just_before_the_split_does_not_take_the_lane_beside_it():
+  # Three lanes, then a fourth opens on the right: only from there on is the split told (next_split). We stay in the third.
+  told = lambda t: (150. - 25. * t, 3, 1) if t >= 3. else None  # noqa: E731
+  sides = _near_split(lambda t: _place(2, 3 if t < 3. else 4), told=told, seconds=7.)
+  assert not any(sides[:60]) and sides[-1] == -1 and 1 not in sides

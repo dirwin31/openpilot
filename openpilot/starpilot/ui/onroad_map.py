@@ -1477,7 +1477,8 @@ class MapFeed:
 
 def next_split(out) -> tuple[float, int, int] | None:
   """(m to it, lanes that go left, lanes that go right) of the next junction ahead in mapdOut, if it is a one-way road that
-  parts in two and shares its lanes out between them (OpenStreetMap's lanes tags); None for any other or when that isn't known."""
+  parts in two and shares its lanes out between them (OpenStreetMap's lanes tags); None for any other, when that isn't known,
+  and while our road doesn't have all of those lanes yet: an exit lane often opens just before the split."""
   junction, ways = None, []
   for row in out.navigationBranches:
     here = row.junctionLatitude, row.junctionLongitude
@@ -1489,7 +1490,9 @@ def next_split(out) -> tuple[float, int, int] | None:
   if len(ways) != 2:
     return None
   (left_deg, left, before, distance), (right_deg, right, _, _) = sorted(ways)
-  if not left or not right or left + right != before or max(-left_deg, right_deg) > SPLIT_MAX_DEG or right_deg - left_deg < SPLIT_MIN_DEG:
+  if not left or not right or left + right != before or not out.oneWay or out.lanes != before:
+    return None
+  if max(-left_deg, right_deg) > SPLIT_MAX_DEG or right_deg - left_deg < SPLIT_MIN_DEG:
     return None
   return distance, left, right
 

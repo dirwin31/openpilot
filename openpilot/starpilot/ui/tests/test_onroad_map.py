@@ -1131,7 +1131,7 @@ def _branch(deg, lanes, before=4, *, at=(36.0, -115.0), distance=150.0):
 
 def test_a_split_is_told_only_where_the_lanes_add_up():
   from openpilot.starpilot.ui.onroad_map import next_split
-  split = lambda *rows: next_split(NS(navigationBranches=list(rows)))  # noqa: E731
+  split = lambda *rows, lanes=4, one_way=True: next_split(NS(navigationBranches=list(rows), lanes=lanes, oneWay=one_way))  # noqa: E731
   through, exit_ = _branch(0.0, 3), _branch(12.0, 1)
   assert split(through, exit_) == split(exit_, through) == (150.0, 3, 1)
   assert split(_branch(-12.0, 2), _branch(0.0, 2)) == (150.0, 2, 2)
@@ -1140,6 +1140,8 @@ def test_a_split_is_told_only_where_the_lanes_add_up():
   assert split(_branch(0.0, 0), exit_) is None and split(_branch(0.0, 3, 0), _branch(12.0, 1, 0)) is None, 'not known, or two-way'
   assert split(through, _branch(90.0, 1)) is None and split(through, _branch(1.0, 1)) is None, 'a turn, and no telling left from right'
   assert split(_branch(-15.0, 1), _branch(0.0, 2), exit_) is None, 'three ways'
+  assert split(through, exit_, lanes=3) is None, 'the exit lane opens further on: the right lane here is not the one that leaves'
+  assert split(through, exit_, lanes=0) is None and split(through, exit_, one_way=False) is None
   # A place with a single way on is no choice; the next one after the first choice doesn't count.
   before, after = {'at': (35.9, -115.0), 'distance': 60.0}, {'at': (36.1, -115.0), 'distance': 400.0}
   assert split(_branch(0.0, 4, **before), through, exit_, _branch(0.0, 2, 3, **after), _branch(9.0, 1, 3, **after)) == (150.0, 3, 1)
