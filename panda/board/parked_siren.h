@@ -1,7 +1,19 @@
 #pragma once
 
+// Heartbeat index is advisory only. Never change the engagement bit or permissions.
+static volatile bool idle_shutdown = false;
+static volatile bool idle_lateral = false;
+static volatile bool axes_withdrawn = false;
+static volatile uint8_t idle_ticks = 0U;
 static volatile bool parked_heartbeat = false;
 static volatile uint8_t park_ticks = 0U;
+
+// pandad can request NO_OUTPUT before the next timer IRQ. Snapshot the
+// already qualified idle state before the mode switch resets CAN state.
+static bool idle_at_power_loss(uint32_t ticks) {
+  return (idle_ticks == 3U) && (ticks <= 2U) && idle_lateral && !vehicle_moving &&
+         brake_pressed && !gas_pressed && !controls_allowed && (aol_host_axis_mask <= 1U) && !relay_malfunction;
+}
 
 // The host supplies decoded Park. Independently require healthy native RX,
 // a stationary braked vehicle and no authority for a full second at 8 Hz.

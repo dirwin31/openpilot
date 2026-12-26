@@ -156,6 +156,24 @@ class GmSascmWarning:
     return True
 
 
+def idle_aol_shutdown(sm, CS, car_ns: int, now_ns: int) -> bool:
+  # An offroad transition can invalidate AOL's native publication one frame
+  # before selfdrived exits. Require independent evidence of an idle shutdown.
+  if not (0 < car_ns <= now_ns <= car_ns + 100_000_000 and CS.canValid and not CS.canTimeout and
+          CS.brakePressed and not CS.gasPressed and
+          abs(CS.vEgo) < 0.44704 and abs(CS.vEgoRaw) < 0.44704):
+    return False
+  for name in ('deviceState', 'pandaStates', 'carControl'):
+    if not (sm.valid[name] and sm.alive[name] and 0 <= now_ns - sm.logMonoTime[name] <= 200_000_000):
+      return False
+  control = sm['carControl']
+  pandas = sm['pandaStates']
+  return (not sm['deviceState'].started and not control.enabled and not control.latActive and not control.longActive and
+          len(pandas) > 0 and all(not p.ignitionLine and not p.ignitionCan and not p.controlsAllowed and
+                                  not p.heartbeatLost and not p.safetyRxChecksInvalid and not p.faults for p in pandas) and
+          0 < pandas[0].voltage < 6000)
+
+
 class SelfdriveD:
   def __init__(self, CP=None):
     self.params = Params()
@@ -1452,6 +1470,12 @@ class SelfdriveD:
       soft_disable_time = int(SOFT_DISABLE_TIME / DT_CTRL)
     alerts = self.events.create_alerts(self.state_machine.current_alert_types, [self.CP, CS, self.sm, self.is_metric,
                                                                                 soft_disable_time, pers])
+    # Keep the mismatch event, disable and any existing takeover warning.
+    # Don't start a new AOL-only takeover after the drive has ended.
+    if (EventName.controlsMismatch in self.events.names and self.aol_replay and not self.enabled and not self.active and
+        self.conditional_car_state_valid and idle_aol_shutdown(
+          self.sm, CS, self.aol_car_state_log_ns, self.aol_car_state_log_ns if REPLAY else time.monotonic_ns())):
+      alerts = [a for a in alerts if a.alert_type != 'controlsMismatch/immediateDisable']
     self._append_aol_steer_limit_alert(CS, alerts)
     if (getattr(self, 'aol_lag_takeover_alert', False) or getattr(self, 'aol_native_takeover_alert', False)) and \
        not self.events.contains(ET.IMMEDIATE_DISABLE):

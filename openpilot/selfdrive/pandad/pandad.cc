@@ -330,8 +330,24 @@ static bool parked_for_shutdown(cereal::CarState::Reader car, uint64_t timestamp
          wheels.getFl() == 0.0f && wheels.getFr() == 0.0f && wheels.getRl() == 0.0f && wheels.getRr() == 0.0f;
 }
 
+// Only describe idle output. The safety heartbeat and axis requests are unchanged.
+static uint16_t idle_shutdown_state(cereal::CarState::Reader car, cereal::CarControl::Reader control,
+                                    uint64_t car_ns, uint64_t control_ns, uint64_t now, uint8_t mask) {
+  if (!car.getCanValid() || car_ns == 0 || car_ns > now || now - car_ns > 100000000ULL ||
+      control_ns == 0 || control_ns > now || now - control_ns > 100000000ULL ||
+      control.getEnabled() || control.getLatActive() || control.getLongActive()) return 0;
+  if (mask == 0) {
+    return car.getGearShifter() == cereal::CarState::GearShifter::PARK ||
+           car.getGearShifter() == cereal::CarState::GearShifter::UNKNOWN ? 0 : 3;
+  }
+  constexpr float one_mph = 0.44704f;
+  return mask == 1 && car.getBrakePressed() && !car.getGasPressed() &&
+         car.getVEgo() > -one_mph && car.getVEgo() < one_mph &&
+         car.getVEgoRaw() > -one_mph && car.getVEgoRaw() < one_mph ? 2 : 0;
+}
+
 void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engaged, bool is_onroad,
-                         bool spoofing_started, bool parked, AolPandaStateSnapshot *snapshot = nullptr) {
+                         bool spoofing_started, uint16_t shutdown_state, AolPandaStateSnapshot *snapshot = nullptr) {
   if (snapshot) *snapshot = {};
   std::vector<std::string> connected_serials;
   for (Panda *p : pandas) {
@@ -369,7 +385,7 @@ void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engag
     }
 
     for (const auto &panda : pandas) {
-      panda->send_heartbeat(engaged, parked);
+      panda->send_heartbeat(engaged, shutdown_state);
     }
   }
 }
@@ -472,7 +488,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
   }
 
   RateKeeper rk("pandad", 100);
-  SubMaster sm({"selfdriveState", "deviceState", "carState", "aolAxisState", "aolIntentWire"});
+  SubMaster sm({"selfdriveState", "deviceState", "carState", "carControl", "aolAxisState", "aolIntentWire"});
   PubMaster pm({"can", "pandaStates", "peripheralState", "aolSafetyWire"});
   PandaSafety panda_safety(pandas);
   Panda *peripheral_panda = pandas[0];
@@ -557,7 +573,16 @@ void pandad_run(std::vector<Panda *> &pandas) {
       const bool parked = !engaged && is_onroad && !spoofing_started && sm.updated("carState") &&
                           sm.allAliveAndValid({"carState", "selfdriveState", "deviceState"}) &&
                           parked_for_shutdown(sm["carState"].getCarState(), sm["carState"].getLogMonoTime(), now_ns);
-      { process_panda_state(pandas, &pm, engaged, is_onroad, spoofing_started, parked, &inventory); }
+      uint16_t shutdown_state = parked ? 1 : 0;
+      if (!parked && aol_write_ok && is_onroad && !spoofing_started && !ordinary_engaged &&
+          axis_received && axis_input.qualified && axis_input.observed_ns <= now_ns && now_ns < axis_input.valid_until_ns &&
+          sm.updated("carState") && sm.updated("carControl") &&
+          sm.allAliveAndValid({"carState", "carControl", "selfdriveState", "deviceState"})) {
+        shutdown_state = idle_shutdown_state(sm["carState"].getCarState(), sm["carControl"].getCarControl(),
+                                             sm["carState"].getLogMonoTime(), sm["carControl"].getLogMonoTime(),
+                                             now_ns, plan.request_mask);
+      }
+      { process_panda_state(pandas, &pm, engaged, is_onroad, spoofing_started, shutdown_state, &inventory); }
       std::optional<aol_safety_health_t> aol_after;
       { aol_after = (aol_write_ok && panda_safety.aolOwner() == panda) ? panda->get_aol_safety_state() : std::nullopt; }
       if (aol_after && !panda_safety.aolStatusMatches(panda, *aol_after)) aol_after.reset();
