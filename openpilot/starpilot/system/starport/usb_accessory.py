@@ -44,6 +44,9 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+from openpilot.common.hardware import COMMA_HARDWARE, HARDWARE
+
 CONFIGFS_MOUNT = Path("/config")  # where /usr/comma/set_adb.sh mounts configfs when nothing has
 CONFIGFS_FALLBACK_MOUNT = Path("/sys/kernel/config")  # the kernel's own mount point, always present with configfs
 ADB_FUNCTION = "ffs.adb"
@@ -162,6 +165,14 @@ class UeventListener:
 
   def close(self) -> None:
     self.sock.close()
+
+
+def stop_port_draw(log: Callable[..., None]) -> None:
+  """Take no power from the car's USB port, which can brown out the comma; a reboot undoes it."""
+  if not COMMA_HARDWARE or HARDWARE.get_device_type() == "tici":
+    return
+  from jetlink.comma import root
+  log("usb_port_draw_off", ok=root.run("draw", "off", timeout=root.PORT_TIMEOUT))
 
 
 class AccessoryGadget:

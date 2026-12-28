@@ -82,6 +82,18 @@ EOF
   fi
 }
 
+# USB-C is only for data here: drawing power from it can brown out the comma.
+function stop_usb_c_draw {
+  [ "$(tr -d '\0' 2>/dev/null < /sys/firmware/devicetree/base/model)" != "comma tici" ] || return 0
+  local jetlink_root="$DIR/jetlink_repo/jetlink/comma/jetlink-root.sh"
+  if [ "$(cat /data/params/d/StarPortEnabled 2>/dev/null)" = 1 ] &&
+     grep -qs '"connection": "wired"' /data/starport/config.json; then
+    sudo -n bash "$jetlink_root" draw off
+  else
+    sudo -n bash "$jetlink_root" boot /data/params/d/JetlinkMode
+  fi
+}
+
 function update_is_ready {
   [ -f "$1" ] && [ ! -L "$1" ]
 }
@@ -175,6 +187,7 @@ function launch {
 
   # hardware specific init
   if [ -f /AGNOS ]; then
+    stop_usb_c_draw &
     agnos_init || return $?
     if ! "$DIR/scripts/install_boot_logo.sh"; then
       echo "StarPilot boot image update failed; continuing startup."

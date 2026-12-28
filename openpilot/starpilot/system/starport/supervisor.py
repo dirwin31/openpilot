@@ -1743,6 +1743,7 @@ class Supervisor:
     from openpilot.starpilot.system.starport import usb_accessory as usb
     ident = identity_store.load_identity()
     mode = self.config["usb_mode"]
+    usb.stop_port_draw(self.log)
     gadget = usb.AccessoryGadget(self.log)
     listener = usb.UeventListener()
     bridge = None
@@ -1889,10 +1890,12 @@ class Supervisor:
 
   def recover_usb(self) -> None:
     """At startup: undo a wired session a crash interrupted, so the car stops seeing a dead accessory
-    and ADB comes back if it is on. Nothing happens unless our gadget was left holding the USB port."""
+    and ADB comes back if it is on. Wired also stops drawing power from the port."""
     try:
       from openpilot.starpilot.system.starport import usb_accessory as usb
       usb.AccessoryGadget(self.log).recover()
+      if self.config["connection"] == "wired":
+        usb.stop_port_draw(self.log)
     except Exception as error:
       self.log("usb_recover_failed", error=str(error))
 

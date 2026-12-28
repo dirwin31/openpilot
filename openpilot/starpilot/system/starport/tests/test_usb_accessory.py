@@ -584,3 +584,83 @@ def test_usb_device_echo_log_preserves_session_log(tmp_path, capsys):
   assert original.recent[-1]["count"] == 3
   records = [json.loads(line) for path in tmp_path.glob("session-*.jsonl") for line in path.read_text().splitlines()]
   assert records == list(original.recent)
+
+
+@pytest.mark.parametrize("comma, device, ran", [(True, "mici", True), (True, "tizi", True), (True, "tici", False), (False, "mici", False)])
+@pytest.mark.parametrize("ok", [True, False])
+def test_port_draw_is_cut_on_supported_commas(monkeypatch, comma, device, ran, ok):
+  from jetlink.comma import root
+  run, log = Mock(return_value=ok), Mock()
+  monkeypatch.setattr(root, "run", run)
+  monkeypatch.setattr(usb, "COMMA_HARDWARE", comma)
+  monkeypatch.setattr(usb, "HARDWARE", Mock(get_device_type=lambda: device))
+  usb.stop_port_draw(log)
+  if ran:
+    run.assert_called_once_with("draw", "off", timeout=root.PORT_TIMEOUT)
+    log.assert_called_once_with("usb_port_draw_off", ok=ok)
+  else:
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("connection, cuts", [("wired", 1), ("wireless", 0)])
+def test_startup_cuts_port_draw_only_when_wired(monkeypatch, connection, cuts):
+  from openpilot.starpilot.system.starport import supervisor as supervisor_module
+  sup = supervisor_module.Supervisor.__new__(supervisor_module.Supervisor)
+  sup.log, sup.config = Mock(), {"connection": connection}
+  cut, gadget = Mock(), Mock()
+  monkeypatch.setattr(usb, "stop_port_draw", cut)
+  monkeypatch.setattr(usb, "AccessoryGadget", lambda log: gadget)
+  sup.recover_usb()
+  assert cut.call_count == cuts
+  gadget.recover.assert_called_once()
+
+
+def test_wired_attempt_cuts_port_draw_before_the_gadget(monkeypatch):
+  from openpilot.starpilot.system.starport import supervisor as supervisor_module
+  sup = supervisor_module.Supervisor.__new__(supervisor_module.Supervisor)
+  sup.log, sup.config = Mock(), {"usb_mode": "auto"}
+  order = Mock()
+  order.gadget.prepare.side_effect = RuntimeError("stop here")
+  monkeypatch.setattr(supervisor_module, "wired_blocker", lambda: "")
+  monkeypatch.setattr(supervisor_module.identity_store, "load_identity", lambda: None)
+  monkeypatch.setattr(usb, "stop_port_draw", order.cut)
+  monkeypatch.setattr(usb, "AccessoryGadget", lambda log: order.gadget)
+  monkeypatch.setattr(usb, "UeventListener", Mock)
+  with pytest.raises(RuntimeError, match="stop here"):
+    sup._attempt_usb()
+  assert [call[0] for call in order.mock_calls][:2] == ["cut", "gadget.prepare"]
+
+
+@pytest.mark.parametrize("model, enabled, connection, jetlink, cut", [
+  ("comma mici", "1", "wired", "0", True),
+  ("comma tizi", "1", "wired", None, True),
+  ("comma mici", "1", "wireless", "0", False),
+  ("comma mici", "0", "wired", "0", False),
+  ("comma mici", None, None, None, False),
+  ("comma mici", None, None, "1", True),
+  ("comma mici", "1", "wireless", "2", True),
+  ("comma tici", "1", "wired", "1", False),
+])
+def test_launcher_cuts_port_draw_from_boot(tmp_path, model, enabled, connection, jetlink, cut):
+  from openpilot.starpilot.system.starport import identity as identity_store
+  repo = Path(__file__).resolve().parents[5]
+  launcher = (repo / "launch_chffrplus.sh").read_text()
+  function = launcher[launcher.index("function stop_usb_c_draw {"):]
+  function = function[:function.index("\n}\n") + 3]
+  params, voter, starport = tmp_path / "params", tmp_path / "USB_ICL", tmp_path / "starport"
+  for directory in (params, voter):
+    directory.mkdir()
+  (tmp_path / "model").write_text(model + "\0")
+  for name, value in (("StarPortEnabled", enabled), ("JetlinkMode", jetlink)):
+    if value is not None:
+      (params / name).write_text(value)
+  if connection is not None:
+    identity_store.save_config({**identity_store.DEFAULT_CONFIG, "connection": connection}, starport / "config.json")
+  for source, target in (("/sys/firmware/devicetree/base/model", tmp_path / "model"), ("/data/params/d", params), ("/data/starport", starport)):
+    assert source in function
+    function = function.replace(source, str(target))
+  script = f'sudo() {{ shift; "$@"; }}\n{function}\nstop_usb_c_draw\n'
+  subprocess.run(["bash", "-c", script], env={**os.environ, "DIR": str(repo), "JETLINK_USB_ICL_VOTER": str(voter)}, check=True, timeout=10)
+  assert (voter / "force_active").exists() == cut
+  if cut:
+    assert (voter / "force_active").read_text().strip() == "1" and (voter / "force_val").read_text().strip() == "0"
