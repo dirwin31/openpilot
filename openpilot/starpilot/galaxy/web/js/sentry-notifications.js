@@ -13,6 +13,10 @@ const RELAY_CONFIRM = {
 export const alertTypes = [
   { key: "motion", label: "Motion & alarm notifications",
     description: "Notify when parked motion or an alarm is detected. Events and photos are still saved when off." },
+  { key: "approach", label: "Person approaching notifications",
+    description: "Notify when Enhanced Sentry sees a person coming closer. Events and video are still saved when off." },
+  { key: "linger", label: "Person lingering notifications",
+    description: "Notify when Enhanced Sentry sees a person staying near the car. Events and video are still saved when off." },
   { key: "battery", label: "Low battery notifications",
     description: "Notify before the car battery reaches the power cutoff. Low-battery events are still saved when off." },
 ]

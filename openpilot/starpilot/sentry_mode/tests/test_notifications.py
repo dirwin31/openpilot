@@ -458,8 +458,9 @@ def test_alert_toggles_mute_only_their_kind_and_cancel_pending_jobs(tmp_path):
                             transport=lambda *args: sent.append(args[3]['kind']) or 200)
   try:
     configure(owner, 'ntfy')
-    assert owner.snapshot()['alerts'] == {'motion': True, 'battery': True}
-    assert owner.action({'action': 'setAlert', 'alert': 'motion', 'enabled': False})['alerts'] == {'motion': False, 'battery': True}
+    assert owner.snapshot()['alerts'] == {'motion': True, 'approach': True, 'linger': True, 'battery': True}
+    muted = owner.action({'action': 'setAlert', 'alert': 'motion', 'enabled': False})
+    assert muted['alerts'] == {'motion': False, 'approach': True, 'linger': True, 'battery': True}
     events.extend([{'eventId': '1' * 32, 'kind': 'warning', 'wallTimeNs': int(101e9)},
                    {'eventId': '2' * 32, 'kind': 'battery', 'wallTimeNs': int(102e9), 'voltage': 120, 'cutoff': 118}])
     clock[0] = 103.
@@ -561,3 +562,30 @@ def test_visual_alert_reaches_a_relay_that_refuses_detail(tmp_path, monkeypatch)
     assert 'approaching' in posts[0]['detail'] and posts[1] == {k: v for k, v in posts[0].items() if k != 'detail'}
   finally:
     owner.close()
+
+
+def test_person_alerts_have_their_own_switches(tmp_path):
+  clock, sent, events = [100.], [], []
+  root = tmp_path / 'notifications'
+  owner = NotificationOwner(root, store(), clock=lambda: clock[0])
+  try:
+    configure(owner, 'ntfy')
+  finally:
+    owner.close()
+  path = root / 'state.json'
+  saved = json.loads(path.read_bytes())
+  saved['alerts'] = {'motion': {'enabled': False, 'since': 0}, 'battery': {'enabled': True, 'since': 0}}
+  path.write_text(json.dumps(saved))
+  owner = NotificationOwner(root, store(events), clock=lambda: clock[0], transport=lambda *args: sent.append(args[3].get('trigger')) or 200)
+  try:
+    assert owner.snapshot()['alerts'] == {'motion': False, 'approach': False, 'linger': False, 'battery': True}
+    assert owner.action({'action': 'setAlert', 'alert': 'approach', 'enabled': True})['alerts'] == {
+      'motion': False, 'approach': True, 'linger': False, 'battery': True}
+    for i, trigger in enumerate(('linger', 'approach', 'vehicle'), 1):
+      events.append({'eventId': str(i) * 32, 'kind': 'warning', 'trigger': trigger, 'wallTimeNs': int((100 + i) * 1e9)})
+    clock[0] = 105.
+    owner.tick()
+    assert sent == ['approach'] and owner.snapshot()['channels']['ntfy']['pending'] == 0
+  finally:
+    owner.close()
+  NotificationOwner(root, store()).close()

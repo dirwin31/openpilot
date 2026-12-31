@@ -26,7 +26,7 @@ from openpilot.starpilot.sentry_mode import web_push, relay_enrollment
 from openpilot.starpilot.sentry_mode.relay_config import DEFAULT_RELAY_URL
 
 CHANNELS = ('webPush', 'discord', 'webhook', 'ntfy', 'appPush')
-ALERT_TYPES = ('motion', 'battery')
+ALERT_TYPES = ('motion', 'approach', 'linger', 'battery')
 APP_PUSH_RELAY_URL = ''
 APP_IDS = ('com.starpilot.galaxy', 'link.firestar.companion', 'link.galaxy.bluetooth.natehuby76')
 MAX_STATE_BYTES = 1024 * 1024
@@ -191,7 +191,7 @@ class NotificationOwner:
       raise ValueError('Invalid notification state')
     if 'alerts' in state:
       alerts = state['alerts']
-      if type(alerts) is not dict or set(alerts) != set(ALERT_TYPES):
+      if type(alerts) is not dict or not {'motion', 'battery'} <= set(alerts) <= set(ALERT_TYPES):
         raise ValueError('Invalid notification alerts')
       for alert in alerts.values():
         if (type(alert) is not dict or set(alert) != {'enabled', 'since'} or type(alert['enabled']) is not bool or
@@ -279,7 +279,7 @@ class NotificationOwner:
       jobs = self.state['jobs']
       alerts = self.state.get('alerts', {})
       result = {'schemaVersion': 1, 'channels': {}, 'queueFull': self.state['queueFull'],
-                'alerts': {name: alerts.get(name, {'enabled': True})['enabled'] for name in ALERT_TYPES},
+                'alerts': {name: alerts.get(name, alerts.get('motion', {'enabled': True}))['enabled'] for name in ALERT_TYPES},
                 'subscriptionCount': len(self.state['subscriptions']),
                 'subscriptions': [{'id': sub['id']} for sub in self.state['subscriptions']],
                 'deliverySemantics': 'Retries may repeat delivery after an interrupted remote response.'}
@@ -436,9 +436,11 @@ class NotificationOwner:
         if set(payload) != {'action', 'alert', 'enabled'} or payload['alert'] not in ALERT_TYPES or type(payload['enabled']) is not bool:
           raise ValueError('Choose a notification alert type')
         alerts = self.state.setdefault('alerts', {name: {'enabled': True, 'since': 0} for name in ALERT_TYPES})
+        for name in ALERT_TYPES:
+          alerts.setdefault(name, dict(alerts['motion']))
         alerts[payload['alert']] = {'enabled': payload['enabled'], 'since': now}
         for job in self.state['jobs'].values():
-          if job['state'] in ('queued', 'sending') and not self._alert_allowed(job['kind'], job['created']):
+          if job['state'] in ('queued', 'sending') and not self._alert_allowed(job, job['created']):
             job['state'] = 'cancelled'
       elif action == 'test' and 'channel' not in payload:
         if set(payload) - {'action', 'target', 'id'} or payload.get('target', 'all') not in ('all', 'app'):
@@ -510,14 +512,17 @@ class NotificationOwner:
       photo = self.test_photos.get(event_id)
       return photo[1] if photo else None
 
-  def _alert_allowed(self, kind: str, created: float) -> bool:
-    if kind == 'test' or 'alerts' not in self.state:
+  def _alert_allowed(self, event: dict, created: float) -> bool:
+    if event['kind'] == 'test' or 'alerts' not in self.state:
       return True
-    alert = self.state['alerts']['battery' if kind == 'battery' else 'motion']
+    # Person alerts follow the motion switch until they have their own saved choice.
+    alerts = self.state['alerts']
+    name = 'battery' if event['kind'] == 'battery' else event['trigger'] if valid_trigger(event) else 'motion'
+    alert = alerts.get(name, alerts['motion'])
     return alert['enabled'] and created > alert['since']
 
   def _enqueue(self, event: dict, *, only: str | None = None, target_id: str | None = None) -> None:
-    if event.get('muted') or event['kind'] == 'selfie' or not self._alert_allowed(event['kind'], event['wallTimeNs'] / 1e9):
+    if event.get('muted') or event['kind'] == 'selfie' or not self._alert_allowed(event, event['wallTimeNs'] / 1e9):
       return
     now = self.clock()
     for name, cfg in self.state['channels'].items():
@@ -606,7 +611,7 @@ class NotificationOwner:
           continue
         if job['state'] not in ('queued', 'sending'):
           continue
-        if not self._alert_allowed(job['kind'], job['created']):
+        if not self._alert_allowed(job, job['created']):
           job['state'] = 'cancelled'
           continue
         cfg = self.state['channels'][job['channel']]
