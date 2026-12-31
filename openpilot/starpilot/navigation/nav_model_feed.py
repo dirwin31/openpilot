@@ -101,6 +101,9 @@ class ModelFeed:
   @classmethod
   def open(cls, params, model):
     try:
+      if enabled(params) and joins_jetlink(model):
+        from openpilot.cereal import messaging
+        return JetlinkFeed(messaging.sub_sock(ENDPOINT, conflate=True), messaging.pub_sock(APPLIED))
       npy = getattr(model, 'npy', {})
       if enabled(params) and 'nav_map' in npy and 'navigation' in npy:
         from openpilot.cereal import messaging
@@ -113,25 +116,103 @@ class ModelFeed:
     self.map_given = False
     if 'nav_map' not in getattr(model, 'npy', ()):
       return
+    now_ns = time.monotonic_ns() if now_ns is None else now_ns
+    image, vector = self.latest(now_ns)
+    inputs['nav_map'] = 0. if image is None else image
+    inputs['navigation'] = 0. if vector is None else vector
+    if image is not None:
+      desire[list(TURN_DESIRES)] = 0.
+      self.map_given = True
+    self.report(now_ns, image is not None, self.age_ms(now_ns) if image is not None else 0)
+
+  def latest(self, now_ns: int) -> tuple[np.ndarray | None, np.ndarray | None]:
     try:
       packet = self.sock.receive(non_blocking=True)
     except Exception:
       packet = None
     if packet is not None:
       self.packet = packet
-    now_ns = time.monotonic_ns() if now_ns is None else now_ns
-    image, vector = decode(self.packet, now_ns)
-    inputs['nav_map'] = 0. if image is None else image
-    inputs['navigation'] = 0. if vector is None else vector
-    if image is not None:
-      desire[list(TURN_DESIRES)] = 0.
-      self.map_given = True
+    return decode(self.packet, now_ns)
+
+  def age_ms(self, now_ns: int) -> int:
+    return (now_ns - HEADER.unpack_from(self.packet)[0]) // 1_000_000
+
+  def report(self, now_ns: int, given: bool, age_ms: int) -> None:
     if self.applied is not None:
       try:
-        age = (now_ns - HEADER.unpack_from(self.packet)[0]) // 1_000_000 if image is not None else 0
-        self.applied.send(APPLIED_HEADER.pack(now_ns, image is not None, min(max(age, 0), 65535)))
+        self.applied.send(APPLIED_HEADER.pack(now_ns, given, min(max(age_ms, 0), 65535)))
       except Exception:
         pass
+
+
+def joins_jetlink(model) -> bool:
+  """Whether this is the model that starts as the small one and hands over to Jetlink's."""
+  try:
+    from jetlink.openpilot.joining import JoiningModelState
+  except Exception:
+    return False
+  return isinstance(model, JoiningModelState)
+
+
+class JetlinkFeed(ModelFeed):
+  """The feed for a model on Jetlink, whose frame carries the navigation inputs (jetlink_nav_warp).
+
+  Which model runs a frame is settled inside run(), after fill(): it can hand over, or fall back to the small model,
+  which sees no map. So what a frame was given counts only once it ran, and the planner hears of it a frame later."""
+
+  def __init__(self, sock, applied=None):
+    super().__init__(sock, applied)
+    self.model = None
+    self.client = None
+    self.warp = None
+    self.usable = False
+    self.age = 0
+    self.had_map = False
+    self.reported = False
+
+  @property
+  def map_given(self) -> bool:
+    """Whether the outputs run() last returned came from a model that had the map."""
+    warp = getattr(self.model, 'warp', None)
+    if not callable(getattr(warp, 'give', None)):
+      return False
+    # a held frame returns the outputs of the one before it
+    if not getattr(self.model, 'held', False):
+      self._answered = warp.map_given
+    return self._answered
+
+  @map_given.setter
+  def map_given(self, value: bool) -> None:
+    self._answered = value
+
+  def fill(self, model, inputs: dict, desire: np.ndarray, now_ns: int | None = None) -> None:
+    now_ns = time.monotonic_ns() if now_ns is None else now_ns
+    given = self.map_given
+    if given or self.reported:
+      self.report(now_ns, given, self.age)
+    self.reported = given
+    self.model = model
+    warp = getattr(model, 'warp', None)
+    give = getattr(warp, 'give', None)
+    if not callable(give):  # the small model is driving, or Jetlink's has no navigation inputs
+      self.map_given = self.had_map = False
+      if self.warp is not None:  # it may not have sent what it was last given, and can come back at the next join
+        self.warp.give(None, None)
+        self.warp = None
+      return
+    self.warp = warp
+    client = getattr(model, 'client', None)
+    if client is None or client is not self.client:  # joined since the last frame
+      from openpilot.starpilot.models.jetlink_nav import server_runs_nav
+      self.client, self.usable = client, server_runs_nav()
+    image, vector = self.latest(now_ns) if self.usable else (None, None)
+    give(image, vector)
+    if image is not None:
+      self.age = self.age_ms(now_ns)
+    elif self.had_map:
+      # The model hears a turn desire as it begins, and with a map it does not hear it: begin it again without one.
+      desire[list(TURN_DESIRES)] = 0.
+    self.had_map = image is not None
 
 
 class PlanFeed:

@@ -63,6 +63,7 @@ def _adapter_class():
     IN_CONTROL_SERVICES = ("carControl", "selfdriveState")
     _aol = None
     _aol_since = 0.
+    _nav_warp = False
 
     def model_root(self):
       from openpilot.starpilot.models.manager import ROOT
@@ -103,13 +104,19 @@ def _adapter_class():
       # other runtime cannot load that pickle, so it sends the small model's own warp (jetlink_warp). A failure
       # raises, and Jetlink logs it and keeps the small model
       from openpilot.starpilot.models.runner import CatalogModelState
+      from openpilot.starpilot.models.jetlink_nav_warp import NavWarp, takes
       from openpilot.starpilot.models.runtime_bridge.runtime import selected_legacy
-      if selected_legacy():
+      self._nav_warp = takes(model_w, model_h)
+      if selected_legacy() and not self._nav_warp:
         return None
       if not isinstance(small, CatalogModelState):
         raise RuntimeError(f"the small model is a {type(small).__name__}, not a catalog model")
       from openpilot.starpilot.models.jetlink_warp import CatalogWarp
-      warp = CatalogWarp(small, (model_w, model_h))
+      if self._nav_warp:
+        from openpilot.starpilot.models.jetlink_nav_frame import CAMERA_SHAPE
+        warp = NavWarp(CatalogWarp(small, (CAMERA_SHAPE[3] * 2, CAMERA_SHAPE[2] * 2)))
+      else:
+        warp = CatalogWarp(small, (model_w, model_h))
       self.log.warning("jetlink: the link sends the small model's warp (%s, %d bytes a frame, %s)",
                        small.camera_warp_descriptor.output_shape, warp.output.nbytes, warp.sending)
       return warp
@@ -118,8 +125,9 @@ def _adapter_class():
       # The cameras as modeld pairs them, for Jetlink to warp and send each frame before camerad publishes it. Only
       # with a warp of the link's own (model_warp's None): off legacy9d it shares the small model's JIT, and a
       # hand-back can run that model while an early frame is still in it.
+      # Not for a navigation model either: its frame carries the route map modeld has when it runs.
       from openpilot.starpilot.models.runtime_bridge.runtime import selected_legacy
-      if not selected_legacy():
+      if self._nav_warp or not selected_legacy():
         return None
       from msgq.visionipc import VisionIpcClient
       from openpilot.cereal.visionipc import VisionStreamType
@@ -181,7 +189,21 @@ def _adapter_class():
   return StarPilotAdapter
 
 
+@functools.cache
+def _keep_nav_sizes() -> None:
+  """Once per process, and so on every drive and provisioning run: Jetlink may have replaced its index since the pick."""
+  try:
+    from openpilot.common.params import Params
+    from openpilot.starpilot.models import jetlink_nav
+    if jetlink_nav.picked(Params()) is not None:
+      from openpilot.starpilot.models.manager import ROOT
+      jetlink_nav.keep_sizes(ROOT)
+  except Exception:
+    _cloudlog().exception("jetlink: could not list the navigation model for Jetlink")
+
+
 def adapter():
+  _keep_nav_sizes()
   return _adapter_class()()
 
 

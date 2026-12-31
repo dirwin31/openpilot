@@ -93,11 +93,12 @@ def vision_slc_development(started: bool, params: Params, CP: car.CarParams) -> 
 
 
 def nav_model(started: bool, params: Params, CP: car.CarParams) -> bool:
-  if not started or not params.get_bool("ChestnutActive"):
+  if not started:
     return False
+  from openpilot.starpilot.models.jetlink_nav import picked
   from openpilot.starpilot.navigation.nav_model_feed import enabled
 
-  return enabled(params)
+  return (params.get_bool("ChestnutActive") or picked(params) is not None) and enabled(params)
 
 
 def galaxy_local(started: bool, params: Params, CP: car.CarParams) -> bool:

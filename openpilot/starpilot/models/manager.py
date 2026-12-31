@@ -29,7 +29,7 @@ from openpilot.starpilot.models.catalog import (
   ARTIFACT_ABI, BUNDLED_CURRENT, BY_ID, CATALOG_PATH, COMPILER_REVISION, DEFAULT_SMALL, DEFAULT_SMALL_SHA256,
   DEFAULT_SMALL_SIZE, GENERATION, MANIFEST_VERSION, RETIRED_CRUMBLY_SHA256, _document_identity, catalog_identities, model_entries,
 )
-from openpilot.starpilot.models import zerog_models
+from openpilot.starpilot.models import jetlink_nav, zerog_models
 
 RESOURCE_URL = "https://huggingface.co/buckets/StarPilot-Driving/StarPilot-Resources/resolve"
 from openpilot.common.hardware import PC
@@ -462,7 +462,8 @@ class ModelManager:
       job = read_json(self.root / ".download-job.json", 16384)
       if (job.get("schemaVersion") == 1 and isinstance(job.get("jobId"), str) and
           re.fullmatch(r"[0-9a-f]{32}", job["jobId"]) and job.get("state") in ("running", "completed", "failed", "interrupted") and
-          (job.get("model") == "" or job.get("model") in catalog(self.root)) and isinstance(job.get("progress"), str) and
+          (job.get("model") == "" or job.get("model") in catalog(self.root) or job.get("model") in jetlink_nav.ids()) and
+          isinstance(job.get("progress"), str) and
           type(job.get("downloadAll")) is bool and type(job.get("cancelRequested")) is bool and
           job.get("variant", "standard") in ("standard", "amd")):
         return job
@@ -670,7 +671,8 @@ class ModelManager:
       phase, model, error = "failed", detail.get("model", ""), str(detail.get("error", ""))[:300]
     else:
       return None
-    return {"phase": phase, "model": model if model in catalog(self.root) else "", "received": whole("received"), "total": whole("total"),
+    known = model in catalog(self.root) or model in jetlink_nav.ids()
+    return {"phase": phase, "model": model if known else "", "received": whole("received"), "total": whole("total"),
             "rate": rate, "index": whole("index"), "count": whole("count"), "error": error}
 
   def prepare_snapshot(self) -> tuple[bool, bool]:
@@ -699,7 +701,11 @@ class ModelManager:
       jetlink = owner.snapshot()
       # with Jetlink running the big model, Active Big is its choice: a model whose ONNX the catalog names
       jetlink_big = owner.chooses_big(jetlink)
-      listed = self.jetlink_catalog.models()
+      nav = self.nav_enabled()
+      nav_listed = self.jetlink_catalog.nav_models()
+      active_big, big_none = (jetlink_active_big(self.jetlink_catalog.models() + nav_listed, owner.pick()) if jetlink_big else
+                              (prefs["big"], "None — always use Active Small"))
+      listed = self.jetlink_catalog.models() + [m for m in nav_listed if nav or m["id"] == active_big]
       built = getattr(owner, "built_sha256", lambda: None)()
 
       def jetson(found):
@@ -707,10 +713,8 @@ class ModelManager:
                  "comma" if self.jetlink_catalog.on_comma(found["sha256"], found["size"]) else "download")
         return {"sha256": found["sha256"], "size": found["size"], "where": where}
 
-      active_big, big_none = (jetlink_active_big(listed, owner.pick()) if jetlink_big else
-                              (prefs["big"], "None — always use Active Small"))
       models = []
-      nav, packages = self.nav_enabled(), zerog_models.packages()
+      packages = zerog_models.packages()
       for mid, row in entries.items():
         if mid in NAV_MODELS and not nav and mid != prefs["big"]:
           continue
@@ -741,6 +745,7 @@ class ModelManager:
                   "userFavorite": m["id"] in prefs["userFavorites"],
                   "installed": False, "checking": False, "builtin": False, "requiresGpu": True, "gpuAvailable": gpu,
                   "small": False, "chestnut": False, "jetson": jetson(m), "jetsonOnly": True, "selectable": jetlink_big,
+                  "navAware": "nav" in m, "navInfo": NAV_INFO.get(m.get("nav"), ""), "navRecommended": m.get("nav") == NAV_RECOMMENDED,
                   "downloadAvailable": False, "deletable": False, "artifactSize": 0, "unavailableReason": ""} for m in listed]
       return {"schemaVersion": 1, "models": models, "activeSmallModel": prefs["small"], "activeBigModel": active_big,
               "jetlinkBig": jetlink_big, "bigNoneLabel": big_none, "laboratory": configuration(self.root),
@@ -769,6 +774,41 @@ class ModelManager:
     if not self._can_download():
       raise ModelDownloadOffroadError("Model downloads require confirmed offroad status")
 
+  def _start_job(self, action: str, payload: dict, variant: str) -> dict:
+    with state_lock(self.root):
+      self._require_download_allowed()
+      lock = (self.root / ".download.lock").open("a")
+      try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+      except BlockingIOError as error:
+        lock.close()
+        raise ModelError("Another model manager is downloading") from error
+      except OSError:
+        lock.close()
+        raise
+      self.cancelled.clear()
+      self.job_id = uuid.uuid4().hex
+      self.progress = "Refreshing catalog" if action == "refresh_manifest" else "Starting download"
+      self.downloading = payload.get("model", "")
+      self.download_all = action == "download_all"
+      try:
+        atomic_json(self.root / ".download-job.json", {
+          "schemaVersion": 1, "jobId": self.job_id, "state": "running", "model": self.downloading,
+          "progress": self.progress, "downloadAll": self.download_all, "cancelRequested": False, "variant": variant, "operation": action,
+        })
+      except BaseException:
+        lock.close()
+        raise
+    message = self.progress
+    self.worker = threading.Thread(target=self._work, args=(action, dict(payload), lock), daemon=True)
+    try:
+      self.worker.start()
+    except BaseException:
+      self.progress = "Model download could not start"
+      self._finish_job(lock, True)
+      raise
+    return {"message": message}
+
   def action(self, action: str, payload: dict) -> dict:
     if not isinstance(payload, dict):
       raise ModelError("Invalid model request")
@@ -795,7 +835,7 @@ class ModelManager:
       if action == "preferences":
         if not payload or set(payload) - {"userFavorites", "sortMode", "randomizer", "blacklistedModels"}:
           raise ModelError("Invalid model preferences")
-        jetson = {m["id"] for m in self.jetlink_catalog.models()}
+        jetson = {m["id"] for m in self.jetlink_catalog.models() + self.jetlink_catalog.nav_models()}
         for key in ("userFavorites", "blacklistedModels"):
           values = payload.get(key, [])
           known = model_entries(self.root).keys() | jetson if key == "userFavorites" else model_entries(self.root)
@@ -835,39 +875,7 @@ class ModelManager:
         if (action == "download" and catalog(self.root)[payload["model"]].get("uses_external_gpu", False) and
             not self.gpu_present() and not payload.get("allowGpuWithoutGpu")):
           raise ModelError("Connect Chestnut or choose to download for later")
-        with state_lock(self.root):
-          self._require_download_allowed()
-          lock = (self.root / ".download.lock").open("a")
-          try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-          except BlockingIOError as error:
-            lock.close()
-            raise ModelError("Another model manager is downloading") from error
-          except OSError:
-            lock.close()
-            raise
-          self.cancelled.clear()
-          self.job_id = uuid.uuid4().hex
-          self.progress = "Refreshing catalog" if action == "refresh_manifest" else "Starting download"
-          self.downloading = payload.get("model", "")
-          self.download_all = action == "download_all"
-          try:
-            atomic_json(self.root / ".download-job.json", {
-              "schemaVersion": 1, "jobId": self.job_id, "state": "running", "model": self.downloading,
-              "progress": self.progress, "downloadAll": self.download_all, "cancelRequested": False, "variant": variant, "operation": action,
-            })
-          except BaseException:
-            lock.close()
-            raise
-        message = self.progress
-        self.worker = threading.Thread(target=self._work, args=(action, dict(payload), lock), daemon=True)
-        try:
-          self.worker.start()
-        except BaseException:
-          self.progress = "Model download could not start"
-          self._finish_job(lock, True)
-          raise
-        return {"message": message}
+        return self._start_job(action, payload, variant)
       if action != "active":
         self._require_parked()
       if action == "active":
@@ -884,7 +892,17 @@ class ModelManager:
           raise ModelError(NAV_LOCKED)
         # Jetlink runs a model from its own list, so it needs no download here
         jetlink = profile == "big" and self.jetlink_owner().chooses_big()
-        listed = {m["id"]: m for m in self.jetlink_catalog.models()} if jetlink else {}
+        listed = {m["id"]: m for m in self.jetlink_catalog.models() + self.jetlink_catalog.nav_models()} if jetlink else {}
+        if "nav" in listed.get(mid, {}):
+          if not self.nav_enabled():
+            raise ModelError(NAV_LOCKED)
+          jetlink_nav.keep_sizes(self.root)
+          found = listed[mid]
+          # Only the comma can make it, and Jetlink deletes the comma's copy once the Jetson has built the model.
+          if (found["sha256"] != getattr(self.jetlink_owner(), "built_sha256", lambda: None)() and
+              not self.jetlink_catalog.on_comma(found["sha256"], found["size"])):
+            self._require_download_allowed()
+            return self._start_job("jetlink_nav", {"model": mid}, "standard")
         if mid != BUNDLED_CURRENT and not (profile == "big" and mid == ""):
           if jetlink and mid in listed:
             pass
@@ -943,7 +961,7 @@ class ModelManager:
       data, _ = fetch_index(opener=self.opener)
       if len(json.dumps(data, ensure_ascii=False).encode()) > MAX_INDEX:
         raise ValueError("Jetlink model index is too large")
-      save_if_changed(self.root / "jetlink" / "index.json", data, MAX_INDEX)
+      save_if_changed(self.root / "jetlink" / "index.json", jetlink_nav.with_sizes(data), MAX_INDEX)
     except (RegistryError, HTTPException, OSError, ValueError):
       logging.warning("Jetlink model index refresh failed", exc_info=True)
 
@@ -965,6 +983,10 @@ class ModelManager:
       self._require_download_allowed()
       self._check_cancelled()
       self._publish_job(detail={"phase": "catalog"})
+      if action == "jetlink_nav":
+        self._make_nav(payload["model"])
+        failed = False
+        return
       self._refresh()
       self._check_cancelled()
       entries = catalog(self.root)
@@ -1004,6 +1026,36 @@ class ModelManager:
       self.progress = str(error) or "Model download failed"
     finally:
       self._finish_job(lock, failed)
+
+  def _make_nav(self, mid: str) -> None:
+    """Download a navigation-aware model as Jetlink takes it, and choose it once it is on the comma for Jetlink to upload."""
+    found = next(m for m in self.jetlink_catalog.nav_models() if m["id"] == mid)
+    build = jetlink_nav.builds()[found["sha256"]]
+    detail = {"phase": "downloading", "model": mid, "index": 1, "count": 1, "received": 0, "total": build.size, "rate": 0}
+    self._publish_job(model=mid, detail=detail)
+    published = sampled = time.monotonic()
+    sampled_bytes, rate = 0, 0.0
+
+    def progress(received: int) -> None:
+      nonlocal published, sampled, sampled_bytes, rate
+      now = time.monotonic()
+      if now - published < 0.5:
+        return
+      instant = (received - sampled_bytes) / (now - sampled)
+      rate = instant if rate == 0 else rate * 0.7 + instant * 0.3
+      published, sampled, sampled_bytes = now, now, received
+      self._publish_job(progress=f"{build.name}: {received * 100 // build.size}%", detail={**detail, "received": received, "rate": int(rate)})
+
+    def check() -> None:
+      self._check_cancelled()
+      self._require_download_allowed()
+
+    jetlink_nav.make(build, self.root, self.opener, check, progress)
+    # Together: until it is the pick, Jetlink deletes the file as one it has no use for.
+    if not jetlink_nav.keep_sizes(self.root):
+      raise ModelError("Jetlink's model list isn't on the comma yet")
+    self.jetlink_owner().choose(build.sha256, build.name)
+    self.progress = f"{build.name} is ready for the Jetson"
 
   def _download(self, mid: str, entry: dict, variant: str = "standard") -> None:
     if "artifact_sha256" not in entry:

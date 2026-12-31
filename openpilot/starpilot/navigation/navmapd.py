@@ -12,6 +12,7 @@ import numpy as np
 from openpilot.selfdrive.navigation.renderer import MapRenderer
 from openpilot.selfdrive.navigation.route import RouteTracker, local_meters, nearest_segment
 from openpilot.starpilot.gps.source import GPS_SERVICES
+from openpilot.starpilot.models import jetlink_nav
 from openpilot.starpilot.models.receipt import read_receipt
 from openpilot.starpilot.navigation import nav_log, nav_model_feed as feed
 from openpilot.starpilot.navigation.drawn_route import DrawnRoute, move
@@ -101,9 +102,9 @@ def junctions_ahead(sm, now_ns: int):
   return sm['mapdOut'].navigationBranches
 
 
-def nav_model_loaded() -> bool:
+def nav_model_loaded(params=None) -> bool:
   load = read_receipt()
-  return load is not None and load.model_id in feed.NAV_MODELS
+  return (load is not None and load.model_id in feed.NAV_MODELS) or (params is not None and jetlink_nav.picked(params) is not None)
 
 
 def turn_ceilings(params):
@@ -149,6 +150,7 @@ def main():
     sock = messaging.pub_sock(feed.ENDPOINT)
     sm = messaging.SubMaster([*GPS_SERVICES, 'mapdOut'])
     seen = notes = recorder = None
+    params = Params()
     with suppress(Exception):
       seen = messaging.SubMaster(['starpilotNavigation', *LOG_SERVICES])
       notes = messaging.sub_sock(feed.APPLIED)
@@ -163,7 +165,7 @@ def main():
       sent = (False, False)
       try:
         if now_ns - checked >= MODEL_CHECK_NS:
-          wanted, checked = nav_model_loaded(), now_ns
+          wanted, checked = nav_model_loaded(params), now_ns
         if wanted and nav is not None and sm.valid['starpilotNavigation'] and sm.alive['starpilotNavigation']:
           began = time.monotonic()
           packet = maps.packet(nav, location(sm, now_ns), now_ns, junctions_ahead(sm, now_ns))
