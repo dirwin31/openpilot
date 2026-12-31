@@ -59,7 +59,7 @@ def test_partial_clip_starts_with_keyframe():
 
 class FakeNet:
   def setInput(self, image):
-    assert image.shape == (1, 1, 6, 61440)
+    assert image.shape == (1, 12, 192, 320)
 
   def forward(self, names):
     import numpy as np
@@ -88,15 +88,20 @@ def test_quiet_scene_periodic_scan_and_motion_wakeup():
 
 def test_person_head_and_duplicate_suppression():
   pytest.importorskip("cv2")
-  from openpilot.starpilot.sentry_mode.people import OUTPUTS, decode
+  import numpy as np
+  from openpilot.starpilot.sentry_mode.people import OUTPUTS, VEHICLES, decode
   heads = FakeNet().forward(OUTPUTS)
   for i in (0, 1):
     idx = (20 >> i) * (80 >> i) + (40 >> i)
-    heads[i][idx, 1] = 2
-    heads[i + 3][idx] = [4 >> i, 8 >> i, 4 >> i, 8 >> i]
+    heads[3*i][idx] = [0, 0, np.log(8 >> i), np.log(16 >> i)]
+    heads[3*i + 1][idx] = 4
+    heads[3*i + 2][idx, 0] = 4 - i
   boxes = decode(heads, 640, 384)
   assert len(boxes) == 1
   assert boxes[0] == pytest.approx((0.45, 0.25, 0.1, 1/3))
+  assert decode(heads, 640, 384, VEHICLES, 70) == []
+  heads[2][20 * 80 + 40, 4] = heads[5][10 * 40 + 20, 4] = 5
+  assert decode(heads, 640, 384) == [] and len(decode(heads, 640, 384, VEHICLES, 70)) == 1
 
 
 def test_approach_then_linger_and_loss():

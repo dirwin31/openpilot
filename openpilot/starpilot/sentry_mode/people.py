@@ -1,4 +1,4 @@
-"""Parked-only Light1215q person detection using the bundled DSP runner."""
+"""Parked-only YOLOX-S person and vehicle detection using the bundled DSP runner."""
 from contextlib import contextmanager
 import os
 import subprocess
@@ -8,10 +8,12 @@ import numpy as np
 
 from openpilot.starpilot.vision_dsp import BUNDLED_DIRECTORY, ReplayNet
 
-DIGEST = "04a462c7dc4ee40a5446f3f1e48d9c17bd2f863601f36b0ad016e742cf7fe033"
+DIGEST = "f44e385389c2c7ccf532c492bec6b6fd43ac9319665dd40d703b166aa8cd3ac4"
+WIDTH, HEIGHT = 640, 384
 STRIDES = (8, 16, 32)
-OUTPUTS = {f"{name}_s{s}": ((384 // s) * (640 // s), channels)
-           for name, channels in (("cls", 12), ("reg", 4)) for s in STRIDES}
+PERSON, VEHICLES = [0], [1, 2, 3, 4]  # Car, motorcycle, bus, truck. Lights, hydrants and stop signs follow.
+OUTPUTS = {f"{name}_s{s}": ((HEIGHT // s) * (WIDTH // s), channels)
+           for s in STRIDES for name, channels in (("reg", 4), ("obj", 1), ("cls", 8))}
 
 
 @contextmanager
@@ -21,7 +23,7 @@ def person_net():
   listener = subprocess.Popen([runner, "--listener"], env=env, cwd=BUNDLED_DIRECTORY, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
   try:
     time.sleep(0.3)
-    net = ReplayNet(runner, BUNDLED_DIRECTORY / "sentry.dlc", DIGEST, (1, 1, 6, 61440), OUTPUTS, env=env)
+    net = ReplayNet(runner, BUNDLED_DIRECTORY / "sentry.dlc", DIGEST, (1, 12, HEIGHT // 2, WIDTH // 2), OUTPUTS, env=env)
     try:
       yield net
     finally:
@@ -38,41 +40,37 @@ def person_net():
 def detect_people(net, y, uv, *, vehicles=False, person_score=35, vehicle_score=70):
   import cv2
   h, w = y.shape
-  scale = min(640 / w, 384 / h)
+  scale = min(WIDTH / w, HEIGHT / h)
   width, height = round(w * scale / 2) * 2, round(h * scale / 2) * 2
-  # The model takes four interleaved luma subplanes and two chroma planes, padded on the right and bottom.
-  packed = np.empty((6, 192, 320), np.float32)
-  packed[:4].fill(114)
-  packed[4:].fill(128)
   small = cv2.resize(y, (width, height), interpolation=cv2.INTER_AREA)
-  packed[:4, :height//2, :width//2] = small.reshape(height//2, 2, width//2, 2).transpose(1, 3, 0, 2).reshape(4, height//2, width//2)
-  packed[4:, :height//2, :width//2] = cv2.resize(uv, (width//2, height//2), interpolation=cv2.INTER_AREA).transpose(2, 0, 1)
-  net.setInput(packed.reshape(1, 1, 6, 61440))
+  chroma = cv2.resize(uv, (width // 2, height // 2), interpolation=cv2.INTER_AREA)
+  image = np.full((HEIGHT, WIDTH, 3), 114, np.uint8)
+  image[:height, :width] = cv2.cvtColorTwoPlane(small, chroma, cv2.COLOR_YUV2BGR_NV12)
+  # The model takes the four interleaved BGR subimages, padded on the right and bottom.
+  packed = np.concatenate([image[::2, ::2], image[1::2, ::2], image[::2, 1::2], image[1::2, 1::2]], axis=2).astype(np.float32)
+  net.setInput(packed.transpose(2, 0, 1)[None])
   heads = net.forward(list(OUTPUTS))
-  cars = decode(heads, width, height, category=0, score=vehicle_score) if vehicles else []
-  return decode(heads, width, height, score=person_score), cars, small
+  cars = decode(heads, width, height, VEHICLES, vehicle_score) if vehicles else []
+  return decode(heads, width, height, PERSON, person_score), cars, small
 
 
-def decode(heads, width, height, category=1, score=None):
+def decode(heads, width, height, classes=PERSON, score=35):
   import cv2
-  if score is None:
-    score = 35 if category == 1 else 70
-  cutoff = np.log(score / (100 - score))
-  if category == 0:
-    cutoff = max(0.85, cutoff)  # Preserve the original vehicle filter at the rounded 70% setting.
   boxes, scores = [], []
-  for stride, logits, reg in zip(STRIDES, heads[:3], heads[3:], strict=True):
-    ids = np.flatnonzero(logits[:, category] >= cutoff)
-    ids = ids[logits[ids].argmax(axis=1) == category]
+  for stride, reg, obj, logits in zip(STRIDES, heads[::3], heads[1::3], heads[2::3], strict=True):
+    best = logits.argmax(axis=1)
+    found = 1 / ((1 + np.exp(-obj[:, 0])) * (1 + np.exp(-logits.max(axis=1))))
+    ids = np.flatnonzero((found >= score / 100) & np.isin(best, classes))
     if not len(ids):
       continue
-    row, col = np.divmod(ids, 640 // stride)
-    left, top, right, bottom = reg[ids].T
-    x1, x2 = np.clip(np.array([col - left, col + right]) * stride / width, 0, 1)
-    y1, y2 = np.clip(np.array([row - top, row + bottom]) * stride / height, 0, 1)
+    row, col = np.divmod(ids, WIDTH // stride)
+    x, y = (col + reg[ids, 0]) * stride, (row + reg[ids, 1]) * stride
+    w, h = np.exp(reg[ids, 2:4]).T * stride
+    x1, x2 = np.clip(np.array([x - w / 2, x + w / 2]) / width, 0, 1)
+    y1, y2 = np.clip(np.array([y - h / 2, y + h / 2]) / height, 0, 1)
     valid = (x2 > x1) & (y2 - y1 >= 0.08)
     boxes.extend(np.stack((x1, y1, x2 - x1, y2 - y1), axis=1)[valid].tolist())
-    scores.extend((logits[ids[valid], category] - cutoff + 1).tolist())
+    scores.extend(found[ids[valid]].tolist())
   if not boxes:
     return []
   keep = cv2.dnn.NMSBoxes(boxes, scores, 0., 0.45)

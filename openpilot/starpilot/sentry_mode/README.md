@@ -79,10 +79,13 @@ Full scans run at 5 Hz during activity, 1 Hz while quiet, and 0.5 Hz after
 ten quiet seconds. The video stream remains continuous. A low-battery
 warning suspends continuous capture until voltage recovers.
 
-The bundled `sentry.dlc` is the existing Light1215q quantized network
-(`StarPort-SoftwareSpeed:starpilot/assets/render_objects/lq_qq_t.dlc`).
+The bundled `sentry.dlc` is the ready-made YOLOX-S network with its COCO
+weights, quantized to 8 bits with SNPE 1.59. It reads a 640 × 384 picture and
+keeps the person, car, motorcycle, bus, truck, light, hydrant and stop sign
+classes. It found 65 of 69 people near the car in daytime parking lot
+footage. Night has not been measured.
 The offroad SNPE runner checks ignition state through IsOffroad and runs
-the network on the DSP. The CPU packs NV12 input and decodes person and optional vehicle boxes.
+the network on the DSP. The CPU packs the picture and decodes person and optional vehicle boxes.
 Tracking uses box overlap and relative size. It cannot measure distance or
 identify people. Partial views, occlusion, camera motion and low light
 can cause missed or false alerts.
