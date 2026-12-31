@@ -545,3 +545,19 @@ def test_visual_alerts_and_muted_impact(tmp_path):
     assert 'approaching' in jobs['approach'] and '15 seconds' in jobs['linger']
   finally:
     reopened.close()
+
+
+def test_visual_alert_reaches_a_relay_that_refuses_detail(tmp_path, monkeypatch):
+  posts = []
+  def post(*args, **kwargs):
+    posts.append(dict(kwargs['json']))
+    return SimpleNamespace(status_code=400 if 'detail' in kwargs['json'] else 200, close=lambda: None)
+  monkeypatch.setattr('openpilot.starpilot.sentry_mode.notifications.requests.post', post)
+  owner = NotificationOwner(tmp_path / 'notifications')
+  try:
+    job = {'eventId': 'a' * 32, 'kind': 'warning', 'created': 1000., 'trigger': 'approach'}
+    subscription = {'token': 't', 'appId': 'com.starpilot.galaxy', 'label': 'Phone'}
+    assert owner._send('appPush', {'url': 'https://relay.example'}, subscription, job, 'key', '') == 200
+    assert 'approaching' in posts[0]['detail'] and posts[1] == {k: v for k, v in posts[0].items() if k != 'detail'}
+  finally:
+    owner.close()

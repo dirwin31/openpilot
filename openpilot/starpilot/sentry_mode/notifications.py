@@ -719,11 +719,15 @@ class NotificationOwner:
           return 401
         protocol = '/v2/sentry'
         headers['Authorization'] = 'Bearer ' + enrollment['id'] + '.' + enrollment['secret']
-      response = requests.post(relay.rstrip('/') + protocol, json={
-        'token': subscription['token'], 'appId': subscription['appId'], 'kind': job['kind'], 'eventId': job['eventId'],
-        'wallTimeNs': int(job['created'] * 1e9), 'label': subscription['label'],
-        **({'detail': message} if job['kind'] == 'battery' or valid_person_age(job) or valid_trigger(job) else {})}, headers=headers,
-        timeout=(3, 10), allow_redirects=False, stream=True)
+      body = {'token': subscription['token'], 'appId': subscription['appId'], 'kind': job['kind'], 'eventId': job['eventId'],
+              'wallTimeNs': int(job['created'] * 1e9), 'label': subscription['label'],
+              **({'detail': message} if job['kind'] == 'battery' or valid_person_age(job) or valid_trigger(job) else {})}
+      response = requests.post(relay.rstrip('/') + protocol, json=body, headers=headers, timeout=(3, 10), allow_redirects=False, stream=True)
+      if response.status_code == 400 and 'detail' in body and job['kind'] != 'battery':
+        # Older relays accept a detail only on battery alerts.
+        response.close()
+        del body['detail']
+        response = requests.post(relay.rstrip('/') + protocol, json=body, headers=headers, timeout=(3, 10), allow_redirects=False, stream=True)
     elif name == 'webPush':
       if subscription is None:
         raise ValueError('Missing browser subscription')
