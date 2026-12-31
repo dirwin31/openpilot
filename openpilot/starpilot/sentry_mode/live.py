@@ -130,6 +130,7 @@ class Live:
     self.progress = {}
     self.vision_retry = False
     self.failed_cameras = set()
+    self.saving = set()
     self.lock = threading.Lock()
     self.buffer = Buffer()
     self.until = self.renew = 0
@@ -153,6 +154,15 @@ class Live:
     if self.failed_cameras:
       parts.append("Clip save failed")
     return " · ".join(parts)
+
+  def recording(self):
+    """Events whose clips are still being collected or written, newest last, with their cameras."""
+    clips = {}
+    with self.lock:
+      for camera, buffer in (("wide", self.buffer), ("cabin", self.cabin)):
+        for event_id in [event_id for event_id, saving in self.saving if saving == camera] + list(buffer.pending):
+          clips.setdefault(event_id, []).append(camera)
+    return clips
 
   def update(self, armed):
     now = boot_ns()
@@ -307,6 +317,7 @@ class Live:
     buffer = self.cabin if camera == "cabin" else self.buffer
     with self.lock:
       clips = list(buffer.finish(now, flush))
+      self.saving.update((event_id, camera) for event_id, _ in clips)
     for event_id, packets in clips:
       try:
         self.store.save_clip(event_id, packets, camera, buffer.dimensions)
@@ -314,6 +325,9 @@ class Live:
       except Exception:
         self.failed_cameras.add(camera)
         cloudlog.exception("Sentry video unavailable")
+      finally:
+        with self.lock:
+          self.saving.discard((event_id, camera))
 
   def run_cabin(self):
     self.run("cabin")

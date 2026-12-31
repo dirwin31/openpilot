@@ -3,6 +3,8 @@ import re
 from struct import pack
 
 START = re.compile(b'\x00\x00\x00?\x01')
+# Safari downloads a whole chunk before it plays any of it, so keep chunks to half a second.
+CHUNK_FRAMES = 10
 MATRIX = pack('>9I', 65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30)
 
 
@@ -16,6 +18,10 @@ def box(kind, *parts):
 
 def metadata(width, height, sps, pps, sizes, sync, offset):
   count = len(sizes)
+  offsets = [offset + sum(sizes[:start]) for start in range(0, count, CHUNK_FRAMES)]
+  chunks = [(1, min(count, CHUNK_FRAMES), 1)]
+  if count > CHUNK_FRAMES and count % CHUNK_FRAMES:
+    chunks.append((len(offsets), count % CHUNK_FRAMES, 1))
   timing = integers(0, 0, 0, 20, count)
   movie = box(b'mvhd', timing, integers(65536, 1 << 24), bytes(8), MATRIX, bytes(24), integers(2))
   track = box(b'tkhd', integers(7, 0, 0, 1, 0, count), bytes(16), MATRIX, integers(width << 16, height << 16))
@@ -25,8 +31,8 @@ def metadata(width, height, sps, pps, sizes, sync, offset):
   entry = box(b'avc1', integers(0, 1), bytes(16), pack('>HH', width, height), integers(72 << 16, 72 << 16, 0),
               pack('>H', 1), bytes(32), pack('>HH', 24, 65535), config)
   tables = box(b'stbl', box(b'stsd', integers(0, 1), entry), box(b'stts', integers(0, 1, count, 1)),
-               box(b'stsc', integers(0, 1, 1, count, 1)), box(b'stsz', integers(0, 0, count, *sizes)),
-               box(b'stco', integers(0, 1, offset)), box(b'stss', integers(0, len(sync), *sync)))
+               box(b'stsc', integers(0, len(chunks), *(value for chunk in chunks for value in chunk))), box(b'stsz', integers(0, 0, count, *sizes)),
+               box(b'stco', integers(0, len(offsets), *offsets)), box(b'stss', integers(0, len(sync), *sync)))
   refs = box(b'dinf', box(b'dref', integers(0, 1), box(b'url ', integers(1))))
   info = box(b'minf', box(b'vmhd', integers(1, 0, 0)), refs, tables)
   return box(b'moov', movie, box(b'trak', track, box(b'mdia', header, handler, info)))

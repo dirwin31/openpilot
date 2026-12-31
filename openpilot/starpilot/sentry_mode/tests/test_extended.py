@@ -1,11 +1,15 @@
+import io
+import struct
 from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
 
+from openpilot.starpilot.galaxy.sentry_events import SentryEvents
 from openpilot.starpilot.sentry_mode import storage
 from openpilot.starpilot.sentry_mode.evidence import G, SECOND, Jolt, Obstruction
 from openpilot.starpilot.sentry_mode.live import Live
+from openpilot.starpilot.sentry_mode.mp4 import CHUNK_FRAMES, write_mp4
 from openpilot.starpilot.sentry_mode.notifications import message_text
 from openpilot.starpilot.sentry_mode.preferences import Preferences, decode, encode
 from openpilot.starpilot.sentry_mode.tracking import Tracker
@@ -168,3 +172,55 @@ def test_adjustable_visibility_delay():
   monitor = Obstruction()
   assert not monitor.observe(SECOND, np.arange(100), delay=12)
   assert [i for i in range(2, 20) if monitor.observe(i * SECOND, np.zeros(100), delay=12)] == [14]
+
+
+@pytest.mark.parametrize("count", (1, 10, 11, 20, 25))
+def test_mp4_chunks_are_short_and_point_at_their_frames(count):
+  nal = b"\x00\x00\x00\x01"
+  keyframe = nal + b"\x67\x42\x00\x1f" + nal + b"\x68\x12" + nal + b"\x65"
+  output = io.BytesIO()
+  write_mp4(output, [keyframe + bytes([i + 1]) * (i + 1) for i in range(count)], 640, 360)
+  data = output.getvalue()
+
+  def table(kind):
+    start = data.index(kind) + 4
+    size = struct.unpack(">I", data[start - 8:start - 4])[0]
+    return struct.unpack(f">{(size - 8) // 4}I", data[start:start + size - 8])
+
+  offsets, sizes, runs = table(b"stco")[2:], table(b"stsz")[3:], table(b"stsc")[2:]
+  per_chunk = []
+  for first, frames, _ in zip(runs[::3], runs[1::3], runs[2::3], strict=True):
+    per_chunk[first - 1:] = [frames] * (len(offsets) - first + 1)
+  assert sum(per_chunk) == len(sizes) == count and max(per_chunk) <= CHUNK_FRAMES
+  frame = 0
+  for offset, frames in zip(offsets, per_chunk, strict=True):
+    for size in sizes[frame:frame + frames]:
+      frame += 1
+      assert data[offset:offset + size] == struct.pack(">I", 1 + frame) + b"\x65" + bytes([frame]) * frame
+      offset += size
+
+
+def test_recording_lasts_until_each_camera_is_saved(tmp_path):
+  store = storage.EventStore(tmp_path / "events")
+  event = store.record("warning", 1, cameras=2, permitted=lambda: True).event_id
+  live = Live(store)
+  galaxy = SentryEvents(store, recording=live.recording)
+  for buffer in (live.buffer, live.cabin):
+    buffer.append(1, True, b"key")
+    buffer.pending[event] = 1
+  assert galaxy.snapshot()["events"][0]["recording"] == ["wide", "cabin"]
+  save_clip = store.save_clip
+
+  def saving(event_id, *args):
+    assert live.recording() == {event: ["wide", "cabin"]}
+    save_clip(event_id, *args)
+
+  with patch.object(store, "save_clip", saving):
+    live.save(31 * SECOND)
+  assert live.failed_cameras == set()
+  assert galaxy.snapshot()["events"][0]["recording"] == ["cabin"]
+  with patch.object(store, "save_clip", side_effect=OSError):
+    live.save(31 * SECOND, camera="cabin")
+  assert live.recording() == {} and "recording" not in galaxy.snapshot()["events"][0]
+  with patch("openpilot.starpilot.galaxy.sentry_events.time.time_ns", return_value=2**62):
+    assert "recording" not in SentryEvents(store, recording=lambda: {event: ["cabin"]}).snapshot()["events"][0]

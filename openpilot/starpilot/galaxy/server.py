@@ -98,7 +98,8 @@ def forget_app_keys(address):
 
 # Video and files never cross the Galaxy tunnel; remote replay video uses replay_channel.py.
 LOCAL_ONLY_ROUTES = ('/api/replay/media', '/api/replay/export-', '/api/recordings/route/', '/api/recordings/media/',
-                     '/api/recordings/files/', '/api/recordings/logs/', '/api/recordings/action', '/api/recordings/delete-videos')
+                     '/api/recordings/files/', '/api/recordings/logs/', '/api/recordings/action', '/api/recordings/delete-videos',
+                     '/api/sentry/video/', '/api/sentry/clip/')
 
 
 def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashes=None, software=None, maps=None, models=None, settings=None,
@@ -229,7 +230,10 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   recording_media_lock = threading.Lock()
   summary_source = segment_summary
   summary_lock = threading.Lock()
-  motion_events = sentry_events if sentry_events is not None else SentryEvents()
+  if sentry_events is None:
+    from openpilot.starpilot.sentry_mode.status import RuntimeStatus
+    sentry_events = SentryEvents(recording=RuntimeStatus().recording_clips)
+  motion_events = sentry_events
   sentry_events_lock = threading.Lock()
   simulation_busy = threading.Event()
   last_simulation = [float("-inf")]
@@ -251,7 +255,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   else:
     live = live_camera
   from openpilot.starpilot.galaxy.replay_channel import ReplayChannels
-  replay_channels = replay_channel if replay_channel is not None else ReplayChannels(replay_api, live.path.parent, footage=lambda: local_media())
+  replay_channels = replay_channel if replay_channel is not None else ReplayChannels(
+    replay_api, live.path.parent, footage=lambda: local_media(), sentry=lambda event, camera: motion_events.video(event, camera))
   pairing = remote_pairing if remote_pairing is not None else default_remote_pairing()
   pairing_authority = None
   device_name = DeviceName(pairing.root)

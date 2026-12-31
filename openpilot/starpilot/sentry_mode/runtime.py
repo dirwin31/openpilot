@@ -266,6 +266,8 @@ class SentryRuntime:
         elif live_enabled and now_ns - self.jolt.last > SAMPLE_TTL_NS:
           health += " · Fast motion samples unavailable"
         extra["health"] = health
+      if self.live is not None:
+        extra["clips"] = self.live.recording()
       self.status.publish(decision, saved.raw, self.recording_state, power=self.power, **extra)
     return decision
 

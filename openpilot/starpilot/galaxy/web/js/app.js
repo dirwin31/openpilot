@@ -350,7 +350,7 @@ createApp({
         <GxNotice v-else-if="state.pageError" tone="danger">{{ state.pageError }} <template #actions><button class="gx-btn" @click="reloadPage">Reload page</button></template></GxNotice>
         <Home v-else-if="route.path === '/'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :destinations="destinations" @customize="state.customize = 'home'" />
         <LocalRecordingsPage v-else-if="isActive('/recordings')" :mode="state.monitorMode" :remote="!authState.localAccess" :unauthorized="sessionExpired" :route-path="route.path" :go="go" />
-        <SentryEventsPage v-else-if="sentryPage" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" :initial-tab="route.path === '/cameras/events' ? 'events' : 'settings'" />
+        <SentryEventsPage v-else-if="sentryPage" :mode="state.monitorMode" :remote="!authState.localAccess" :unauthorized="sessionExpired" :go="go" :initial-tab="route.path === '/cameras/events' ? 'events' : 'settings'" />
         <PipPage v-else-if="['/cameras/pip', '/controls/page/pip'].includes(route.path)" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <LiveCameraPage v-else-if="route.path === '/cameras/live'" :mode="state.monitorMode" :unauthorized="sessionExpired" />
         <VasmPage v-else-if="['/cameras/vasm', '/controls/page/vasm'].includes(route.path)" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />

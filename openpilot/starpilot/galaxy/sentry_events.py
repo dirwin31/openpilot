@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from collections.abc import Callable
 from typing import Protocol, cast
 
@@ -9,6 +10,7 @@ from openpilot.starpilot.sentry_mode.storage import OBSERVATIONS, BATTERY_FIELDS
 
 
 MAX_RESPONSE_BYTES = 256 * 1024
+RECORDING_NS = 90_000_000_000  # Clips end 30 seconds after the event; the rest covers slow saves.
 ID = re.compile(r"[0-9a-f]{32}\Z")
 
 
@@ -25,8 +27,9 @@ class EventDeletionSource(Protocol):
 
 
 class SentryEvents:
-  def __init__(self, store: EventSnapshotSource | None = None):
+  def __init__(self, store: EventSnapshotSource | None = None, *, recording: Callable[[], dict] | None = None):
     self.store = store if store is not None else EventStore()
+    self.recording = recording if recording is not None else dict
 
   def snapshot(self) -> dict:
     try:
@@ -35,6 +38,8 @@ class SentryEvents:
           type(source.get("incomplete")) is not bool or type(source.get("capacity")) is not int or source["capacity"] != 512 or
           type(source.get("events")) is not list or len(source["events"]) > 512):
         raise ValueError("Invalid motion inventory")
+      recording = self.recording()
+      now = time.time_ns()
       events = []
       for value in source["events"]:
         if (type(value) is not dict or type(value.get("eventId")) is not str or
@@ -44,6 +49,8 @@ class SentryEvents:
             type(value.get("wallTimeNs")) is not int or not 0 < value["wallTimeNs"] < 2**63):
           raise ValueError("Invalid motion event")
         media = getattr(self.store, "media", lambda _: {})(value["eventId"])
+        waiting = [camera for camera in recording.get(value["eventId"], []) if camera not in media] \
+          if 0 <= now - value["wallTimeNs"] <= RECORDING_NS else []
         events.append({"eventId": value["eventId"], "kind": value["kind"],
                        "systemTimeMs": value["wallTimeNs"] // 1_000_000,
                        **({"simulated": True} if value.get("simulated") else {}),
@@ -51,6 +58,7 @@ class SentryEvents:
                        **({"trigger": value["trigger"]} if valid_trigger(value) else {}),
                        **({"personAgeMs": value["personAgeMs"]} if valid_person_age(value) else {}),
                        **({"clip": True, "media": media} if media else {}),
+                       **({"recording": waiting} if waiting else {}),
                        **({"protected": True} if value.get("protected") else {}),
                        **{k: value[k] for k in OBSERVATIONS if k in value},
                        "images": cast(Callable[[str], list], self.store.images)(value["eventId"]) if hasattr(self.store, "images") else []})

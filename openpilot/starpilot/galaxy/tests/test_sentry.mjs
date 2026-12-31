@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { SentryEventsFeed, SentryEventsPage, validSentryEvents, timeline, ago } from '../web/js/sentry.js'
+import { clipFragment, clipLayout } from '../web/js/clip-stream.js'
+import { SentryPlayer } from '../web/js/sentry-player.js'
 import { CamerasPage } from '../web/js/cameras.js'
 import { SettingsPage } from '../web/js/settings.js'
 const cameraTools = JSON.parse(readFileSync(new URL('../web/data/catalog.json', import.meta.url), 'utf8'))
@@ -158,3 +160,64 @@ for (const fields of [{ protected: 1 }, { media: { rear: 'mp4' } }, { media: { w
 }
 assert.match(SentryEventsPage.template, /Cause unknown/)
 assert.doesNotMatch(SentryEventsPage.template, /vehicle impact|collision detected/i)
+
+// A clip still being recorded says so, per camera, until its file is saved.
+assert.equal(validEvidence({ recording: ['wide', 'cabin'] }), true)
+for (const recording of [true, ['rear'], ['wide', 'wide']]) assert.equal(validEvidence({ recording }), false)
+assert.equal(SentryEventsPage.methods.recordingLabel({ recording: ['wide', 'cabin'] }), 'Recording clip…')
+assert.equal(SentryEventsPage.methods.recordingLabel({ recording: ['cabin'], media: { wide: 'mp4' } }), 'Cabin clip still recording…')
+
+// One play button opens the camera on show, or the first saved one.
+const clipEvent = { eventId, media: { wide: 'mp4', cabin: 'mp4' }, images: ['wide', 'cabin'] }
+const player = { cameras: { [eventId]: 'cabin' }, camera: SentryEventsPage.methods.camera }
+SentryEventsPage.methods.play.call(player, clipEvent)
+assert.equal(player.playing.camera, 'cabin')
+SentryEventsPage.methods.play.call(player, { ...clipEvent, media: { wide: 'mp4', cabin: 'h264' } })
+assert.equal(player.playing.camera, 'wide')
+assert.deepEqual(SentryEventsPage.methods.rawClips({ media: { wide: 'mp4', cabin: 'h264' } }), ['cabin'])
+assert.match(app, /<SentryEventsPage[^>]*:remote="!authState.localAccess"/)
+
+const viewer = fields => Object.assign({ ...SentryPlayer.data.call({ initialCamera: 'wide' }), event: clipEvent, $refs: {}, $emit() {}, unauthorized() {} }, SentryPlayer.methods, fields)
+const local = viewer({ remote: false })
+local.start()
+assert.equal(local.src, './api/sentry/video/' + eventId + '/wide')
+let cleared = 0
+local.$refs.video = { pause() {}, removeAttribute: name => { assert.equal(name, 'src'); cleared++ }, load() {} }
+local.choose('cabin')
+assert.equal(cleared, 1, 'switching cameras stops the previous download')
+assert.equal(local.src, './api/sentry/video/' + eventId + '/cabin')
+const before = local.generation
+local.start()
+assert.notEqual(local.generation, before, 'trying again rebuilds the video even at the same address')
+assert.match(SentryPlayer.template, /<video[^>]*:key="generation"/)
+
+// Away from home the clip comes over the video channel and no tunnel address is used.
+const asked = []
+const away = viewer({ remote: true, connect: async () => ({ sentry: async (...args) => {
+  asked.push(args.slice(0, 3))
+  return new Response(new Uint8Array(4), { status: 200, headers: { 'X-Footage-Size': '4' } })
+} }) })
+await away.start()
+assert.deepEqual(asked, [[eventId, 'wide', 0]])
+assert.match(away.src, /^blob:/)
+URL.revokeObjectURL(away.src)
+const gone = viewer({ remote: true, connect: async () => { throw new Error('No route') } })
+await gone.start()
+assert.equal(gone.error, 'No route')
+assert.equal(gone.src, '')
+
+// A clip arriving over the video channel is cut into one-second fragments at keyframes, with every byte of video intact.
+const clipBytes = Uint8Array.from(atob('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'), char => char.charCodeAt(0))
+const layout = clipLayout(clipBytes)
+assert.equal(layout.codec, 'avc1.64001f')
+assert.equal(layout.duration, 45 / 20)
+assert.deepEqual(layout.fragments.map(({ start, end }) => [start, end]), [[0, 1], [1, 2], [2, 2.25]])
+assert.equal(layout.fragments.at(-1).to, clipBytes.length)
+layout.fragments.forEach((fragment, i) => {
+  assert.equal(fragment.keys[0], true, 'each fragment can be decoded on its own')
+  if (i) assert.equal(fragment.from, layout.fragments[i - 1].to)
+  const bytes = clipFragment(clipBytes, fragment), moof = new DataView(bytes.buffer).getUint32(0)
+  assert.deepEqual(bytes.subarray(moof + 8), clipBytes.subarray(fragment.from, fragment.to))
+})
+assert.equal(clipLayout(clipBytes.subarray(0, 200)), null, 'waits for the whole header')
+assert.equal(clipLayout(new Uint8Array(64)), null, 'an unreadable file falls back to loading it whole')

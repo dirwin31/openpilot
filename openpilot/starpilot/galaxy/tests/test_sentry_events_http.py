@@ -48,9 +48,9 @@ class SentryEventsHTTPTest(unittest.TestCase):
       worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
       worker.start()
 
-      def request(path, *, cookie=None, payload=None):
+      def request(path, *, cookie=None, payload=None, forwarded=True):
         # Exercise the password-backed forwarded path.
-        headers = {"Forwarded": "for=203.0.113.8", **({"Cookie": cookie} if cookie else {})}
+        headers = {**({"Forwarded": "for=203.0.113.8"} if forwarded else {}), **({"Cookie": cookie} if cookie else {})}
         if path == movie:
           headers["Range"] = "bytes=4-7"
         if payload is not None:
@@ -69,15 +69,21 @@ class SentryEventsHTTPTest(unittest.TestCase):
         self.assertEqual(request(route)[0], 503)
         access.configure("password123", lambda: True)
         self.assertEqual(request(route)[0], 401)
-        self.assertEqual(request(video)[0], 401)
-        self.assertEqual(request(movie)[0], 401)
+        # Clips never cross a tunnel or proxy, signed in or not.
+        self.assertEqual(request(video)[0], 403)
+        self.assertEqual(request(movie)[0], 403)
         self.assertEqual(calls, [])
         status, _, headers = request("/api/auth/login", payload={"password": "password123"})
         self.assertEqual(status, 200)
         cookie = headers["Set-Cookie"].split(";", 1)[0]
-        status, body, headers = request(movie, cookie=cookie)
+        for path in (movie, video):
+          self.assertEqual(request(path, cookie=cookie)[0], 403)
+        self.assertEqual(request(movie, forwarded=False)[0], 401)
+        _, _, headers = request("/api/auth/session", forwarded=False)
+        local = headers["Set-Cookie"].split(";", 1)[0]
+        status, body, headers = request(movie, cookie=local, forwarded=False)
         self.assertEqual((status, body, headers["Content-Type"]), (206, b"ftyp", "video/mp4"))
-        status, body, headers = request(video, cookie=cookie)
+        status, body, headers = request(video, cookie=local, forwarded=False)
         self.assertEqual((status, body, headers["Cache-Control"]), (200, b"clip", "no-store"))
         status, body, headers = request(route, cookie=cookie)
         self.assertEqual(status, 200)

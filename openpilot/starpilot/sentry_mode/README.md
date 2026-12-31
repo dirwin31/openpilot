@@ -122,8 +122,12 @@ capture restart. A clip save failure is reported separately.
 Each stream retains up to 16 seconds before an event and grows to at most
 46 seconds or 48 MiB while collecting footage. The target is 15 seconds
 before and 30 seconds after the event. Startup, gaps, disarming and high
-bitrates can shorten clips. Galaxy offers authenticated inline playback of
-silent 20 fps MP4 clips and raw H.264 downloads if packaging fails.
+bitrates can shorten clips. Galaxy marks a clip as recording until its file is
+saved, then offers authenticated inline playback of silent 20 fps MP4 clips and
+raw H.264 downloads if packaging fails. Away from the comma's network, clips use
+the same video channel as route footage and never the Galaxy tunnel, and play
+while they load. MP4 chunks hold half a second because Safari loads a whole
+chunk before playing it.
 
 Protect an event to keep it through bulk deletion and automatic cleanup.
 Unprotect it before deleting it. Continuous mode can remove the oldest
