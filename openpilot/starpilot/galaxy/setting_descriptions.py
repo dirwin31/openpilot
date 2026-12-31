@@ -209,7 +209,7 @@ DESCRIPTIONS = {
   'sentry:vehicle_growth': 'Sets how much taller a vehicle must appear before an approach alert. Passing traffic is filtered separately.',
   'sentry:obstruction_delay': 'Sets how long the wide camera must lose detail before an alert. Longer delays ignore brief lighting changes.',
   'sentry:duration': 'Sets how many seconds a person must remain nearby before an alert.',
-  'sentry:threshold': 'Sets the minimum acceleration change for a sustained jolt. Higher values ignore smaller jolts.',
+  'sentry:threshold': 'Sets how hard a bump to the parked car must be to save an event. Lower it if light bumps set it off.',
   'sentry:vehicle': 'Alerts when a vehicle appears to move toward the camera. A vehicle sighting alone never indicates contact.',
   'sentry:obstruction': 'Alerts if the wide camera loses visible detail for several seconds. Darkness can also cause this.',
   'sentry:approach': 'Alerts when a tracked person grows larger in the wide camera, suggesting movement toward the vehicle.',

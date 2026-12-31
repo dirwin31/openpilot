@@ -33,6 +33,14 @@ assert.deepEqual(cards('display', unknown), [['Screen Sleep', ['TurnOffCommaScre
   ['Driving Screen & Indicators', ['CameraView']]])
 const placed = groupSettings('display', unknown, unknown.map((item, index) => ({ row: item, index, visible: true }))).flatMap(card => card.entries)
 assert.ok(placed.every(({ row: item, index }) => unknown[index] === item))
+// Enhanced Sentry keeps every movement setting in one card.
+const sentry = live => [row('sentry:enabled', 'On'), row('sentry:live', live), row('sentry:sensitivity', '8'), row('sentry:warning', '1.0'),
+  ...(live === 'On' ? [row('sentry:threshold', '0.20'), row('sentry:impact', 'On')] : [])]
+assert.deepEqual(cards('sentry', sentry('Off')), [['Parked monitoring', ['sentry:enabled']],
+  ['Motion sensitivity', ['sentry:sensitivity', 'sentry:warning']], ['Enhanced Sentry', ['sentry:live']]])
+assert.deepEqual(cards('sentry', sentry('On')), [['Parked monitoring', ['sentry:enabled']], ['Enhanced Sentry', ['sentry:live']],
+  ['Movement', ['sentry:sensitivity', 'sentry:warning', 'sentry:impact', 'sentry:threshold']]])
+
 // The device's own headings win.
 assert.equal(groupSettings('display', [row('heading:x', '', { heading: true })], []), null)
 

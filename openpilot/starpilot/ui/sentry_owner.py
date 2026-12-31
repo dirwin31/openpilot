@@ -18,18 +18,20 @@ SENSITIVITY = "sentry:sensitivity"
 WARNING = "sentry:warning"
 # Saved acceleration changes in m/s² for sensitivity 1 to 10. A still car reads up to about 0.018.
 SENSITIVITY_LEVELS = (0.5, 0.35, 0.25, 0.17, 0.12, 0.08, 0.06, 0.04, 0.03, 0.02)
+# Saved jolts in hundredths of g for bump sensitivity 1 to 10.
+BUMP_LEVELS = (100, 80, 60, 45, 35, 30, 25, 20, 15, 10)
 EXTRAS = {"sentry:vehicle": "Vehicle approaching", "sentry:obstruction": "Camera view obscured", "sentry:cabin": "Record cabin video"}
 NUMERIC = {
   "person_score": "Minimum person score", "growth": "Person approach size increase", "duration": "Lingering time",
   "vehicle_score": "Minimum vehicle score", "vehicle_growth": "Vehicle approach size increase",
-  "obstruction_delay": "Limited visibility delay", "threshold": "Strong movement threshold",
+  "obstruction_delay": "Limited visibility delay", "threshold": "Bump sensitivity",
 }
 ALERTS = {"sentry:approach": "Person approaching", "sentry:linger": "Person lingering", "sentry:impact": "Strong movement alerts"}
 
 
-def sensitivity_level(threshold: float) -> int:
+def sensitivity_level(threshold: float, levels: tuple[float, ...] = SENSITIVITY_LEVELS) -> int:
   """The closest level, for values saved before there were levels."""
-  return 1 + min(range(len(SENSITIVITY_LEVELS)), key=lambda i: abs(math.log(SENSITIVITY_LEVELS[i] / threshold)))
+  return 1 + min(range(len(levels)), key=lambda i: abs(math.log(levels[i] / threshold)))
 
 
 class SentryOwner:
@@ -77,13 +79,13 @@ class SentryOwner:
         for field, label in NUMERIC.items():
           default, low, high, step, unit = LIMITS[field]
           value = getattr(saved.preferences, field)
+          evidence = "Higher values require stronger evidence"
           if field == "threshold":
-            # Preferences use integer hundredths of g. Show the same units as recorded evidence.
-            value, default = f"{value / 100:.2f}", f"{default / 100:.2f}"
-            low, high, step = low / 100, high / 100, step / 100
+            value, default = sensitivity_level(value, BUMP_LEVELS), sensitivity_level(default, BUMP_LEVELS)
+            low, high, step, unit, evidence = 1, len(BUMP_LEVELS), 1, "", "Higher values detect smaller bumps"
           rows.append(FeatureRow("sentry:" + field, label, str(value), saved.raw,
                                  step=step, minimum=low, maximum=high, unit=unit, available=allowed,
-                                 default_value=str(default), reason="Higher values require stronger evidence" if allowed else reason))
+                                 default_value=str(default), reason=evidence if allowed else reason))
         for key, label in (EXTRAS | ALERTS).items():
           value = getattr(saved.preferences, key.split(":")[1])
           rows.append(FeatureRow(key, label, "On" if value else "Off", saved.raw, ("Off", "On"), available=allowed,
@@ -124,16 +126,14 @@ class SentryOwner:
         target = replace(preferences, live=request.value == "On")
       elif request.key in {"sentry:" + field for field in LIMITS}:
         field = request.key.split(":")[1]
-        _, low, high, _, _ = LIMITS[field]
+        low, high = (1, len(BUMP_LEVELS)) if field == "threshold" else LIMITS[field][1:3]
         try:
           value = float(request.value)
-          if field == "threshold":
-            value = round(value * 100, 8)
         except (TypeError, ValueError, OverflowError):
           return False
         if not preferences.enabled or not preferences.live or not value.is_integer() or not low <= value <= high:
           return False
-        target = replace(preferences, **{field: int(value)})
+        target = replace(preferences, **{field: BUMP_LEVELS[int(value) - 1] if field == "threshold" else int(value)})
       elif request.key in ALERTS or request.key in EXTRAS:
         if not preferences.enabled or not preferences.live or request.value not in ("On", "Off"):
           return False

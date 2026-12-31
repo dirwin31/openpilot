@@ -664,8 +664,9 @@ for (const page of ["aggressive", "standard", "relaxed"]) {
   assert.deepEqual(groups().find(card => card.title === 'People').entries.map(entry => entry.index), [14, 15, 4, 5, 6])
   const panels = () => SettingsPage.computed.settingsPanels.call({ state: view.state, rowCards: groups() })
     .filter(panel => panel.visible).map(panel => panel.sections.map(section => section.key))
+  // Movement settings sit under Enhanced Sentry while it is on.
   const basic = ['group:monitor', 'group:motion']
-  assert.deepEqual(panels(), [basic, ['group:enhanced', 'group:people', 'group:vehicles', 'group:movement', 'group:recording']])
+  assert.deepEqual(panels(), [['group:monitor'], ['group:enhanced', 'group:people', 'group:vehicles', 'group:movement', 'group:recording']])
   rows[1].value = 'Off'
   view.visibleRows = SettingsPage.computed.visibleRows.call(view)
   assert.deepEqual(panels(), [basic, ['group:enhanced']])

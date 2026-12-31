@@ -733,7 +733,7 @@ class SettingsGatewayTest(SettingsGatewayFixture):
                          ("obstruction_delay", 13), ("duration", 30), ("threshold", 35)):
       page = self.page("sentry")
       index = next(i for i, row in enumerate(page["rows"]) if row["id"] == "sentry:" + field)
-      display = value / 100 if field == "threshold" else value
+      display = 5 if field == "threshold" else value
       intent = self.gateway.preview(page["view"], index, 0, self.session, self.generation, value=display)
       self.assertIn("arming delay", intent["question"])
       assert self.gateway.confirm(intent["intent"], self.session, self.generation)

@@ -13,7 +13,7 @@ from openpilot.starpilot.sentry_mode.actions import commit
 from openpilot.starpilot.sentry_mode.policy import Settings
 from openpilot.starpilot.sentry_mode.preferences import KEY, Preferences, decode, encode
 from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
-from openpilot.starpilot.ui.sentry_owner import ENABLED, LIVE, RESET, SENSITIVITY, SENSITIVITY_LEVELS, WARNING, SentryOwner, sensitivity_level
+from openpilot.starpilot.ui.sentry_owner import BUMP_LEVELS, ENABLED, LIVE, RESET, SENSITIVITY, SENSITIVITY_LEVELS, WARNING, SentryOwner, sensitivity_level
 
 
 class SentryActionsTest(unittest.TestCase):
@@ -147,6 +147,19 @@ class SentryActionsTest(unittest.TestCase):
     row = next(row for row in owner.snapshot().rows if row.key == SENSITIVITY)
     self.assertEqual((row.value, row.default_value), ("8", "8"))
     self.assertEqual(self.path.read_bytes(), raw)
+
+  def test_bump_levels_keep_saved_values_and_reject_old_units(self):
+    self.assertEqual([sensitivity_level(value, BUMP_LEVELS) for value in BUMP_LEVELS], list(range(1, 11)))
+    raw = encode(Preferences(True, live=True, threshold=40))
+    self.path.write_bytes(raw)
+    owner = SentryOwner(self.params, lambda: True)
+    row = next(row for row in owner.snapshot().rows if row.key == "sentry:threshold")
+    self.assertEqual((row.label, row.value, row.default_value, row.minimum, row.maximum), ("Bump sensitivity", "4", "8", 1, 10))
+    self.assertEqual(self.path.read_bytes(), raw)
+    for bad in ("0", "11", "0.20", "7.5", "nan", ""):
+      self.assertFalse(owner.apply(FeatureSettingsRequest("sentry:threshold", raw, bad, confirmation=True)))
+    self.assertTrue(owner.apply(FeatureSettingsRequest("sentry:threshold", raw, "10", confirmation=True)))
+    self.assertEqual(require_value(decode(self.path.read_bytes())).threshold, 10)
 
   def test_bad_raw_and_post_replace_uncertainty(self):
     self.assertFalse(commit(self.params, b'{"version":9}', None, lambda: True).committed)

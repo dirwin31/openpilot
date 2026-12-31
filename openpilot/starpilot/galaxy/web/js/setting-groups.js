@@ -1,16 +1,17 @@
 // How Galaxy arranges a page's saved settings. Rows, values and availability still come from the device.
-// A terse card explains its rows once, in its description.
+// A terse card explains its rows once, in its description. A card with `unless` gives its rows to a later card at that saved value.
 const card = (key, title, icon, ids, extra = {}) => ({ key: "group:" + key, title, icon, ids, ...extra })
 
 const CARDS = {
   sentry: [
     card("monitor", "Parked monitoring", "bi-shield-lock", ["sentry:enabled", "sentry:reset"], { terse: true }),
-    card("motion", "Motion sensitivity", "bi-sliders", ["sentry:sensitivity", "sentry:warning"], { collapsed: true }),
+    card("motion", "Motion sensitivity", "bi-sliders", ["sentry:sensitivity", "sentry:warning"],
+      { collapsed: true, unless: ["sentry:live", "On"] }),
     card("enhanced", "Enhanced Sentry", "bi-camera-video", ["sentry:live"],
       { terse: true, desc: "Buffers video and checks for people while parked. Uses more battery." }),
     card("people", "People", "bi-person", ["sentry:approach", "sentry:linger", "sentry:person_score", "sentry:growth", "sentry:duration"], { collapsed: true }),
     card("vehicles", "Vehicles", "bi-car-front", ["sentry:vehicle", "sentry:vehicle_score", "sentry:vehicle_growth"], { collapsed: true }),
-    card("movement", "Strong movement", "bi-activity", ["sentry:impact", "sentry:threshold"], { collapsed: true }),
+    card("movement", "Movement", "bi-activity", ["sentry:sensitivity", "sentry:warning", "sentry:impact", "sentry:threshold"], { collapsed: true }),
     card("recording", "Cameras & recording", "bi-camera-video", ["sentry:cabin", "sentry:obstruction", "sentry:obstruction_delay"], { collapsed: true }),
   ],
   display: [
@@ -115,7 +116,7 @@ export function settingParent(page, rows, index) {
 }
 
 export function groupSettings(page, rows, entries) {
-  const layout = CARDS[page]
+  const layout = CARDS[page]?.filter(({ unless }) => !unless || !rows.some(row => row.id === unless[0] && row.value === unless[1]))
   if (!layout || rows.some(row => row.heading)) return null
   const cards = layout.map(({ key, title, icon, desc, collapsed }) => ({ key, title, icon, desc, collapsible: !!collapsed, open: !collapsed, entries: [] }))
   const place = rows.map((row, index) => {

@@ -284,6 +284,9 @@ class Live:
       started = boot_ns()
       if started - last_received > 6 * SECOND:
         raise TimeoutError("Wide camera frames stalled")
+      if not client.is_connected() and not client.connect(False):  # camerad restarts when the cameras in use change.
+        time.sleep(0.1)
+        continue
       frame = client.recv(timeout_ms=100)
       if frame is None:
         continue

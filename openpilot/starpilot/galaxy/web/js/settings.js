@@ -642,7 +642,7 @@ export const SettingsPage = {
       for (const card of this.rowCards) {
         const header = this.state.data?.page === "sentry" && !card.collapsible ?
           card.entries.find(({ row }) => row.id === "sentry:enabled" || row.id === "sentry:live") : null
-        const parent = this.state.data?.page === "sentry" && card.collapsible && card.entries[0]?.parent
+        const parent = this.state.data?.page === "sentry" && card.collapsible && card.entries.at(-1)?.parent
         const panel = parent && panels.find(item => item.visible && item.switchId === parent)
         if (panel) {
           if (card.entries.some(entry => entry.visible)) panel.sections.push(card)

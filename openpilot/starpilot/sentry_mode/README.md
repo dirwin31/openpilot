@@ -24,7 +24,7 @@ to true. Enable Enhanced Sentry to reveal these controls.
 | Minimum vehicle score | 70–95% | 70% |
 | Vehicle approach size increase | 50–100% | 50% |
 | Limited visibility delay | 5–60 s | 8 s |
-| Strong movement threshold | 0.10–1.00 g | 0.20 g |
+| Bump sensitivity | 1–10 (1.00–0.10 g) | 8 (0.20 g) |
 
 Galaxy shows motion `sensitivity` as a 1–10 slider where 10 reacts to the
 smallest movements. Each step saves a threshold from 0.5 down to 0.02 m/s², and
@@ -33,7 +33,8 @@ the default of 0.04 is step 8. Other saved thresholds show as the closest step.
 Lower scores admit more detections and may cause more false sightings.
 Scores describe model output. They do not measure the likelihood of contact.
 Older settings keep their shared approach limit for vehicles with a 50% floor.
-Movement thresholds are stored in hundredths of g.
+Bump sensitivity is stored in hundredths of g, and higher levels detect smaller
+bumps. Other saved values show as the closest level.
 
 Missing, unreadable or malformed settings
 disable observation without replacing the saved bytes. There is no automatic
@@ -77,7 +78,12 @@ snapshots. Turning off the parent monitor stops both modes. Changing settings
 restarts the normal arming delay. No environment flag or restart is needed.
 
 After arming, the motion owner renews a three-second manager lease for camerad
-and the Live View encoder. No WebRTC session is opened. The wide stream is buffered
+and the Live View encoder. The road camera stays off, and so does the cabin
+camera unless cabin video is on. Watching or taking a snapshot from a camera
+that is off restarts camerad with it, which leaves a gap of a few seconds in
+the Sentry recording. It turns off again about a minute after the last use.
+Starting the car always restarts camerad with every camera before other
+processes launch. No WebRTC session is opened. The wide stream is buffered
 continuously in RAM. Cabin video requires a separate opt-in and is never
 used for detection. A VisionIPC consumer checks an 80 × 48 brightness thumbnail
 up to five times per second. A scene change wakes the detector immediately.
