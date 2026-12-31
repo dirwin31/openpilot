@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openpilot.starpilot.sentry_mode.live import Buffer, Detector, Live, SECOND
+from openpilot.starpilot.sentry_mode.live import Buffer, Detector, Live, SECOND, still
 from openpilot.starpilot.sentry_mode.notifications import message_text
 from openpilot.starpilot.sentry_mode.storage import EventStore, StorageUnavailable
 from openpilot.starpilot.galaxy.sentry_events import SentryEvents
@@ -45,6 +45,31 @@ def test_alert_before_clip_and_deletion(tmp_path):
     store.save_clip(receipt.event_id, [b"deleted"])
   with pytest.raises(StorageUnavailable):
     store.clip("../private")
+
+
+def test_cabin_photo_is_saved_only_while_cabin_recording_is_on(tmp_path):
+  from openpilot.starpilot.sentry_mode.preferences import Preferences
+  live = Live(EventStore(tmp_path / "events"))
+  live.until = 2**63
+  live.cabin.observe(19 * SECOND, b"\xff\xd8cabin\xff\xd9", False)
+  road = b"\xff\xd8road\xff\xd9"
+  receipt = live.record("warning", 20 * SECOND, lambda: True, trigger="approach", jpeg=road)
+  assert live.store.images(receipt.event_id) == ["wide"]
+  live.preferences = Preferences(True, live=True, cabin=True)
+  receipt = live.record("warning", 20 * SECOND, lambda: True, trigger="approach", jpeg=road)
+  assert live.store.image(receipt.event_id, "cabin") == b"\xff\xd8cabin\xff\xd9"
+  receipt = live.record("warning", 40 * SECOND, lambda: True, trigger="approach", jpeg=road)
+  assert live.store.images(receipt.event_id) == ["wide"], "a stale photo is never used"
+
+
+def test_still_shrinks_a_padded_frame_and_rejects_a_short_one():
+  cv2 = pytest.importorskip("cv2")
+  import numpy as np
+  frame = SimpleNamespace(width=1280, stride=1344, height=720, uv_offset=1344 * 736, data=bytes([128]) * (1344 * 1096))
+  jpeg = still(cv2, frame)
+  assert cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR).shape == (360, 640, 3)
+  frame.data = b""
+  assert still(cv2, frame) is None
 
 
 def test_partial_clip_starts_with_keyframe():

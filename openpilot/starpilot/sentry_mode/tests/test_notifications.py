@@ -244,7 +244,7 @@ def test_motion_alerts_attach_saved_camera_images(tmp_path):
       assert headers['Content-Type'].startswith('multipart/form-data')
       assert b'name="files[0]"; filename="wide.jpg"' in body and jpgs['wide'] in body
       assert b'name="files[1]"; filename="cabin.jpg"' in body and jpgs['cabin'] in body
-      assert b'Parked motion detected (warning).' in body
+      assert b'Parked motion detected.' in body
     assert b'name="payload_json"' in paths['/discord'][1]
     assert b'name="event"' in paths['/webhook'][1]
   finally:
@@ -306,9 +306,9 @@ def test_missing_saved_images_send_original_text_contract(tmp_path, monkeypatch,
     sent = calls[0]
     assert not sent.get('files')
     if name == 'discord':
-      assert sent['json']['content'] == 'StarPilot Sentry Mode: Parked motion detected (warning).'
+      assert sent['json']['content'] == 'StarPilot Sentry Mode: Parked motion detected.'
     else:
-      assert sent['data']['content'] == 'StarPilot Sentry Mode: Parked motion detected (warning).'
+      assert sent['data']['content'] == 'StarPilot Sentry Mode: Parked motion detected.'
       assert json.loads(sent['data']['event']) == {'eventId': 'a' * 32, 'kind': 'warning', 'systemTimeMs': 1000000}
   finally:
     owner.close()

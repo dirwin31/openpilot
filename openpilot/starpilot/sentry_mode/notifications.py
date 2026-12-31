@@ -59,7 +59,7 @@ def message_text(job: dict) -> str:
   if valid_person_age(job):
     observation = "Strong movement recorded. Cause unknown" if job.get("trigger") == "impact" else "Parked motion recorded"
     return f"{observation}. A person was in frame {job['personAgeMs'] / 1000:.1f} seconds earlier."
-  return f"Parked motion detected ({job['kind']})."
+  return "The parked car keeps moving." if job['kind'] == 'alarm' else "Parked motion detected."
 
 
 class NotificationUnavailable(Exception):
@@ -724,7 +724,9 @@ class NotificationOwner:
           return 401
         protocol = '/v2/sentry'
         headers['Authorization'] = 'Bearer ' + enrollment['id'] + '.' + enrollment['secret']
-      body = {'token': subscription['token'], 'appId': subscription['appId'], 'kind': job['kind'], 'eventId': job['eventId'],
+      body = {'token': subscription['token'], 'appId': subscription['appId'],
+              'kind': 'warning' if job['kind'] == 'alarm' else job['kind'],  # The relay titles these "Sentry alarm".
+              'eventId': job['eventId'],
               'wallTimeNs': int(job['created'] * 1e9), 'label': subscription['label'],
               **({'detail': message} if job['kind'] == 'battery' or valid_person_age(job) or valid_trigger(job) else {})}
       response = requests.post(relay.rstrip('/') + protocol, json=body, headers=headers, timeout=(3, 10), allow_redirects=False, stream=True)

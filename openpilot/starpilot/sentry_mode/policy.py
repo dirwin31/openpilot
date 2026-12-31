@@ -1,5 +1,6 @@
 """Parked Sentry arming and motion escalation without hardware or I/O."""
 
+from collections import deque
 from dataclasses import dataclass
 import math
 
@@ -9,6 +10,7 @@ LOOP_INTERVAL_SECONDS = 0.1
 ALARM_TRIGGER_COUNT = 25
 ALARM_TIME_SECONDS = 30.0
 RESET_TIME_SECONDS = 60.0
+BURST_WINDOWS = 2.0  # Movement must fill half of twice the warning time, so passing cars don't add up over a minute.
 MAX_SAMPLE_AGE_SECONDS = 0.5
 MAX_UPDATE_GAP_SECONDS = 0.5  # 10 Hz owner may drop a few ticks, not a sleep/resume interval.
 MAX_ACCELERATION_AXIS = 200.0  # Larger than plausible vehicle acceleration; rejects overflow and corrupt samples.
@@ -81,6 +83,7 @@ class SentryPolicy:
     self.previous_magnitude: float | None = None
     self.trigger_count = 0
     self.trigger_started: float | None = None
+    self.recent: deque[float] = deque()
     self.alarm_triggered = False
     self.warning_triggered = False
 
@@ -89,6 +92,7 @@ class SentryPolicy:
     self.previous_magnitude = None
     self.trigger_count = 0
     self.trigger_started = None
+    self.recent.clear()
     self.alarm_triggered = False
     self.warning_triggered = False
 
@@ -173,10 +177,14 @@ class SentryPolicy:
     self.trigger_count += 1
     if self.trigger_started is None:
       self.trigger_started = now
-    if not self.warning_triggered and self.trigger_count == self.settings.warning_trigger_count:
+    self.recent.append(now)
+    while now - self.recent[0] > self.settings.warning_time_seconds * BURST_WINDOWS:
+      self.recent.popleft()
+    if not self.warning_triggered and len(self.recent) >= self.settings.warning_trigger_count:
       self.warning_triggered = True
       return Decision("armed", event="warning")
-    if self.trigger_count > ALARM_TRIGGER_COUNT and now - self.trigger_started >= ALARM_TIME_SECONDS and not self.alarm_triggered:
+    if (self.warning_triggered and self.trigger_count > ALARM_TRIGGER_COUNT and now - self.trigger_started >= ALARM_TIME_SECONDS and
+        not self.alarm_triggered):
       self.alarm_triggered = True
       return Decision("armed", event="alarm")
     return Decision("armed")

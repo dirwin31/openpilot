@@ -1725,6 +1725,23 @@
   .gx-live__frame.gx-sentry-clip__frame { aspect-ratio: 16 / 9; }
   .gx-sentry-clip__frame > :is(video, img), .gx-sentry-clip__status { grid-area: 1 / 1; }
   .gx-sentry-clip__status { display: grid; justify-items: center; gap: var(--sp-2); padding: var(--sp-3); border-radius: var(--radius-md); background: rgb(0 0 0 / .6); color: #fff; font-size: var(--fs-sm); pointer-events: none; }
+  .gx-sentry-clip__frame { overflow: hidden; }
+  .gx-sentry-clip__controls {
+    position: absolute;
+    inset: auto 0 0;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-4) var(--sp-2) 0;
+    background: linear-gradient(transparent, rgb(0 0 0 / .75));
+    color: #fff;
+    font-size: var(--fs-sm);
+    font-variant-numeric: tabular-nums;
+    transition: opacity .15s;
+  }
+  .gx-sentry-clip__controls.is-hidden:not(:has(:focus-visible)) { opacity: 0; pointer-events: none; }
+  .gx-sentry-clip__controls .gx-icon-btn { flex: none; border: 0; background: none; box-shadow: none; color: #fff; }
+  .gx-sentry-clip__controls input { flex: 1; min-width: 0; min-height: var(--touch-target); margin: 0; accent-color: var(--primary); }
   .gx-sentry-event__meta .gx-actions { flex-wrap: wrap; margin-top: var(--sp-2); }
   .gx-sentry-event__meta small { font-size: var(--fs-xs); }
   .gx-sentry-event__pip-label {

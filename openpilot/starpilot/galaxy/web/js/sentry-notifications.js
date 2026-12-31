@@ -11,8 +11,8 @@ const RELAY_CONFIRM = {
   relayForget: { title: "Forget the relay on this comma?", question: "This only clears it here. A copied credential is not revoked.", label: "Forget", danger: true },
 }
 export const alertTypes = [
-  { key: "motion", label: "Motion & alarm notifications",
-    description: "Notify when parked motion or an alarm is detected. Events and photos are still saved when off." },
+  { key: "motion", label: "Motion notifications",
+    description: "Notify when the parked car moves or keeps moving. Events and photos are still saved when off." },
   { key: "approach", label: "Person approaching notifications",
     description: "Notify when Enhanced Sentry sees a person coming closer. Events and video are still saved when off." },
   { key: "linger", label: "Person lingering notifications",

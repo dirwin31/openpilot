@@ -122,6 +122,21 @@ class Detector:
     return (jpg.tobytes(), boxes) if ok else None
 
 
+def still(cv, frame):
+  """A small JPEG of a camera frame."""
+  import numpy as np
+  w, h, stride, offset = frame.width, frame.height, frame.stride, frame.uv_offset
+  if w % 2 or h % 2 or not 128 <= w <= stride or h < 128 or offset < h * stride or len(frame.data) < offset + h // 2 * stride:
+    return None
+  y = np.frombuffer(frame.data, np.uint8, count=h * stride).reshape(h, stride)[:, :w]
+  uv = np.frombuffer(frame.data, np.uint8, count=h // 2 * stride, offset=offset).reshape(h // 2, stride)[:, :w].reshape(h // 2, w // 2, 2)
+  width, height = 640, round(320 * h / w) * 2
+  small = cv.cvtColorTwoPlane(cv.resize(y, (width, height), interpolation=cv.INTER_AREA),
+                              cv.resize(uv, (width // 2, height // 2), interpolation=cv.INTER_AREA), cv.COLOR_YUV2BGR_NV12)
+  ok, jpg = cv.imencode(".jpg", small, [cv.IMWRITE_JPEG_QUALITY, 85])
+  return jpg.tobytes() if ok else None
+
+
 class Live:
   def __init__(self, store):
     self.store = store
@@ -205,7 +220,7 @@ class Live:
       targets = [self.run, self.vision]
       if self.preferences.cabin:
         self.progress["cabin"] = None
-        targets.append(self.run_cabin)
+        targets.extend((self.run_cabin, self.cabin_stills))
       for target in targets:
         worker = threading.Thread(target=target, daemon=True)
         worker.start()
@@ -230,6 +245,27 @@ class Live:
         retry = boot_ns() + 4 * SECOND
         while boot_ns() < min(self.until, retry):
           time.sleep(0.1)
+
+  def cabin_stills(self):
+    """Keeps a recent cabin photo for events. Losing it never interrupts recording."""
+    from msgq.visionipc import VisionIpcClient
+    from openpilot.cereal.visionipc import VisionStreamType
+    client = None
+    while boot_ns() < self.until:
+      try:
+        if client is None:
+          import cv2
+          client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_CABIN, True)
+        frame = client.recv(timeout_ms=100) if client.is_connected() or client.connect(False) else None
+        age = boot_ns() - client.timestamp_eof if frame is not None else -1
+        jpeg = still(cv2, frame) if 0 <= age < SECOND else None
+        if jpeg:
+          with self.lock:
+            self.cabin.observe(time.monotonic_ns() - age, jpeg, False)
+      except Exception:
+        cloudlog.exception("Sentry cabin photo unavailable")
+        client = None
+      time.sleep(1)
 
   def scan(self, detector):
     from msgq.visionipc import VisionIpcClient
@@ -305,7 +341,13 @@ class Live:
       details["trigger"] = trigger
     if muted:
       details["muted"] = True
-    receipt = self.store.record(kind, stamp, images={"wide": jpeg} if jpeg else {}, details=details, permitted=permitted,
+    images = {"wide": jpeg} if jpeg else {}
+    if self.preferences.cabin and boot_ns() < self.until:
+      with self.lock:
+        cabin, _ = self.cabin.evidence(stamp)
+      if cabin:
+        images["cabin"] = cabin
+    receipt = self.store.record(kind, stamp, images=images, details=details, permitted=permitted,
                                 cameras=2 if self.preferences.cabin else 1)
     with self.lock:
       self.buffer.pending[receipt.event_id] = stamp

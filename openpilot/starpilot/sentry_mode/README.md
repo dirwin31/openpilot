@@ -26,6 +26,10 @@ to true. Enable Enhanced Sentry to reveal these controls.
 | Limited visibility delay | 5–60 s | 8 s |
 | Strong movement threshold | 0.10–1.00 g | 0.20 g |
 
+Galaxy shows motion `sensitivity` as a 1–10 slider where 10 reacts to the
+smallest movements. Each step saves a threshold from 0.5 down to 0.02 m/s², and
+the default of 0.04 is step 8. Other saved thresholds show as the closest step.
+
 Lower scores admit more detections and may cause more false sightings.
 Scores describe model output. They do not measure the likelihood of contact.
 Older settings keep their shared approach limit for vehicles with a 50% floor.
@@ -46,7 +50,9 @@ shared memory on device hardware, not persistent event storage.
 
 Arming requires 90 seconds of continuously fresh parked, ignition-off, power
 and motion evidence. Observation runs at 10 Hz, preserving the magnitude-delta
-threshold and warning-count behavior. An alarm requires more than 25 qualifying
+threshold. A motion event requires the warning time's worth of qualifying deltas
+within twice that time, so scattered shakes from passing cars do not add up. A
+repeated-motion event (stored as `alarm`) also requires more than 25 qualifying
 deltas and at least 30 seconds within a 60-second motion window. A stale or
 repeated sample, sensor loss, owner-loop gap, system resume, settings change,
 ignition or shutdown request disarms the policy. Recovery requires rearming.
@@ -54,7 +60,7 @@ A poll with no new sensor message keeps arming while the last sample is fresh.
 Hardwared retains battery accounting and shutdown authority; Sentry neither
 extends parked runtime nor clears shutdown requests.
 
-Warning and alarm records include kind, generated event/session IDs,
+Motion records include kind, generated event/session IDs,
 monotonic/system-clock timestamps and optional person detection age. System time is not proof of an accurate wall
 clock. Storage uses a private namespace-specific directory, at most 512 bounded
 records, and atomic publication without overwriting an existing event. When full,
@@ -112,7 +118,7 @@ can cause missed or false alerts.
 The sensor cannot determine what caused movement. A confirmed person in
 the previous ten seconds can supply a timestamped still. A vehicle sighting
 can also be listed separately when vehicle detection is enabled. Neither
-establishes contact. The existing warning and sustained alarm policy still
+establishes contact. The existing motion and repeated-motion policy still
 runs. Delivery depends on notification settings and connectivity.
 
 Settings show whether the buffers and detector have reported progress within
@@ -129,9 +135,13 @@ the same video channel as route footage and never the Galaxy tunnel, and play
 while they load. MP4 chunks hold half a second because Safari loads a whole
 chunk before playing it.
 
+With cabin recording on, each event also saves a cabin photo. The phone apps
+fetch the event photo through the Galaxy link when an alert arrives and show it
+in the notification. Alerts without a photo or link stay text only.
+
 Protect an event to keep it through bulk deletion and automatic cleanup.
 Unprotect it before deleting it. Continuous mode can remove the oldest
-unprotected warnings and alarms to stay within 512 records and reserve
+unprotected motion events to stay within 512 records and reserve
 2 GiB plus clip space. If reclaimable files cannot cover the space deficit,
 cleanup avoids deleting them for space alone. New events may lack video.
 

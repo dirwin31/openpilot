@@ -216,7 +216,7 @@ DESCRIPTIONS = {
   'sentry:linger': 'Alerts when a person appears close to the car for the selected time.',
   'sentry:impact': 'Alerts on sustained sharp movement. The sensor cannot tell what caused it. Turning this off keeps the evidence.',
   'sentry:live': 'Keeps a rolling wide-camera recording while parked. Alerts can include a person seen up to 10 seconds before a bump. Uses more battery.',
-  'sentry:sensitivity': 'Sets how large an acceleration change must be to count as parked motion. Lower values detect smaller changes.',
+  'sentry:sensitivity': 'Sets how small a movement of the parked car can save an event. Lower it if passing cars or wind set it off.',
   'sentry:warning': 'Sets how long detected motion must persist before a warning is recorded.',
   'sentry:reset': 'Turns off parked motion monitoring and restores its sensitivity and warning persistence defaults.',
   'conditional:reset': 'Restores the saved stop settings to defaults.',

@@ -73,7 +73,7 @@ export class SentryEventsFeed extends SnapshotFeed {
   }
 }
 
-const KINDS = { alarm: { label: "Alarm", icon: "bi-bell" }, warning: { label: "Motion", icon: "bi-exclamation-triangle" },
+const KINDS = { alarm: { label: "Repeated motion", icon: "bi-arrow-repeat" }, warning: { label: "Motion", icon: "bi-exclamation-triangle" },
   selfie: { label: "Selfie", icon: "bi-camera" }, battery: { label: "Low battery", icon: "bi-battery-half" } }
 const pad = (n) => String(n).padStart(2, "0")
 const isoDate = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
@@ -324,7 +324,7 @@ export const SentryEventsPage = {
       <GxConfirmDialog v-if="pendingDelete" labelledby="sentry-delete-title" :title="pendingDelete.all ? 'Delete unprotected events?' : 'Delete this ' + kinds[pendingDelete.kind].label.toLowerCase() + ' event?'"
         :question="pendingDelete.all ? 'Unprotected events, photos and clips will be removed permanently. Protected events stay saved.' : 'Its photos and clips are removed. This cannot be undone.'"
         :confirm-label="pendingDelete.all ? 'Delete unprotected' : 'Delete'" @cancel="pendingDelete = null" @confirm="confirmDelete" />
-      <GxDialog v-if="expanded" labelledby="sentry-photo-title" class="gx-sentry-photo" @close="expanded = null">
+      <GxDialog v-if="expanded" labelledby="sentry-photo-title" class="gx-sentry-photo" persistent @close="expanded = null">
         <h3 id="sentry-photo-title">{{ kinds[expanded.event.kind].label }} · {{ systemTime(expanded.event.systemTimeMs) }}</h3>
         <div v-if="expanded.event.images.length > 1" class="gx-tabs gx-model-mode gx-segmented" role="group" aria-label="Camera">
           <button v-for="camera in expanded.event.images" :key="camera" type="button" :aria-pressed="expanded.camera === camera" @click="expanded.camera = camera">{{ cameraName(camera) }}</button></div>

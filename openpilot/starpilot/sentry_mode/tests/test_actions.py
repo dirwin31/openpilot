@@ -10,9 +10,10 @@ from unittest import mock
 from openpilot.common.test import require_value
 from openpilot.common.params import Params
 from openpilot.starpilot.sentry_mode.actions import commit
+from openpilot.starpilot.sentry_mode.policy import Settings
 from openpilot.starpilot.sentry_mode.preferences import KEY, Preferences, decode, encode
 from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
-from openpilot.starpilot.ui.sentry_owner import ENABLED, LIVE, RESET, SENSITIVITY, WARNING, SentryOwner
+from openpilot.starpilot.ui.sentry_owner import ENABLED, LIVE, RESET, SENSITIVITY, SENSITIVITY_LEVELS, WARNING, SentryOwner, sensitivity_level
 
 
 class SentryActionsTest(unittest.TestCase):
@@ -28,7 +29,7 @@ class SentryActionsTest(unittest.TestCase):
     state = owner.snapshot()
     self.assertFalse(self.path.exists())
     self.assertIn("Off: Motion monitoring is disabled", state.subtitle)
-    self.assertEqual([row.value for row in state.rows], ["Off", "Off", "0.040", "1.0"])
+    self.assertEqual([row.value for row in state.rows], ["Off", "Off", "8", "1.0"])
     self.assertFalse(owner.apply(FeatureSettingsRequest(ENABLED, None, "On")))
     self.assertFalse(self.path.exists())
     self.assertTrue(owner.apply(FeatureSettingsRequest(ENABLED, None, "On", confirmation=True)))
@@ -118,9 +119,11 @@ class SentryActionsTest(unittest.TestCase):
 
   def test_numeric_limits_and_final_parked_recheck(self):
     owner = SentryOwner(self.params, lambda: True)
-    self.assertTrue(owner.apply(FeatureSettingsRequest(SENSITIVITY, None, "0.005", confirmation=True)))
+    for bad in ("0", "11", "0.040", "7.5", "nan", "inf", ""):
+      self.assertFalse(owner.apply(FeatureSettingsRequest(SENSITIVITY, None, bad, confirmation=True)))
+    self.assertTrue(owner.apply(FeatureSettingsRequest(SENSITIVITY, None, "10", confirmation=True)))
     first = self.path.read_bytes()
-    self.assertEqual(require_value(decode(first)).settings.sensitivity, 0.005)
+    self.assertEqual(require_value(decode(first)).settings.sensitivity, 0.02)
     self.assertFalse(owner.apply(FeatureSettingsRequest(WARNING, first, "10.1", confirmation=True)))
     self.assertEqual(self.path.read_bytes(), first)
     self.assertTrue(owner.apply(FeatureSettingsRequest(WARNING, first, "10.0", confirmation=True)))
@@ -133,6 +136,17 @@ class SentryActionsTest(unittest.TestCase):
       return calls < 3
     self.assertFalse(commit(self.params, encode(Preferences(True)), None, parked).committed)
     self.assertFalse(self.path.exists())
+
+  def test_sensitivity_levels_rise_with_sensitivity_and_keep_saved_values(self):
+    self.assertEqual(sorted(SENSITIVITY_LEVELS, reverse=True), list(SENSITIVITY_LEVELS))
+    self.assertEqual([sensitivity_level(value) for value in SENSITIVITY_LEVELS], list(range(1, 11)))
+    self.assertEqual([sensitivity_level(value) for value in (0.005, 0.045, 1.0)], [10, 8, 1])
+    raw = encode(Preferences(True, Settings(0.045)))
+    self.path.write_bytes(raw)
+    owner = SentryOwner(self.params, lambda: True)
+    row = next(row for row in owner.snapshot().rows if row.key == SENSITIVITY)
+    self.assertEqual((row.value, row.default_value), ("8", "8"))
+    self.assertEqual(self.path.read_bytes(), raw)
 
   def test_bad_raw_and_post_replace_uncertainty(self):
     self.assertFalse(commit(self.params, b'{"version":9}', None, lambda: True).committed)

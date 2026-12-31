@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import replace
+import math
 
 from openpilot.starpilot.sentry_mode.actions import WriteResult, commit
 from openpilot.starpilot.sentry_mode.policy import Settings
@@ -15,6 +16,8 @@ ENABLED = "sentry:enabled"
 LIVE = "sentry:live"
 SENSITIVITY = "sentry:sensitivity"
 WARNING = "sentry:warning"
+# Saved acceleration changes in m/s² for sensitivity 1 to 10. A still car reads up to about 0.018.
+SENSITIVITY_LEVELS = (0.5, 0.35, 0.25, 0.17, 0.12, 0.08, 0.06, 0.04, 0.03, 0.02)
 EXTRAS = {"sentry:vehicle": "Vehicle approaching", "sentry:obstruction": "Camera view obscured", "sentry:cabin": "Record cabin video"}
 NUMERIC = {
   "person_score": "Minimum person score", "growth": "Person approach size increase", "duration": "Lingering time",
@@ -22,6 +25,11 @@ NUMERIC = {
   "obstruction_delay": "Limited visibility delay", "threshold": "Strong movement threshold",
 }
 ALERTS = {"sentry:approach": "Person approaching", "sentry:linger": "Person lingering", "sentry:impact": "Strong movement alerts"}
+
+
+def sensitivity_level(threshold: float) -> int:
+  """The closest level, for values saved before there were levels."""
+  return 1 + min(range(len(SENSITIVITY_LEVELS)), key=lambda i: abs(math.log(SENSITIVITY_LEVELS[i] / threshold)))
 
 
 class SentryOwner:
@@ -59,9 +67,9 @@ class SentryOwner:
                               available=allowed and saved.preferences.enabled,
                               reason=("Keeps the wide camera recording and checks for people. Uses more battery." if saved.preferences.enabled
                                       else "Enable parked motion monitoring first") if allowed else reason),
-                   FeatureRow(SENSITIVITY, "Motion sensitivity", f"{settings.sensitivity:.3f}", saved.raw,
-                              step=0.001, minimum=0.005, maximum=1.0, available=allowed,
-                              reason="Lower values detect smaller acceleration changes" if allowed else reason),
+                   FeatureRow(SENSITIVITY, "Motion sensitivity", str(sensitivity_level(settings.sensitivity)), saved.raw,
+                              step=1, minimum=1, maximum=len(SENSITIVITY_LEVELS), available=allowed,
+                              reason="Higher values detect smaller movements" if allowed else reason),
                    FeatureRow(WARNING, "Warning persistence", f"{settings.warning_time_seconds:.1f}", saved.raw,
                               step=0.1, minimum=0.1, maximum=10.0, unit="s", available=allowed,
                               reason="Controls how much motion is needed before a warning" if allowed else reason)))
@@ -82,7 +90,8 @@ class SentryOwner:
                                  reason=("Saves interior footage with events" if key == "sentry:cabin" else
                                          "Send through enabled motion channels") if allowed else reason))
     initial = Preferences()
-    defaults = {ENABLED: 'Off', LIVE: 'Off', SENSITIVITY: f'{initial.settings.sensitivity:.3f}', WARNING: f'{initial.settings.warning_time_seconds:.1f}'}
+    defaults = {ENABLED: 'Off', LIVE: 'Off', SENSITIVITY: str(sensitivity_level(initial.settings.sensitivity)),
+                WARNING: f'{initial.settings.warning_time_seconds:.1f}'}
     defaults.update({f"sentry:{key}": "On" if default else "Off" for key, default in ALERT_DEFAULTS.items()})
     rows = [replace(row, default_value=defaults[row.key]) if row.key in defaults else row for row in rows]
     return FeatureSettingsState(page="sentry", title="Sentry motion settings",
@@ -132,8 +141,12 @@ class SentryOwner:
       elif request.key in (SENSITIVITY, WARNING):
         try:
           number = float(request.value)
-          settings = (Settings(number, preferences.settings.warning_time_seconds) if request.key == SENSITIVITY else
-                      Settings(preferences.settings.sensitivity, number))
+          if request.key == SENSITIVITY:
+            if not number.is_integer() or not 1 <= number <= len(SENSITIVITY_LEVELS):
+              return False
+            settings = Settings(SENSITIVITY_LEVELS[int(number) - 1], preferences.settings.warning_time_seconds)
+          else:
+            settings = Settings(preferences.settings.sensitivity, number)
         except (ValueError, TypeError, OverflowError):
           return False
         target = replace(preferences, settings=settings)

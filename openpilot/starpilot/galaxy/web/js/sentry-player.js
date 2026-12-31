@@ -1,9 +1,12 @@
 import { markRaw } from "../vendor/vue/vue.esm-browser.js"
 import { ClipStream, clipLayout } from "./clip-stream.js"
+import { GxIconButton } from "./icon-button.js"
+import { replayTime } from "./replay.js"
 import { GxDialog } from "./dialog.js"
 import { PATH_LABELS } from "./live-camera.js"
 import { ReplayChannel, loadFootage } from "./replay-channel.js"
 
+const CONTROLS_MS = 1500
 export const cameraName = camera => camera === "cabin" ? "Cabin" : "Road"
 export const imageUrl = (event, camera) => "./api/sentry/image/" + event.eventId + "/" + camera
 export const clipUrl = (event, camera) => "./api/sentry/" + (event.media[camera] === "mp4" ? "video/" : "clip/") + event.eventId + "/" + camera
@@ -13,12 +16,12 @@ export const playable = event => ["wide", "cabin"].filter(camera => event.media?
 // Plays one event's saved clips. Away from the comma's network they arrive over the video channel, never the Galaxy tunnel.
 export const SentryPlayer = {
   name: "SentryPlayer",
-  components: { GxDialog },
+  components: { GxDialog, GxIconButton },
   props: { event: { type: Object, required: true }, title: { type: String, required: true }, time: { type: String, required: true },
     initialCamera: { type: String, required: true }, remote: Boolean, unauthorized: { type: Function, required: true } },
   emits: ["close"],
   data() {
-    return { generation: 0, camera: this.initialCamera, src: "", waiting: true, error: "", relayError: "", loading: null, videoPath: "", blobs: {} }
+    return { generation: 0, camera: this.initialCamera, src: "", waiting: true, error: "", relayError: "", loading: null, paused: true, position: 0, length: 0, scrub: null, controls: true, videoPath: "", blobs: {} }
   },
   computed: {
     cameras() { return ["wide", "cabin"].filter(camera => playable(this.event).includes(camera) || this.event.recording?.includes(camera)) },
@@ -34,11 +37,12 @@ export const SentryPlayer = {
   mounted() { this.start() },
   beforeUnmount() {
     this.retire()
+    clearTimeout(this.hiding)
     this.channel?.close()
     for (const url of Object.values(this.blobs)) URL.revokeObjectURL(url)
   },
   methods: {
-    cameraName, clipName, playable,
+    cameraName, clipName, playable, replayTime,
     // Browsers keep downloading a removed video until its source is cleared.
     retire() {
       this.generation++  // A new key gives a retry of the same address a fresh video.
@@ -49,8 +53,45 @@ export const SentryPlayer = {
       const video = this.$refs.video
       if (video) { video.pause(); video.removeAttribute("src"); video.load() }
       this.src = this.error = this.relayError = ""
-      this.loading = null
-      this.waiting = true
+      this.loading = this.scrub = null
+      this.waiting = this.paused = true
+      this.position = this.length = 0
+      this.showControls()
+    },
+    // Controls stay up while paused or scrubbing and get out of the way soon after playback starts.
+    showControls() {
+      clearTimeout(this.hiding)
+      this.controls = true
+      if (!this.paused && this.scrub === null) this.hiding = setTimeout(() => { this.controls = false }, CONTROLS_MS)
+    },
+    sync(event) {
+      const video = event.currentTarget
+      if (video !== this.$refs.video) return
+      this.position = video.currentTime
+      this.length = Number.isFinite(video.duration) ? video.duration : 0
+      if (this.paused !== video.paused) { this.paused = video.paused; this.showControls() }
+    },
+    togglePlay() {
+      const video = this.$refs.video
+      if (video.paused) video.play().catch(() => {})
+      else video.pause()
+    },
+    tap(event) {
+      if (event.pointerType === "mouse") { if (event.button === 0) this.togglePlay() }
+      else if (this.controls && !this.paused) { clearTimeout(this.hiding); this.controls = false }
+      else this.showControls()
+    },
+    preview(event) { this.scrub = Number(event.target.value); this.showControls() },
+    seek(event) {
+      this.$refs.video.currentTime = this.position = Number(event.target.value)
+      this.scrub = null
+      this.showControls()
+    },
+    fullscreen() {
+      const { frame, video } = this.$refs
+      if (document.fullscreenElement) document.exitFullscreen()
+      else if (frame.requestFullscreen) frame.requestFullscreen().catch(() => {})
+      else video.webkitEnterFullscreen?.()  // iPhone only opens the video itself.
     },
     choose(camera) {
       if (camera === this.camera) return
@@ -112,19 +153,25 @@ export const SentryPlayer = {
       this.error = "This clip could not play. Check the connection to the comma and try again."
     },
   },
-  template: `<GxDialog labelledby="sentry-play-title" class="gx-sentry-photo" @close="$emit('close')">
+  template: `<GxDialog labelledby="sentry-play-title" class="gx-sentry-photo" persistent @close="$emit('close')">
     <div class="gx-sentry-clip__head">
       <div><h3 id="sentry-play-title">{{ title }}</h3><p class="gx-note">{{ time }}</p></div>
       <button type="button" class="gx-icon-btn" aria-label="Close clip" @click="$emit('close')"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
     </div>
-    <div class="gx-live__frame gx-sentry-clip__frame">
-      <video v-if="src" v-show="!problem" ref="video" :key="generation" :disableRemotePlayback="remote" controls playsinline muted autoplay preload="auto" :src="src" :poster="poster" :aria-label="cameraName(camera) + ' camera clip'"
-        @waiting="waiting = true" @playing="waiting = false" @canplay="waiting = false" @timeupdate="stream?.pump()" @seeking="waiting = true; stream?.pump()" @seeked="waiting = false" @error="videoError"></video>
+    <div ref="frame" class="gx-live__frame gx-sentry-clip__frame" @pointermove="$event.pointerType === 'mouse' && showControls()">
+      <video v-if="src" v-show="!problem" ref="video" :key="generation" :disableRemotePlayback="remote" playsinline muted autoplay preload="auto" :src="src" :poster="poster" :aria-label="cameraName(camera) + ' camera clip'"
+        @waiting="waiting = true" @playing="waiting = false" @canplay="waiting = false" @timeupdate="stream?.pump(); sync($event)" @play="sync" @pause="sync" @ended="sync" @durationchange="sync" @pointerup="tap" @seeking="waiting = true; stream?.pump()" @seeked="waiting = false" @error="videoError"></video>
       <img v-else-if="poster && !problem" :src="poster" alt="" class="gx-media">
       <div v-if="problem" class="gx-live__placeholder" role="alert"><i class="bi bi-camera-video-off" aria-hidden="true"></i><span>{{ problem }}</span>
         <div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="start">Try again</button>
           <a v-if="relayError" class="gx-btn gx-btn--tonal" href="#/cameras/live">Relay settings</a></div></div>
       <div v-else-if="waiting" class="gx-sentry-clip__status" role="status"><span class="gx-spinner gx-spinner--lg" aria-hidden="true"></span>{{ status }}</div>
+      <div v-if="src && !problem" class="gx-sentry-clip__controls" :class="{ 'is-hidden': !controls }">
+        <GxIconButton :label="paused ? 'Play' : 'Pause'" :icon="paused ? 'bi-play-fill' : 'bi-pause-fill'" @click="togglePlay" />
+        <span>{{ replayTime(scrub ?? position) }} / {{ replayTime(length) }}</span>
+        <input type="range" aria-label="Clip position" :aria-valuetext="replayTime(scrub ?? position)" min="0" :max="length" step="0.1" :value="scrub ?? position" @input="preview" @change="seek" @pointercancel="scrub = null; showControls()">
+        <GxIconButton label="Fullscreen video" icon="bi-fullscreen" @click="fullscreen" />
+      </div>
       <span v-if="remote && pathLabel && !src && !problem" class="gx-live__badge gx-video-path gx-pill gx-pill--dot">{{ pathLabel }}</span>
     </div>
     <div class="gx-sentry-clip__bar">

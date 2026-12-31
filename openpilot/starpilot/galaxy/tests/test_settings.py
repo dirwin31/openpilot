@@ -703,7 +703,7 @@ class SettingsGatewayTest(SettingsGatewayFixture):
     from openpilot.starpilot.sentry_mode.preferences import KEY, decode
     self.context.value = AuthorityContext(True, None, None)
     page = self.page("sentry")
-    self.assertEqual([row["value"] for row in page["rows"]], ["Off", "Off", "0.040", "1.0"])
+    self.assertEqual([row["value"] for row in page["rows"]], ["Off", "Off", "8", "1.0"])
     self.assertFalse(Path(self.params.get_param_path(KEY)).exists())
     intent = self.gateway.preview(page["view"], 0, 1, self.session, self.generation)
     self.assertIn("development opt-in", intent["question"])
