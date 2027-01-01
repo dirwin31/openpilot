@@ -312,4 +312,13 @@ class TestBluetoothCompact(unittest.TestCase):
       page._open_device("AA:BB:CC:DD:EE:FF")
     labels = [(item.label, item.subtitle) for item in device_page._scroller.items]
     self.assertIn(("use bluetooth hotspot", "hotspot unavailable"), labels)
-    self.assertIn(("retry hotspot", "reconnect personal hotspot"), labels)
+    self.assertIn(("retry hotspot", "reconnect phone hotspot"), labels)
+
+    phone = {"address": "AA:BB:CC:DD:EE:FF", "name": "Pixel", "paired": True, "connected": True, "phone": True}
+    for capable in (True, False):
+      page.status = {**page.status, "devices": [{**phone, "panCapable": capable}],
+                     "pan": {"version": 1, "enabled": False, "address": "", "state": "disabled"}}
+      with patch("openpilot.starpilot.ui.bluetooth_compact.BigButton", Button), \
+           patch("openpilot.starpilot.ui.bluetooth_compact.GreyBigButton", Button):
+        page._rebuild_device_page()
+      self.assertEqual("use bluetooth hotspot" in [item.label for item in device_page._scroller.items], capable)

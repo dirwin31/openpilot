@@ -18,10 +18,11 @@ class FakeBluetooth:
   def __init__(self):
     self.parked = True
     self.calls = []
+    self.devices = []
 
   def snapshot(self, *, session=None):
     return {'version': 1, 'available': True, 'parked': self.parked, 'powered': True,
-            'discovering': False, 'devices': [], 'errorCode': None, 'pairing': None}
+            'discovering': False, 'devices': self.devices, 'errorCode': None, 'pairing': None}
 
   def request(self, operation, *, address=None, enabled=None, session=None, prompt_id=None, accepted=None, value=''):
     self.calls.append((operation, address))
@@ -166,6 +167,15 @@ class BluetoothPanHttpTest(unittest.TestCase):
     # A hotspot that cannot let go (e.g. driving) never fails the Bluetooth forget itself
     with patch.object(self.pan, 'forget_peer', side_effect=BluetoothRejected('Park first', code='park_required')):
       self.assertEqual(self.request('/api/bluetooth/action', {'operation': 'forget', 'address': 'AA:BB:CC:DD:EE:FF'}, cookie)[0], 200)
+
+    # Any paired phone with a hotspot profile is offered, whatever its make
+    self.bluetooth.devices = [
+      {'address': 'AA:BB:CC:00:00:01', 'name': 'iPhone', 'paired': True, 'panCapable': True},
+      {'address': 'AA:BB:CC:00:00:02', 'name': 'Pixel', 'paired': True, 'panCapable': True},
+      {'address': 'AA:BB:CC:00:00:03', 'name': 'Nearby', 'paired': False, 'panCapable': True},
+      {'address': 'AA:BB:CC:00:00:04', 'name': 'Speaker', 'paired': True, 'panCapable': False},
+    ]
+    self.assertEqual([phone['name'] for phone in self.request('/api/bluetooth/pan', cookie=cookie)[1]['phones']], ['iPhone', 'Pixel'])
 
     # Retired actions on /api/bluetooth/action stay 400
     self.assertEqual(self.request('/api/bluetooth/action', {'operation': 'pan_connect', 'address': 'AA:BB:CC:DD:EE:FF'}, cookie)[0], 400)

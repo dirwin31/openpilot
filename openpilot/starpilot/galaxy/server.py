@@ -1393,8 +1393,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
             devices = bluetooth_owner().snapshot().get('devices', [])
           except (OSError, RuntimeError):
             devices = []
-          result['phones'] = [{'address': d['address'], 'name': d.get('name') or 'iPhone'}
-                              for d in devices if d.get('paired') is True and d.get('iphone') is True]
+          result['phones'] = [{'address': d['address'], 'name': d.get('name') or 'Phone'}
+                              for d in devices if d.get('paired') is True and d.get('panCapable') is True]
         except (OSError, RuntimeError):
           self.json(503, {'error': 'Bluetooth hotspot status is unavailable'})
         else:

@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import pytest
 
-from openpilot.starpilot.bluetooth.owner import BluetoothRejected, BluetoothUnavailable
+from openpilot.starpilot.bluetooth.owner import IAP2_UUID, NAP_UUID, BluetoothRejected, BluetoothUnavailable
 from openpilot.starpilot.bluetooth.pan import (
   BACKOFF_SECONDS,
   GIVEN_UP_RETRY_S,
   HEALTH_FAIL_THRESHOLD,
   HEALTH_PROBE_INTERVAL_S,
-  IAP2_UUID,
-  NAP_UUID,
   BluetoothPanOwner,
   PanBus,
   pan_interface_unhealthy,
@@ -331,7 +329,7 @@ def test_an_attempt_the_iphone_drops_backs_off_instead_of_redialing(tmp_path):
   assert owner.reconcile_once()['state'] == 'connecting'
   dropped = owner.reconcile_once()
   assert dropped['state'] == 'error' and dropped['errorCode'] == 'hotspot_unavailable' and dropped['retrying'] is True
-  assert 'Allow Others to Join' in dropped['detail']
+  assert 'Allow Others to Join' in dropped['detail'] and 'Bluetooth tethering' in dropped['detail']
   for _ in range(5):
     owner.reconcile_once()
   assert len(bus.activations) == 1
@@ -458,13 +456,21 @@ def test_missing_phone_recovers_without_losing_selection(tmp_path):
   assert bus.peer_path == bus.devices[PHONE_A]['path']
 
 
-def test_paired_android_cannot_enable_iphone_hotspot(tmp_path):
+def test_paired_android_hotspot_carries_internet(tmp_path):
   owner, bus, *_ = make_owner(tmp_path)
-  bus.devices[PHONE_A]['uuids'] = (NAP_UUID,)
+  bus.devices[PHONE_A].update(name='Pixel', uuids=(NAP_UUID,))
+  owner.enable(PHONE_A)
+  state = _reconcile_settled(owner)
+  assert (state['state'], state['peerName'], state['carryingDefault']) == ('active', 'Pixel', True)
+
+
+def test_device_without_a_hotspot_profile_is_refused(tmp_path):
+  owner, bus, *_ = make_owner(tmp_path)
+  bus.devices[PHONE_A]['uuids'] = ('0000110b-0000-1000-8000-00805f9b34fb',)
   with pytest.raises(BluetoothRejected) as error:
     owner.enable(PHONE_A)
-  assert error.value.code == 'not_iphone'
-  assert not owner.snapshot()['enabled']
+  assert error.value.code == 'no_hotspot'
+  assert not owner.snapshot()['enabled'] and not read_config(tmp_path)['enabled']
 
 
 def test_handoff_waits_for_kernel_route(tmp_path):

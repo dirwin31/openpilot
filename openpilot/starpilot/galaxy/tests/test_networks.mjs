@@ -94,14 +94,14 @@ assert.match(phoneDetail(), /^Ready · Android companion\./)
 vm.phone = { ...companion, connected: false }
 assert.equal(phoneDetail(), '')
 vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'active', connected: true, internetOk: true, carryingDefault: true, errorCode: null }
-assert.equal(phoneDetail(), 'Active · iPhone Bluetooth hotspot')
+assert.equal(phoneDetail(), 'Active · Bluetooth hotspot')
 vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'connected', connected: true, internetOk: true, carryingDefault: false, errorCode: null }
-assert.match(phoneDetail(), /^Ready · iPhone Bluetooth hotspot\. The comma uses it only when Wi-Fi and Cellular have no internet\.$/)
+assert.match(phoneDetail(), /^Ready · Bluetooth hotspot\. The comma uses it only when Wi-Fi and Cellular have no internet\.$/)
 vm.pan = { version: 1, enabled: true, address: 'AA:BB:CC:DD:EE:FF', state: 'standby', connected: false, internetOk: false, carryingDefault: false, errorCode: null, detail: 'Standing by; Wi-Fi is in use.' }
 assert.equal(vm.panStatusText({ address: 'AA:BB:CC:DD:EE:FF' }), 'Standing by · Standing by; Wi-Fi is in use.')
-assert.match(phoneDetail(), /^Standing by · iPhone Bluetooth hotspot\./)
+assert.match(phoneDetail(), /^Standing by · Bluetooth hotspot\./)
 vm.snapshot = { ...vm.snapshot, order: ['bluetooth', 'wifi', 'cellular'] }
-assert.equal(NetworksPage.computed.panRole.call(vm), 'The comma uses it first whenever the iPhone is nearby.')
+assert.equal(NetworksPage.computed.panRole.call(vm), 'The comma uses it first whenever the phone is nearby.')
 vm.snapshot = { ...vm.snapshot, order: ['wifi', 'bluetooth', 'cellular'] }
 assert.equal(NetworksPage.computed.panRole.call(vm), 'The comma uses it only when Wi-Fi has no internet.')
 vm.snapshot = { ...vm.snapshot, order: value.order }
@@ -118,7 +118,7 @@ assert.equal(vm.phone, null)
 assert.equal(vm.pan, null)
 assert.equal(vm.error, '')
 assert.ok(NetworksPage.template.includes('Internet from Android app'))
-assert.ok(NetworksPage.template.includes('Internet from iPhone hotspot'))
+assert.ok(NetworksPage.template.includes('Internet from Bluetooth hotspot'))
 assert.ok(NetworksPage.template.includes("panAction(isPanPeer(phone) ? 'disable' : 'enable'"))
 vm.stop()
 assert.equal(vm.phone, null)
@@ -127,7 +127,7 @@ assert.equal(vm.pan, null)
 assert.equal(NetworksPage.components.ConnectionLogs, ConnectionLogs)
 assert.ok(NetworksPage.template.includes("<ConnectionLogs v-if=\"mode === 'local'\" panel"))
 
-// Bluetooth hotspot: one toggle per paired iPhone, and a plain answer when the comma can't do it.
+// Bluetooth hotspot: one toggle per paired phone, and a plain answer when the comma can't do it.
 {
   const page = instance()
   Object.defineProperties(page, Object.fromEntries(['panPhones', 'panUnsupported'].map(key => [key, { get: () => NetworksPage.computed[key].call(page) }])))
@@ -150,7 +150,7 @@ assert.ok(NetworksPage.template.includes("<ConnectionLogs v-if=\"mode === 'local
   assert.deepEqual(calls, [['./api/bluetooth/pan', { operation: 'disable' }]])
   // The hotspot reply carries no phone list; the page keeps the one it had.
   assert.deepEqual(page.pan.phones, [iphone])
-  assert.equal(page.panStatusText(iphone).startsWith('Uses iPhone data'), true)
+  assert.equal(page.panStatusText(iphone).startsWith("Uses this phone's data"), true)
   globalThis.fetch = async () => ({ ok: false, status: 409, json: async () => ({ error: 'refused', code: 'park_required' }) })
   assert.equal(await page.panAction('enable', { address: iphone.address }), false)
   assert.equal(page.panError, 'Park before turning on the Bluetooth hotspot.')

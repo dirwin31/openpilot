@@ -12,6 +12,7 @@ const ADDRESS = /^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$/
 const OPERATIONS = new Set(["power", "scan", "stop_scan", "connect", "disconnect", "forget", "pair", "accept_pair", "pairing_response", "cancel_pair"])
 const PAN_STATES = new Set(["disabled", "waiting_phone", "standby", "connecting", "connected", "active", "radio_off", "error"])
 const PAIR_STATES = new Set(["pairing", "paired", "failed", "canceled"])
+export const HOTSPOT_HINT = "Turn on Allow Others to Join (iPhone) or Bluetooth tethering (Android)."
 const BLUETOOTH_ERRORS = {
   radio_unavailable: "Bluetooth radio support is unavailable on this device.",
   adapter_unavailable: "No Bluetooth adapter was detected. Turn Bluetooth on, then refresh.",
@@ -23,12 +24,12 @@ const BLUETOOTH_ERRORS = {
   session_expired: "The pairing session expired. Refresh and start pairing again.",
   changed: "The Bluetooth device or pairing request changed. Refresh and try again.",
   unreachable: "The device didn't respond. Make sure it's on, nearby and not connected to another phone or app (like the Uniden app), then try again.",
-  not_iphone: "Select a paired iPhone to use its Bluetooth hotspot.",
-  not_paired: "Pair this iPhone with the comma before enabling Bluetooth hotspot.",
+  no_hotspot: "Select a paired phone that can share its internet over Bluetooth.",
+  not_paired: "Pair this phone with the comma before enabling Bluetooth hotspot.",
   not_enabled: "Bluetooth hotspot is currently off.",
-  hotspot_unavailable: "Personal Hotspot is unavailable. Turn on Allow Others to Join on your iPhone.",
-  address_failed: "Could not get an IP address from your iPhone. Toggle Personal Hotspot off and on, then retry.",
-  internet_unavailable: "Hotspot connected, but the iPhone has no cellular internet or DNS.",
+  hotspot_unavailable: `Hotspot is unavailable. ${HOTSPOT_HINT}`,
+  address_failed: "Could not get an IP address from your phone. Turn its hotspot off and on, then retry.",
+  internet_unavailable: "Hotspot connected, but the phone has no cellular internet or DNS.",
 }
 export const bluetoothError = (code) => BLUETOOTH_ERRORS[code] || "Bluetooth could not complete the request. Refresh to try again."
 const PROMPT_KINDS = new Set(["pin", "passkey", "confirmation", "authorization", "display_pin", "display_passkey"])

@@ -1,4 +1,4 @@
-"""Connect a paired iPhone hotspot through BlueZ and networkd."""
+"""Connect a paired phone's hotspot through BlueZ and networkd."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -21,14 +21,12 @@ from jeepney.io.threading import DBusRouter, open_dbus_connection
 from jeepney.low_level import MessageType
 
 from openpilot.starpilot.bluetooth.owner import (
-  ADAPTER, BLUEZ, DEVICE, BluetoothRejected, BluetoothUnavailable, normalized_address,
+  ADAPTER, BLUEZ, DEVICE, HOTSPOT_HINT, NAP_UUID, BluetoothRejected, BluetoothUnavailable, normalized_address, pan_capable,
 )
 from openpilot.starpilot.bluetooth.radio_preference import RadioPreference
 from openpilot.starpilot.galaxy.hotspot import atomic_json
 from openpilot.starpilot.system.networkd_client import NetworkdClient
 
-NAP_UUID = '00001116-0000-1000-8000-00805f9b34fb'
-IAP2_UUID = '00000000-deca-fade-deca-deafdecacafe'
 NETWORK1_IFACE = 'org.bluez.Network1'
 
 OBJECT_MANAGER = 'org.freedesktop.DBus.ObjectManager'
@@ -50,8 +48,8 @@ UPLINK_PREFIXES = (('wlan', 'wifi'), ('ppp', 'cellular'), ('wwan', 'cellular'), 
 UPLINK_NAMES = {'wifi': 'Wi-Fi', 'cellular': 'Cellular'}
 MAX_FAILED_ATTEMPTS = len(BACKOFF_SECONDS) + 1
 GIVEN_UP_RETRY_S = 3600.0
-GIVEN_UP_DETAIL = ('Personal Hotspot kept refusing. Turn on Allow Others to Join on your iPhone; '
-                   + 'the comma asks again within the hour, on the next drive or when the iPhone reconnects.')
+GIVEN_UP_DETAIL = (f'The phone kept refusing. {HOTSPOT_HINT} '
+                   + 'The comma asks again within the hour, on the next drive or when the phone reconnects.')
 OUTRANKED_DOWN_CHECKS = 2
 
 _STATUS_CACHE: dict[str, tuple[tuple[int, int, int], dict[str, Any]]] = {}
@@ -387,7 +385,7 @@ class _Superseded(Exception):
 
 
 class BluetoothPanOwner:
-  """Manage one opt-in iPhone hotspot."""
+  """Manage one opt-in phone hotspot."""
 
   def __init__(self, parked: Callable[[], bool], *, root: Path | None = None, status_path: Path = STATUS_PATH,
                radio_preference: RadioPreference | None = None, bus_factory: Callable[[], PanBus] = PanBus,
@@ -557,8 +555,8 @@ class BluetoothPanOwner:
         raise BluetoothRejected('Pair this device before enabling Bluetooth hotspot', code='not_paired')
       if not peer['path'].startswith(bluez['adapter_path'] + '/'):
         raise BluetoothRejected('Device is on another Bluetooth adapter', code='changed')
-      if IAP2_UUID not in peer['uuids']:
-        raise BluetoothRejected('Select a paired iPhone', code='not_iphone')
+      if not pan_capable(peer['uuids']):
+        raise BluetoothRejected('Select a paired phone with a Bluetooth hotspot', code='no_hotspot')
       if self._stop.is_set() or not self.parked():
         raise BluetoothRejected('Park before enabling Bluetooth hotspot', code='park_required')
       same_peer = self._config['address'] == address
@@ -713,7 +711,7 @@ class BluetoothPanOwner:
       self._reset_health()
       if not self._failed_attempts:
         self._emit_log('bt_pan_attempt_dropped', has_address=True)
-      return self._advance_backoff('hotspot_unavailable', 'Turn on Allow Others to Join on your iPhone.', peer_name)
+      return self._advance_backoff('hotspot_unavailable', HOTSPOT_HINT, peer_name)
     return self._connect(bus, peer, read)
 
   def _check_link(self, bus: PanBus, peer: dict, read) -> dict[str, Any]:
@@ -728,7 +726,7 @@ class BluetoothPanOwner:
           return self._publish('connecting', peer_name=name, detail='Waiting for an IP address.')
         read(bus.disconnect)
         self._reset_health()
-        return self._advance_backoff('address_failed', 'Could not get an IP address from the iPhone.', name)
+        return self._advance_backoff('address_failed', 'Could not get an IP address from the phone.', name)
       healthy = self._probe_pan_health(interface, lease.get('dns', []), read)
       if healthy != bus.preferred:
         read(bus.lease, healthy)
@@ -765,7 +763,7 @@ class BluetoothPanOwner:
     if current['network_connected']:
       return self._publish('standby', peer_name=name, detail='Another Bluetooth connection is in use.')
     if not current['has_nap']:
-      return self._advance_backoff('hotspot_unavailable', 'Turn on Allow Others to Join on your iPhone.', name)
+      return self._advance_backoff('hotspot_unavailable', HOTSPOT_HINT, name)
 
     try:
       read(bus.connect, current['path'])
@@ -776,7 +774,7 @@ class BluetoothPanOwner:
     except (BluetoothUnavailable, RuntimeError, OSError):
       if not self._failed_attempts:
         self._emit_log('bt_pan_activate_failed', has_address=True)
-      return self._advance_backoff('hotspot_unavailable', 'Could not connect to Personal Hotspot on this iPhone.', name)
+      return self._advance_backoff('hotspot_unavailable', f'Could not connect to the hotspot. {HOTSPOT_HINT}', name)
     self._connecting_since = self.clock()
     return self._publish('connecting', peer_name=name)
 

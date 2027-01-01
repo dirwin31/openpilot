@@ -45,12 +45,20 @@ def set_device_class(major: int, minor: int) -> bool:
 BLUEZ = 'org.bluez'
 ADAPTER = 'org.bluez.Adapter1'
 DEVICE = 'org.bluez.Device1'
+NAP_UUID = '00001116-0000-1000-8000-00805f9b34fb'
+IAP2_UUID = '00000000-deca-fade-deca-deafdecacafe'
+HOTSPOT_HINT = 'Turn on Allow Others to Join (iPhone) or Bluetooth tethering (Android).'
 # BlueZ Connect failures that mean the device never answered.
 UNREACHABLE_ERRORS = ('org.bluez.Error.Failed', 'org.bluez.Error.NotAvailable', 'org.bluez.Error.NotReady',
                       'org.bluez.Error.ConnectionAttemptFailed', 'org.bluez.Error.BREDR.ProfileUnavailable')
 AGENT = 'org.bluez.Agent1'
 AGENT_PATH = '/org/starpilot/bluetooth/pairing'
 ADMISSION_LOCK = Path('/data/starpilot/bluetooth-owner.lock')
+
+
+def pan_capable(uuids) -> bool:
+  """A phone that can share internet over Bluetooth; iPhones may hide NAP until Personal Hotspot is on."""
+  return NAP_UUID in uuids or IAP2_UUID in uuids
 
 
 class PairingSession:
@@ -259,10 +267,8 @@ class BlueZ:
                       'paired': props.get('Paired') is True, 'connected': props.get('Connected') is True,
                       'trusted': props.get('Trusted') is True,
                       'audioSink': '0000110b-0000-1000-8000-00805f9b34fb' in profiles,
-                      'panCapable': '00001116-0000-1000-8000-00805f9b34fb' in profiles,
-                      'iphone': '00000000-deca-fade-deca-deafdecacafe' in profiles,
-                      'phone': major_class == 2 or '00000000-deca-fade-deca-deafdecacafe' in profiles or
-                               '00001116-0000-1000-8000-00805f9b34fb' in profiles})
+                      'panCapable': pan_capable(profiles),
+                      'phone': major_class == 2 or pan_capable(profiles)})
     return devices
 
   def ensure_name(self, path: str, adapter: dict) -> dict:

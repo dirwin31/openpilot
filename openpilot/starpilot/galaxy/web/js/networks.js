@@ -1,7 +1,7 @@
 import { ConnectionLogs } from "./local-access.js"
 import { WikiHelp } from './wiki-help.js'
 import { requestJson } from "./startup.js"
-import { validBluetoothPan } from "./bluetooth.js"
+import { HOTSPOT_HINT, validBluetoothPan } from "./bluetooth.js"
 import { GxNotice } from "./notice.js"
 import { GxState } from "./state.js"
 import { GalaxySettingRow, switchRow } from "./galaxy-setting-row.js"
@@ -13,7 +13,7 @@ const SECURITY = ['open', 'wpa', 'unsupported']
 const JOIN_STATES = ['joining', 'joined', 'failed']
 const SLOW_ACTIONS = ['scan', 'join', 'connect', 'prefer', 'order', 'uplinks']
 const LINKS = { wifi: 'Wi-Fi', cellular: 'Cellular', none: 'Offline', other: 'Other', unknown: 'Unknown' }
-const UPLINKS = { wifi: 'Wi-Fi', cellular: 'Cellular', bluetooth: 'iPhone Bluetooth hotspot' }
+const UPLINKS = { wifi: 'Wi-Fi', cellular: 'Cellular', bluetooth: 'Bluetooth hotspot' }
 
 export const validOrder = order => Array.isArray(order) && order.length === 3 && Object.keys(UPLINKS).every(uplink => order.includes(uplink))
 
@@ -44,7 +44,7 @@ export const NetworksPage = {
     panReady() { return !!(this.pan?.enabled && (this.pan.state === 'standby' || (this.pan.connected && this.pan.internetOk && !this.pan.carryingDefault))) },
     panRole() {
       const order = this.snapshot?.order || ['wifi', 'cellular', 'bluetooth'], above = order.slice(0, order.indexOf('bluetooth'))
-      if (!above.length) return 'The comma uses it first whenever the iPhone is nearby.'
+      if (!above.length) return 'The comma uses it first whenever the phone is nearby.'
       return `The comma uses it only when ${above.map(uplink => UPLINKS[uplink]).join(' and ')} ${above.length > 1 ? 'have' : 'has'} no internet.`
     },
     panWaiting() { return !!(this.pan?.enabled && !this.panActive && !this.panReady) },
@@ -54,16 +54,16 @@ export const NetworksPage = {
       const pan = this.pan
       if (!pan?.enabled) return ''
       if (pan.errorCode === 'unsupported') return 'Bluetooth hotspot is not supported on this comma.'
-      if (pan.state === 'connecting') return 'Connecting to iPhone Bluetooth hotspot…'
+      if (pan.state === 'connecting') return 'Connecting to Bluetooth hotspot…'
       if (pan.state === 'radio_off') return 'Waiting for hotspot · Turn Bluetooth on.'
-      if (pan.errorCode === 'hotspot_unavailable') return 'Waiting for hotspot · Turn on Allow Others to Join on your iPhone.'
+      if (pan.errorCode === 'hotspot_unavailable') return `Waiting for hotspot · ${HOTSPOT_HINT}`
       if (pan.errorCode === 'address_failed') return 'Waiting for hotspot · Address assignment failed.'
-      if (pan.errorCode === 'internet_unavailable') return 'Waiting for hotspot · iPhone has no cellular internet or DNS.'
+      if (pan.errorCode === 'internet_unavailable') return 'Waiting for hotspot · The phone has no cellular internet or DNS.'
       return 'Waiting for hotspot'
     },
     phoneDetail() {
       if (this.panActive) {
-        return 'Active · iPhone Bluetooth hotspot' + (this.phone?.connected ? ' (Android companion on standby)' : '')
+        return 'Active · Bluetooth hotspot' + (this.phone?.connected ? ' (Android companion on standby)' : '')
       }
       if (this.phone?.connected) {
         const base = this.phone.active
@@ -72,7 +72,7 @@ export const NetworksPage = {
         return this.panWaiting ? `${base} · ${this.panWaitingText}` : base
       }
       if (this.panReady) {
-        return (this.pan.state === 'standby' ? 'Standing by' : 'Ready') + ' · iPhone Bluetooth hotspot. ' + this.panRole
+        return (this.pan.state === 'standby' ? 'Standing by' : 'Ready') + ' · Bluetooth hotspot. ' + this.panRole
       }
       if (this.panWaiting) return this.panWaitingText
       return ''
@@ -225,7 +225,7 @@ export const NetworksPage = {
         const joined = this.snapshot.networks.find(network => network.connected)
         return joined ? `Connected to ${joined.name}.` : 'Not connected right now.'
       }
-      if (!this.pan?.enabled) return 'Off · turn it on for an iPhone under Bluetooth hotspot.'
+      if (!this.pan?.enabled) return 'Off · turn it on for a phone under Bluetooth hotspot.'
       return this.panActive ? 'Carrying internet now.' : this.panReady ? 'Standing by.' : this.panWaitingText
     },
     moveUplink(index, step) {
@@ -238,17 +238,17 @@ export const NetworksPage = {
     isPanPeer(phone) { return !!(this.pan?.enabled && this.pan.address === phone?.address) },
     panStatusText(phone) {
       const pan = this.pan
-      if (!this.isPanPeer(phone)) return this.panUnsupported ? 'Not supported on this comma.' : 'Uses iPhone data in the order set under Connection. Turn on Allow Others to Join on the iPhone.'
+      if (!this.isPanPeer(phone)) return this.panUnsupported ? 'Not supported on this comma.' : `Uses this phone's data in the order set under Connection. ${HOTSPOT_HINT}`
       if (pan.state === 'standby') return `Standing by · ${pan.detail || 'A higher-ranked connection is in use.'}`
-      if (pan.state === 'active') return 'Connected · Using this iPhone for comma internet'
+      if (pan.state === 'active') return 'Connected · Using this phone for comma internet'
       if (pan.state === 'connected') return pan.internetOk ? 'Connected · Ready (Wi-Fi or cellular is currently primary)' : 'Connected · Checking internet'
-      if (pan.state === 'connecting') return 'Connecting to Personal Hotspot…'
+      if (pan.state === 'connecting') return "Connecting to the phone's hotspot…"
       if (pan.state === 'radio_off') return 'Waiting · Turn Bluetooth on to use hotspot'
       if (pan.state === 'waiting_phone') return 'Waiting for phone…'
       if (pan.errorCode === 'unsupported') return 'Not supported on this comma. It needs an AGNOS update with Bluetooth networking.'
-      if (pan.errorCode === 'hotspot_unavailable') return 'Hotspot unavailable · Turn on Allow Others to Join on your iPhone'
-      if (pan.errorCode === 'address_failed') return 'Address assignment failed · Toggle Personal Hotspot and retry'
-      if (pan.errorCode === 'internet_unavailable') return 'Internet unavailable · Check cellular data on your iPhone'
+      if (pan.errorCode === 'hotspot_unavailable') return `Hotspot unavailable · ${HOTSPOT_HINT}`
+      if (pan.errorCode === 'address_failed') return "Address assignment failed · Turn the phone's hotspot off and on, then retry"
+      if (pan.errorCode === 'internet_unavailable') return 'Internet unavailable · Check cellular data on your phone'
       if (pan.errorCode === 'service_unavailable') return pan.detail || 'Waiting for Bluetooth networking.'
       return pan.detail || 'Hotspot connection failed'
     },
@@ -292,7 +292,7 @@ export const NetworksPage = {
       <GxNotice v-if="snapshot.lastJoin?.state === 'joining'" tone="info" busy>Joining {{ snapshot.lastJoin.ssid }}. The Galaxy hotspot pauses for up to 30 seconds; your phone should reconnect on its own and this page will update.</GxNotice>
       <GxNotice v-else-if="snapshot.lastJoin?.state === 'joined'" tone="success">Joined {{ snapshot.lastJoin.ssid }}.</GxNotice>
       <GxNotice v-else-if="snapshot.lastJoin?.state === 'failed'" tone="danger">Couldn't join {{ snapshot.lastJoin.ssid }}. {{ snapshot.lastJoin.error }}</GxNotice>
-      <section class="gx-card gx-settings__section"><div class="gx-section__header"><i class="bi bi-arrow-left-right" aria-hidden="true"></i><span class="gx-section__title">Connection</span><span v-if="panActive" class="gx-starport-pill gx-starport-pill--ready gx-pill gx-pill--dot" role="status"><i class="bi bi-bluetooth" aria-hidden="true"></i> Internet from iPhone hotspot</span><span v-else-if="phone?.active" class="gx-starport-pill gx-starport-pill--ready gx-pill gx-pill--dot" role="status"><i class="bi bi-phone" aria-hidden="true"></i> Internet from Android app</span><span v-else class="gx-pill">{{ linkName }}<template v-if="changed"> · {{ changed }}</template></span><span v-if="wifiName" class="gx-starport-pill gx-starport-pill--ready gx-pill gx-pill--dot" role="status">{{ wifiName }}</span></div>
+      <section class="gx-card gx-settings__section"><div class="gx-section__header"><i class="bi bi-arrow-left-right" aria-hidden="true"></i><span class="gx-section__title">Connection</span><span v-if="panActive" class="gx-starport-pill gx-starport-pill--ready gx-pill gx-pill--dot" role="status"><i class="bi bi-bluetooth" aria-hidden="true"></i> Internet from Bluetooth hotspot</span><span v-else-if="phone?.active" class="gx-starport-pill gx-starport-pill--ready gx-pill gx-pill--dot" role="status"><i class="bi bi-phone" aria-hidden="true"></i> Internet from Android app</span><span v-else class="gx-pill">{{ linkName }}<template v-if="changed"> · {{ changed }}</template></span><span v-if="wifiName" class="gx-starport-pill gx-starport-pill--ready gx-pill gx-pill--dot" role="status">{{ wifiName }}</span></div>
         <div v-if="phoneDetail" class="gx-row gx-networks__phone"><div class="gx-row__info"><span class="gx-row__label">Phone internet</span><span class="gx-row__desc">{{ phoneDetail }}</span></div></div>
         <p class="gx-note gx-networks__caption">Priority · the comma goes online over the first one that works; apps reconnect automatically.</p>
         <div v-for="(uplink, index) in snapshot.order" :key="uplink" class="gx-row gx-networks__row">
@@ -317,7 +317,7 @@ export const NetworksPage = {
             :disabled="panBusy || (!isPanPeer(phone) && (panUnsupported || !pan.parked))" @change="$event.target.checked = isPanPeer(phone); panAction(isPanPeer(phone) ? 'disable' : 'enable', isPanPeer(phone) ? {} : { address: phone.address })"><span class="gx-switch__track"></span><span class="gx-switch__thumb"></span></label>
         </div>
       </div>
-      <div v-if="pan.enabled && !panPhones.some(isPanPeer)" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Saved iPhone</span><span class="gx-row__desc">No longer paired. Turn the hotspot off or pair the iPhone again in Bluetooth.</span></div>
+      <div v-if="pan.enabled && !panPhones.some(isPanPeer)" class="gx-row"><div class="gx-row__info"><span class="gx-row__label">Saved phone</span><span class="gx-row__desc">No longer paired. Turn the hotspot off or pair the phone again in Bluetooth.</span></div>
         <button type="button" class="gx-btn gx-btn--tonal" :disabled="panBusy" @click="panAction('disable')">Turn off</button></div>
     </section>
     <GxNotice v-if="error" tone="danger">{{ error }}</GxNotice>

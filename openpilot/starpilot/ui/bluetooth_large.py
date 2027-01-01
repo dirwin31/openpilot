@@ -6,7 +6,7 @@ import uuid
 
 from openpilot.starpilot.galaxy_bluetooth.bootstrap import setup_status
 from openpilot.starpilot.galaxy_bluetooth.phone_ui import forget_phone_keys, is_app_link, large_phone_rows
-from openpilot.starpilot.bluetooth.owner import BluetoothRejected, BluetoothUnavailable
+from openpilot.starpilot.bluetooth.owner import HOTSPOT_HINT, BluetoothRejected, BluetoothUnavailable
 from openpilot.starpilot.bluetooth.native_owner import NativeBluetoothOwner as BluetoothOwner
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import DialogResult, Widget
@@ -271,24 +271,24 @@ class BluetoothLarge(Widget):
   @staticmethod
   def _pan_description(pan: dict | None, selected: bool) -> str:
     if not selected or not pan or not pan.get("enabled"):
-      return "Uses iPhone data in the order set on Galaxy's Networks page."
+      return "Uses this phone's data in the order set on Galaxy's Networks page."
     state = pan.get("state")
     if state == "active":
-      return "Connected · Using this iPhone for comma internet."
+      return "Connected · Using this phone for comma internet."
     if state == "standby":
       return f"Standing by · {pan.get('detail') or 'A higher-ranked connection is in use.'}"
     if state == "connected":
       return ("Connected · Ready (Wi-Fi or cellular is currently primary)."
               if pan.get("internetOk") else "Connected · Checking internet.")
     if state == "connecting":
-      return "Connecting to Personal Hotspot…"
+      return "Connecting to the phone's hotspot…"
     if state == "radio_off":
       return "Waiting · Turn Bluetooth on to use hotspot."
     if state == "error":
       return {
-        "hotspot_unavailable": "Hotspot unavailable. Enable Allow Others to Join on your iPhone.",
-        "address_failed": "Address assignment failed. Toggle Personal Hotspot and retry.",
-        "internet_unavailable": "Internet unavailable. Check cellular data on your iPhone.",
+        "hotspot_unavailable": f"Hotspot unavailable. {HOTSPOT_HINT}",
+        "address_failed": "Address assignment failed. Turn the phone's hotspot off and on, then retry.",
+        "internet_unavailable": "Internet unavailable. Check cellular data on your phone.",
         "service_unavailable": "Bluetooth or NetworkManager is starting.",
         "unsupported": "Not supported on this comma yet. It needs an AGNOS update.",
       }.get(pan.get("errorCode") or "", str(pan.get("detail") or "Hotspot connection failed."))
@@ -297,7 +297,7 @@ class BluetoothLarge(Widget):
   def _rebuild(self):
     status = self.status or {}
     devices = tuple((item.get("address"), item.get("name"), item.get("paired"), item.get("connected"), item.get("trusted"),
-                     item.get("phone"), item.get("iphone"), item.get("panCapable"))
+                     item.get("phone"), item.get("panCapable"))
                     for item in status.get("devices", ()))
     signature = repr((self.status is None, status.get("available"), status.get("powered"), status.get("parked"),
                       status.get("discovering"), status.get("errorCode"), status.get("pairing"), status.get("pan"),
@@ -351,7 +351,7 @@ class BluetoothLarge(Widget):
         if device.get("paired"):
           pan = status.get("pan")
           pan_selected = bool(pan and pan.get("enabled") and pan.get("address") == address)
-          if device.get("iphone") or pan_selected:
+          if device.get("panCapable") or pan_selected:
             rows.append(button_item(
               "Use Bluetooth hotspot",
               "Disable" if pan_selected else "Enable",

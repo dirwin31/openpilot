@@ -106,7 +106,7 @@ class TestBluetoothLarge(unittest.TestCase):
     self.app = App()
     self.forgotten: list[str] = []
     scope: dict[str, Any] = {'Callable': object, 'Future': Future, 'ThreadPoolExecutor': Executor, 're': re, 'time': time, 'uuid': uuid,
-                 'Widget': Widget, 'Scroller': Scroller, 'BluetoothOwner': Owner, 'BluetoothRejected': ValueError,
+                 'Widget': Widget, 'Scroller': Scroller, 'BluetoothOwner': Owner, 'HOTSPOT_HINT': 'hint', 'BluetoothRejected': ValueError,
                  'BluetoothUnavailable': RuntimeError, 'gui_app': self.app, 'button_item': lambda *a, **kw: Row((a, kw)),
                  'text_item': lambda *a, **kw: Row((a, kw)), 'ConfirmDialog': Dialog, 'alert_dialog': Dialog,
                  'DialogResult': type('Result', (), {'CONFIRM': 1}), 'Keyboard': Dialog,
@@ -336,6 +336,13 @@ class TestBluetoothLarge(unittest.TestCase):
     self.assertIn(('Retry Bluetooth hotspot', 'Retry'), [row[0] for row in rows])
     hotspot_row = next(row for row in rows if row[0] == ('Use Bluetooth hotspot', 'Disable'))
     self.assertIn('Hotspot unavailable', hotspot_row[1]['description'])
+
+    phone = {'address': 'AA:BB:CC:DD:EE:FF', 'name': 'Pixel', 'paired': True, 'connected': True, 'phone': True}
+    for capable in (True, False):
+      self.panel.status = {**self.panel.status, 'devices': [{**phone, 'panCapable': capable}],
+                           'pan': {'version': 1, 'enabled': False, 'address': '', 'state': 'disabled'}}
+      self.panel._rebuild()
+      self.assertEqual(('Use Bluetooth hotspot', 'Enable') in [row[0] for row in self.panel._scroller.rows], capable)
 
 
 
