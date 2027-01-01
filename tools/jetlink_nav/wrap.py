@@ -72,7 +72,7 @@ def prelude():
   # with a map the model turns by the map: the turn and keep desires are not given to it as well
   turns = np.zeros(layout.DESIRES, dtype=np.float32)
   turns[list(layout.TURN_DESIRES)] = 1
-  # In float16 where it leaves the vision half: Jetlink may read what crosses to the policy as that, whatever its type
+  # In float16 where it leaves the vision half, for the same older servers as halve_pushes
   valid = node("Cast", [cut("valid", layout.VALID_AT, layout.END)], PREFIX + "valid_half", to=TensorProto.FLOAT16)
   masked = node("Mul", [valid, const("turn_desires", turns, np.float16)], PREFIX + "masked")
   kept = node("Sub", [const("one", [1], np.float16), masked], PREFIX + "kept")
@@ -83,8 +83,12 @@ def prelude():
 
 def halve_pushes(graph):
   """Push what a queue remembers of the model's own outputs as the float16 it was made in, not the float32 it is returned
-  in. Where Jetlink runs the policy on the Neural Engine (its Mac and iPhone apps) it reads all that crosses to the policy
-  as float16, but the vision half writes these as float32: the queues fill with noise. Returns how many."""
+  in. Returns how many.
+
+  For Jetlink servers without its commit 8595482 (v0.12.1 and older). Where they run the policy on the Neural Engine (the
+  Mac and iPhone apps' Automatic) they read all that crosses to the policy as float16, but the vision half writes these as
+  float32: the queues fill with noise, and nothing says so. A server with the fix gives the same answers with or without
+  this. It has to stay while the older ones are in use: a server does not tell the comma its version."""
   makers = {name: node for node in graph.node for name in node.output}
   types = {value.name: value.type.tensor_type.elem_type for value in (*graph.value_info, *graph.input, *graph.output)}
   outputs = {value.name for value in graph.output}
