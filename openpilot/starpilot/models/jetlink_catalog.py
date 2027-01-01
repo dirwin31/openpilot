@@ -76,12 +76,16 @@ class JetlinkCatalog:
       return False
 
   def nav_models(self) -> list[dict]:
-    """The navigation-aware models the comma can make for Jetlink. None before there is an index to size them in."""
+    """The navigation-aware models the comma can make for Jetlink, once there is an index to size them in."""
     from openpilot.starpilot.models.jetlink_nav import builds
     if self.index() is None:
       return []
     return [{"id": PREFIX + sha[:16], "name": build.name, "sha256": sha, "size": build.size, "ref": None,
              "released": build.released, "nav": build.model_id} for sha, build in builds().items()]
+
+  def choices(self) -> list[dict]:
+    """Every model that can be picked for Jetlink."""
+    return self.models() + self.nav_models()
 
   def models(self) -> list[dict]:
     """The index's models, one per ONNX, leaving out any it listed from a guessed (ambiguous) match."""

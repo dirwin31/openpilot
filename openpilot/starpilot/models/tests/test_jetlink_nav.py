@@ -3,8 +3,10 @@ import hashlib
 import io
 import json
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace as NS
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
@@ -46,7 +48,6 @@ def tail(warp):
 
 
 def test_the_layout_matches_the_feed():
-  assert (layout.MAP_SIZE, layout.COMMANDS, layout.TURN_DESIRES) == (feed.SIZE, feed.COMMANDS, feed.TURN_DESIRES)
   assert feed.MAX_DISTANCE_M / 100 * layout.DISTANCE_STEPS < 0x10000
   assert takes(512, 300) and not takes(512, 256)
 
@@ -182,7 +183,10 @@ def test_a_held_first_frame_is_not_guided(drive):
 
 def test_a_turn_begins_again_when_the_map_goes(drive):
   drive.model.driving = True
-  turn = lambda: np.array([0, 1, 0, 1, 0, 0, 0, 0], np.float32)  # noqa: E731
+
+  def turn():
+    return np.array([0, 1, 0, 1, 0, 0, 0, 0], np.float32)
+
   assert drive.frame(NOW, desire=turn()).tolist() == turn().tolist()  # the model itself drops it, and the small one may need it
   assert drive.frame(NOW + 1, image=None, desire=turn()).tolist() == [0, 0, 0, 1, 0, 0, 0, 0]
   assert drive.frame(NOW + 2, image=None, desire=turn()).tolist() == turn().tolist()
@@ -213,12 +217,8 @@ def test_open_for_a_model_that_joins_jetlink(monkeypatch):
   assert feed.ModelFeed.open(NS(get_bool=lambda key: False), model) is None
 
 
-class Params(dict):
-  def get(self, key):
-    return super().get(key)
-
-  def get_bool(self, key):
-    return bool(self.get(key))
+def fake_params(values) -> Any:
+  return NS(get=values.get, get_bool=lambda key: bool(values.get(key)))
 
 
 def a_build(source, url="https://example.com/n16.onnx"):
@@ -262,8 +262,7 @@ def test_the_shipped_builds_are_sound():
 def test_make_resumes_and_verifies(root):
   made, build = a_build(SOURCE)
   server = Server(SOURCE, cuts=(2000, 1 << 20))
-  with patch.object(jetlink_nav.time, "sleep"):
-    path = jetlink_nav.make(build, root, server, lambda: None, lambda n: None)
+  path = jetlink_nav.make(build, root, server, lambda: None, lambda n: None, lambda seconds: None)
   assert path == root / "jetlink" / f"{build.sha256[:16]}.onnx" and path.read_bytes() == made
   assert server.asked == [10, 2010, 2010 + (1 << 20)]
 
@@ -271,26 +270,49 @@ def test_make_resumes_and_verifies(root):
 @pytest.mark.parametrize("source", [SOURCE[:-1] + b"?", SOURCE[:-1]])
 def test_a_wrong_download_leaves_nothing(root, source):
   _, build = a_build(SOURCE[:-1] + b"!")
-  with patch.object(jetlink_nav.time, "sleep"), pytest.raises((ValueError, OSError)):
-    jetlink_nav.make(build, root, Server(source), lambda: None, lambda n: None)
+  with pytest.raises((ValueError, OSError)):
+    jetlink_nav.make(build, root, Server(source), lambda: None, lambda n: None, lambda seconds: None)
   assert list((root / "jetlink").iterdir()) == []
+
+
+def test_a_dead_server_is_given_up_on(root):
+  _, build = a_build(SOURCE)
+  waits = []
+  with pytest.raises(OSError, match="download failed"):
+    jetlink_nav.make(build, root, Server(b""), lambda: None, lambda n: None, waits.append)
+  assert waits == [2, 4, 8, 16, 16] and list((root / "jetlink").iterdir()) == []
+
+
+def test_cancelling_during_a_retry_stops_the_download(root):
+  _, build = a_build(SOURCE)
+  cancelled, server = threading.Event(), Server(b"")
+
+  def check():
+    if cancelled.is_set():
+      raise ModelError("cancelled")
+
+  with pytest.raises(ModelError, match="cancelled"):
+    jetlink_nav.make(build, root, server, check, lambda n: None, lambda seconds: cancelled.set())
+  assert len(server.asked) == 1 and list((root / "jetlink").iterdir()) == []
 
 
 def test_picked():
   sha = next(iter(jetlink_nav.builds()))
-  assert jetlink_nav.picked(Params(JetlinkMode=1, JetlinkModel={"sha256": sha})).model_id in feed.NAV_MODELS
+  build = jetlink_nav.picked(fake_params({"JetlinkMode": 1, "JetlinkModel": {"sha256": sha}}))
+  assert build is not None and build.model_id in feed.NAV_MODELS
   for values in ({},
                  {"JetlinkMode": 0, "JetlinkModel": {"sha256": sha}}, {"JetlinkMode": 1},
                  {"JetlinkMode": 3, "JetlinkModel": {"sha256": sha}}, {"JetlinkMode": 1, "JetlinkModel": {"sha256": "a" * 64}}):
-    assert jetlink_nav.picked(Params(values)) is None
+    assert jetlink_nav.picked(fake_params(values)) is None
 
 
 def test_navmapd_runs_for_a_jetlink_pick():
   from openpilot.system.manager.process_config import nav_model
   sha = next(iter(jetlink_nav.builds()))
   on = {feed.PARAM: True, "JetlinkMode": 1, "JetlinkModel": {"sha256": sha}}
-  assert nav_model(True, Params(on), None) and not nav_model(False, Params(on), None)
-  assert not nav_model(True, Params({**on, feed.PARAM: False}), None) and not nav_model(True, Params({**on, "JetlinkMode": 0}), None)
+  car: Any = None
+  assert nav_model(True, fake_params(on), car) and not nav_model(False, fake_params(on), car)
+  assert not nav_model(True, fake_params({**on, feed.PARAM: False}), car) and not nav_model(True, fake_params({**on, "JetlinkMode": 0}), car)
 
 
 REF, OTHER = "b" * 40, "c" * 64
@@ -314,7 +336,8 @@ def test_jetlink_can_run_a_model_picked_by_hash(root):
 
 class Owner:
   def __init__(self):
-    self.picked, self.built = None, None
+    self.picked: dict | None = None
+    self.built: str | None = None
 
   def snapshot(self):
     return {"mode": "usb", "supported": True, "chestnut": False}
@@ -336,8 +359,8 @@ def test_choosing_one_makes_it_first(root):
   made, build = a_build(SOURCE)
   (root / "jetlink").mkdir()
   (root / "jetlink" / "index.json").write_text(json.dumps(INDEX))
-  owner, nav = Owner(), [False]
-  manager = ModelManager(root=root, parked=lambda: True, gpu_present=lambda: False, jetlink=owner, opener=Server(SOURCE), nav_enabled=lambda: nav[0])
+  owner, nav, server = Owner(), [False], Server(SOURCE)
+  manager = ModelManager(root=root, parked=lambda: True, gpu_present=lambda: False, jetlink=owner, opener=server, nav_enabled=lambda: nav[0])
   value = f"jetlink:{build.sha256[:16]}"
   with patch.object(jetlink_nav, "builds", lambda: {build.sha256: build}):
     assert value not in {m["value"] for m in manager.snapshot()["jetsonModels"]}
@@ -347,8 +370,10 @@ def test_choosing_one_makes_it_first(root):
     row = next(m for m in manager.snapshot()["jetsonModels"] if m["value"] == value)
     assert row["navAware"] and row["navInfo"] and row["jetson"]["where"] == "download"
     manager.action("active", {"profile": "big", "model": value})
-    manager.worker.join(30)
-    assert not manager.worker.is_alive() and manager.progress == "N16 Nav is ready for the Jetson"
+    worker = manager.worker
+    assert worker is not None
+    worker.join(30)
+    assert not worker.is_alive() and manager.progress == "N16 Nav is ready for the Jetson"
     assert owner.picked == {"sha256": build.sha256, "displayName": "N16 Nav"}
     assert (root / "jetlink" / f"{build.sha256[:16]}.onnx").read_bytes() == made
     view = manager.snapshot()
@@ -357,4 +382,4 @@ def test_choosing_one_makes_it_first(root):
     (root / "jetlink" / f"{build.sha256[:16]}.onnx").unlink()
     owner.built, owner.picked = build.sha256, None
     manager.action("active", {"profile": "big", "model": value})
-    assert owner.picked["sha256"] == build.sha256 and len(manager.opener.asked) == 1
+    assert owner.picked == {"sha256": build.sha256, "displayName": build.name} and len(server.asked) == 1

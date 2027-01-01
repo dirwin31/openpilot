@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Wrap a navigation-aware driving model so that a stock Jetlink server can run it.
-
-Jetlink sizes a frame from the graph's new_img input and passes its bytes through. The wrapped graph takes a taller
-new_img, whose bytes are the camera frame followed by the route map and the next maneuver, and splits them itself.
-The layout is openpilot/starpilot/models/jetlink_nav_frame.py's. The model's own weights are not touched, and what it returns is the same.
-"""
+"""Wrap a navigation-aware driving model so a stock Jetlink server can run it, with jetlink_nav_frame.py's layout as new_img."""
 import argparse
 import base64
 import copy
@@ -20,6 +15,7 @@ from onnx import TensorProto, helper, numpy_helper
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from openpilot.starpilot.models import jetlink_nav_frame as layout
+from openpilot.starpilot.navigation.nav_model_feed import TURN_DESIRES
 
 PREFIX = "jetlink_nav/"
 INPUTS = {
@@ -53,7 +49,7 @@ def prelude():
     return node("Slice", [flat, const(name + "_start", [start], np.int64), const(name + "_stop", [stop], np.int64), axis], PREFIX + name + "_bytes")
 
   def floats(name, start, stop):
-    # by way of float16: Jetlink takes the image bytes only to one, and drops that cast when it feeds them as float16
+    # by way of float16, the only type Jetlink casts image bytes to
     half = node("Cast", [cut(name, start, stop)], PREFIX + name + "_half", to=TensorProto.FLOAT16)
     return node("Cast", [half], PREFIX + name + "_float", to=TensorProto.FLOAT)
 
@@ -62,17 +58,17 @@ def prelude():
   node("Reshape", [floats("map", layout.MAP_AT, layout.COMMAND_AT), const("map_shape", INPUTS["nav_map"][1], np.int64)], PREFIX + "nav_map")
 
   commands = floats("commands", layout.COMMAND_AT, layout.DISTANCE_AT)
-  # weighted before they are summed: every step fits a float16, which a host may run the graph in
+  # weighted before the sum, so every step fits a float16
   weighted = node("Mul", [floats("distance", layout.DISTANCE_AT, layout.VALID_AT), const("distance_weights", layout.DISTANCE_WEIGHTS, np.float32)],
                   PREFIX + "distance_parts")
   distance = node("ReduceSum", [weighted, axis], PREFIX + "distance", keepdims=1)
   node("Reshape", [node("Concat", [commands, distance], PREFIX + "vector", axis=0), const("vector_shape", INPUTS["navigation"][1], np.int64)],
        PREFIX + "navigation")
 
-  # with a map the model turns by the map: the turn and keep desires are not given to it as well
+  # with a map the model turns by the map, not by the turn and keep desires
   turns = np.zeros(layout.DESIRES, dtype=np.float32)
-  turns[list(layout.TURN_DESIRES)] = 1
-  # In float16 where it leaves the vision half, for the same older servers as halve_pushes
+  turns[list(TURN_DESIRES)] = 1
+  # float16 where it leaves the vision half, as in halve_pushes
   valid = node("Cast", [cut("valid", layout.VALID_AT, layout.END)], PREFIX + "valid_half", to=TensorProto.FLOAT16)
   masked = node("Mul", [valid, const("turn_desires", turns, np.float16)], PREFIX + "masked")
   kept = node("Sub", [const("one", [1], np.float16), masked], PREFIX + "kept")
@@ -82,13 +78,7 @@ def prelude():
 
 
 def halve_pushes(graph):
-  """Push what a queue remembers of the model's own outputs as the float16 it was made in, not the float32 it is returned
-  in. Returns how many.
-
-  For Jetlink servers without its commit 8595482 (v0.12.1 and older). Where they run the policy on the Neural Engine (the
-  Mac and iPhone apps' Automatic) they read all that crosses to the policy as float16, but the vision half writes these as
-  float32: the queues fill with noise, and nothing says so. A server with the fix gives the same answers with or without
-  this. It has to stay while the older ones are in use: a server does not tell the comma its version."""
+  """Push the model's own outputs to its queues as float16, which Jetlink v0.12.1 and older need; returns how many."""
   makers = {name: node for node in graph.node for name in node.output}
   types = {value.name: value.type.tensor_type.elem_type for value in (*graph.value_info, *graph.input, *graph.output)}
   outputs = {value.name for value in graph.output}
@@ -221,7 +211,7 @@ def recipe(source, output):
 
 
 def main():
-  parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("source", type=Path)
   parser.add_argument("output", type=Path)
   parser.add_argument("--build", type=Path, help="write what the comma makes the model from: openpilot/starpilot/models/jetlink_nav_builds/<id>.json")

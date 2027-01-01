@@ -411,6 +411,20 @@ def native_selection(model_id: str, root: Path = ROOT) -> RuntimeSelection | Non
                           small_sha256=entries[model_id][NATIVE_KEY]["artifact_sha256"])
 
 
+class TransferRate:
+  """A download's smoothed speed in bytes per second, sampled every half second."""
+  def __init__(self, now: float):
+    self.value, self.at, self.received = 0.0, now, 0
+
+  def sample(self, received: int, now: float) -> bool:
+    if now - self.at < 0.5:
+      return False
+    instant = (received - self.received) / (now - self.at)
+    self.value = instant if self.value == 0 else self.value * 0.7 + instant * 0.3
+    self.at, self.received = now, received
+    return True
+
+
 class ModelManager:
   def __init__(self, *, root: Path = ROOT, parked: Callable[[], bool] | None = None,
                download_allowed: Callable[[], bool] | None = None, gpu_present: Callable[[], bool] | None = None,
@@ -702,10 +716,10 @@ class ModelManager:
       # with Jetlink running the big model, Active Big is its choice: a model whose ONNX the catalog names
       jetlink_big = owner.chooses_big(jetlink)
       nav = self.nav_enabled()
-      nav_listed = self.jetlink_catalog.nav_models()
-      active_big, big_none = (jetlink_active_big(self.jetlink_catalog.models() + nav_listed, owner.pick()) if jetlink_big else
+      choices = self.jetlink_catalog.choices()
+      active_big, big_none = (jetlink_active_big(choices, owner.pick()) if jetlink_big else
                               (prefs["big"], "None — always use Active Small"))
-      listed = self.jetlink_catalog.models() + [m for m in nav_listed if nav or m["id"] == active_big]
+      listed = [m for m in choices if nav or "nav" not in m or m["id"] == active_big]
       built = getattr(owner, "built_sha256", lambda: None)()
 
       def jetson(found):
@@ -835,7 +849,7 @@ class ModelManager:
       if action == "preferences":
         if not payload or set(payload) - {"userFavorites", "sortMode", "randomizer", "blacklistedModels"}:
           raise ModelError("Invalid model preferences")
-        jetson = {m["id"] for m in self.jetlink_catalog.models() + self.jetlink_catalog.nav_models()}
+        jetson = {m["id"] for m in self.jetlink_catalog.choices()}
         for key in ("userFavorites", "blacklistedModels"):
           values = payload.get(key, [])
           known = model_entries(self.root).keys() | jetson if key == "userFavorites" else model_entries(self.root)
@@ -892,13 +906,13 @@ class ModelManager:
           raise ModelError(NAV_LOCKED)
         # Jetlink runs a model from its own list, so it needs no download here
         jetlink = profile == "big" and self.jetlink_owner().chooses_big()
-        listed = {m["id"]: m for m in self.jetlink_catalog.models() + self.jetlink_catalog.nav_models()} if jetlink else {}
+        listed = {m["id"]: m for m in self.jetlink_catalog.choices()} if jetlink else {}
         if "nav" in listed.get(mid, {}):
           if not self.nav_enabled():
             raise ModelError(NAV_LOCKED)
           jetlink_nav.keep_sizes(self.root)
           found = listed[mid]
-          # Only the comma can make it, and Jetlink deletes the comma's copy once the Jetson has built the model.
+          # Jetlink deletes the comma's copy once the Jetson has built the model
           if (found["sha256"] != getattr(self.jetlink_owner(), "built_sha256", lambda: None)() and
               not self.jetlink_catalog.on_comma(found["sha256"], found["size"])):
             self._require_download_allowed()
@@ -1028,32 +1042,26 @@ class ModelManager:
       self._finish_job(lock, failed)
 
   def _make_nav(self, mid: str) -> None:
-    """Download a navigation-aware model as Jetlink takes it, and choose it once it is on the comma for Jetlink to upload."""
+    """Make a navigation-aware model for Jetlink, then choose it."""
     found = next(m for m in self.jetlink_catalog.nav_models() if m["id"] == mid)
     build = jetlink_nav.builds()[found["sha256"]]
     detail = {"phase": "downloading", "model": mid, "index": 1, "count": 1, "received": 0, "total": build.size, "rate": 0}
     self._publish_job(model=mid, detail=detail)
-    published = sampled = time.monotonic()
-    sampled_bytes, rate = 0, 0.0
+    rate = TransferRate(time.monotonic())
 
     def progress(received: int) -> None:
-      nonlocal published, sampled, sampled_bytes, rate
-      now = time.monotonic()
-      if now - published < 0.5:
-        return
-      instant = (received - sampled_bytes) / (now - sampled)
-      rate = instant if rate == 0 else rate * 0.7 + instant * 0.3
-      published, sampled, sampled_bytes = now, now, received
-      self._publish_job(progress=f"{build.name}: {received * 100 // build.size}%", detail={**detail, "received": received, "rate": int(rate)})
+      if rate.sample(received, time.monotonic()):
+        self._publish_job(progress=f"{build.name}: {received * 100 // build.size}%", detail={**detail, "received": received, "rate": int(rate.value)})
 
     def check() -> None:
       self._check_cancelled()
       self._require_download_allowed()
 
-    jetlink_nav.make(build, self.root, self.opener, check, progress)
-    # Together: until it is the pick, Jetlink deletes the file as one it has no use for.
+    jetlink_nav.make(build, self.root, self.opener, check, progress, self.cancelled.wait)
+    # Choose it right away: Jetlink deletes a model that is not the pick
     if not jetlink_nav.keep_sizes(self.root):
       raise ModelError("Jetlink's model list isn't on the comma yet")
+    check()
     self.jetlink_owner().choose(build.sha256, build.name)
     self.progress = f"{build.name} is ready for the Jetson"
 
@@ -1063,7 +1071,7 @@ class ModelManager:
     destination = artifact_path(mid, self.root, variant)
     destination.parent.mkdir(parents=True, exist_ok=True)
     size, chunks = entry["artifact_size"], entry["artifact_chunk_count"]
-    if shutil.disk_usage(self.root).free < size + 256 * 1024 * 1024:
+    if shutil.disk_usage(self.root).free < size + jetlink_nav.SPARE_BYTES:
       raise ModelError("Not enough storage for this model")
     filename = destination.name
     row = catalog(self.root)[mid]
@@ -1076,7 +1084,7 @@ class ModelManager:
     fd, temp = tempfile.mkstemp(prefix=".download-", dir=destination.parent)
     try:
       digest, received = hashlib.sha256(), 0
-      rate, sampled_at, sampled_bytes, published_at = 0.0, time.monotonic(), 0, 0.0
+      rate, published_at = TransferRate(time.monotonic()), 0.0
       with os.fdopen(fd, "wb") as out:
         for piece in pieces:
           generation = 'v25' if entry.get('_source_contract') == 'dom_v25_protocol5' else GENERATION
@@ -1093,14 +1101,11 @@ class ModelManager:
               out.write(data)
               digest.update(data)
               now = time.monotonic()
-              if now - sampled_at >= 0.5:
-                instant = (received - sampled_bytes) / (now - sampled_at)
-                rate = instant if rate == 0 else rate * 0.7 + instant * 0.3
-                sampled_at, sampled_bytes = now, received
+              rate.sample(received, now)
               progress = f"{display_name}: {received * 100 // size}%"
               if progress != self.progress or now - published_at >= 0.5:
                 published_at = now
-                self._publish_job(progress=progress, detail={"phase": "downloading", "received": received, "total": size, "rate": int(rate)})
+                self._publish_job(progress=progress, detail={"phase": "downloading", "received": received, "total": size, "rate": int(rate.value)})
         self._publish_job(detail={"phase": "verifying", "received": received, "total": size, "rate": 0})
         out.flush()
         os.fsync(out.fileno())

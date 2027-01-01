@@ -1,9 +1,4 @@
-"""Navigation-aware models for Jetlink, which runs them unchanged once their inputs ride in the camera frame.
-
-Each jetlink_nav_builds/<id>.json says how to make such a model from the published one: which bytes to copy and what to put
-between them. The comma makes it while it downloads, so only the published model has to be hosted. Written by
-tools/jetlink_nav/wrap.py.
-"""
+"""Navigation-aware models for Jetlink, made on the comma from the published ones by tools/jetlink_nav/wrap.py's recipes."""
 from __future__ import annotations
 
 import base64
@@ -11,26 +6,24 @@ import functools
 import hashlib
 import json
 import os
-import re
 import shutil
 import tempfile
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
 from urllib.request import Request
 
+from openpilot.starpilot.models.jetlink_catalog import MAX_INDEX, PREFIX, SHA, JetlinkCatalog
 from openpilot.starpilot.models.nav_models import NAV_INFO
 
 BUILDS = Path(__file__).with_name("jetlink_nav_builds")
-SHA = re.compile(r"[0-9a-f]{64}\Z")
 PARTIAL = ".nav-"  # not a name Jetlink takes for a model of its own and deletes
 SPARE_BYTES = 256 * 1024 * 1024
 RETRIES = 5
 BLOCK = 1 << 20
-APPLE = ("ane-", "coreml-")  # Neural Engine, with or without the GPU, and GPU alone
-WIRED = (1, 2)  # the JetlinkMode values over the cable; only then is what the server said on record
+APPLE = ("ane-", "coreml-")
+WIRED = (1, 2)  # JetlinkMode values over the cable
 
 
 @dataclass(frozen=True)
@@ -54,7 +47,7 @@ def read_build(path: Path) -> NavBuild:
       if part[0] < end or part[1] <= 0:
         raise ValueError(f"{path.name} does not copy in order")
       end = part[0] + part[1]
-  if (not SHA.match(build.sha256) or not build.source_url.startswith("https://") or
+  if (not SHA.fullmatch(build.sha256) or not build.source_url.startswith("https://") or
       sum(len(part) if isinstance(part, bytes) else part[1] for part in parts) != build.size):
     raise ValueError(f"{path.name} is not a navigation model build")
   return build
@@ -68,15 +61,15 @@ def builds() -> dict[str, NavBuild]:
 
 def ids() -> set[str]:
   """What the model manager calls them."""
-  from openpilot.starpilot.models.jetlink_catalog import PREFIX
   return {PREFIX + sha[:16] for sha in builds()}
 
 
 def picked(params) -> NavBuild | None:
   """The navigation model Jetlink is on and told to run, if it is one."""
+  from openpilot.common.params import UnknownKeyName
   try:
     mode, pick = params.get("JetlinkMode"), params.get("JetlinkModel")
-  except Exception:
+  except (UnknownKeyName, OSError, RuntimeError, ValueError):
     return None
   if type(mode) is not int or mode not in WIRED or not isinstance(pick, dict):
     return None
@@ -85,27 +78,24 @@ def picked(params) -> NavBuild | None:
 
 
 def server_runs_nav() -> bool:
-  """Whether the server is of a kind to give the map: a Jetson or another NVIDIA GPU, or Apple's, by what it said when it
-  was last joined. On Apple's processors these models were compared with the originals, map and all; on NVIDIA's they have
-  yet to be, and on the others (Android, AMD, Intel) nobody has tried."""
+  """Whether the server last joined is NVIDIA or Apple hardware, the only kinds given the map."""
   try:
     from jetlink.comma import gadget
     server = gadget.read_record(gadget.SERVER) or {}
     return bool(server.get("trt_version")) or str(server.get("device") or "").startswith(APPLE)
-  except Exception:
+  except (ImportError, OSError):
     return False
 
 
 def with_sizes(index: dict) -> dict:
-  """Jetlink's model index, also giving these models' sizes, without which it does not run a model picked by its hash."""
+  """Jetlink's model index with these models' sizes, which it needs to run one picked by hash."""
   onnx = index.get("onnx")
   known = onnx if isinstance(onnx, dict) else {}
   return {**index, "onnx": {**known, **{sha: {"size": build.size} for sha, build in builds().items()}}}
 
 
 def keep_sizes(root: Path) -> bool:
-  """Put the sizes back in the comma's copy of the index: Jetlink replaces it whole. False without a copy."""
-  from openpilot.starpilot.models.jetlink_catalog import MAX_INDEX, JetlinkCatalog
+  """Put the sizes back in the comma's copy of the index; False without a copy."""
   from openpilot.starpilot.models.manager import save_if_changed
   index = JetlinkCatalog(root).index()
   if index is None:
@@ -116,8 +106,8 @@ def keep_sizes(root: Path) -> bool:
   return True
 
 
-def _source(url: str, opener, check: Callable[[], None]):
-  """read(offset, length) over the published file, blocks at a time and going forward, taking up a broken download."""
+def _source(url: str, opener, check: Callable[[], None], wait: Callable[[float], object]):
+  """A forward-only read(offset, length) over the published file that resumes a broken download, and its close()."""
   response, at, failures = None, 0, 0
 
   def read(offset: int, length: int):
@@ -150,7 +140,7 @@ def _source(url: str, opener, check: Callable[[], None]):
         failures += 1
         if failures > RETRIES:
           raise OSError(f"The model download failed: {error}") from error
-        time.sleep(min(2 ** failures, 15))
+        wait(2 ** min(failures, 4))
         continue
       failures = 0
       at += len(data)
@@ -163,9 +153,8 @@ def _source(url: str, opener, check: Callable[[], None]):
   return read, close
 
 
-def make(build: NavBuild, root: Path, opener, check: Callable[[], None], progress: Callable[[int], None]) -> Path:
-  """Download the published model, turning it into Jetlink's as it comes, and leave it where Jetlink looks for a model
-  to upload. `check` raises to stop; `progress` hears the bytes written."""
+def make(build: NavBuild, root: Path, opener, check: Callable[[], None], progress: Callable[[int], None], wait: Callable[[float], object]) -> Path:
+  """Download the published model as Jetlink's version, to where Jetlink uploads from; `check` raises to stop."""
   folder = root / "jetlink"
   folder.mkdir(parents=True, exist_ok=True)
   destination = folder / f"{build.sha256[:16]}.onnx"
@@ -173,7 +162,7 @@ def make(build: NavBuild, root: Path, opener, check: Callable[[], None], progres
     left.unlink(missing_ok=True)
   if shutil.disk_usage(folder).free < build.size + SPARE_BYTES:
     raise ValueError("Not enough storage for this model")
-  read, close = _source(build.source_url, opener, check)
+  read, close = _source(build.source_url, opener, check, wait)
   digest, written = hashlib.sha256(), 0
   fd, temp = tempfile.mkstemp(prefix=PARTIAL, dir=folder)
   try:

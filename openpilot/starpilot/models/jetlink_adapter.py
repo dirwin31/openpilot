@@ -125,7 +125,7 @@ def _adapter_class():
       # The cameras as modeld pairs them, for Jetlink to warp and send each frame before camerad publishes it. Only
       # with a warp of the link's own (model_warp's None): off legacy9d it shares the small model's JIT, and a
       # hand-back can run that model while an early frame is still in it.
-      # Not for a navigation model either: its frame carries the route map modeld has when it runs.
+      # Nor for a navigation model, whose frame needs the route map modeld has when it runs.
       from openpilot.starpilot.models.runtime_bridge.runtime import selected_legacy
       if self._nav_warp or not selected_legacy():
         return None
@@ -191,14 +191,14 @@ def _adapter_class():
 
 @functools.cache
 def _keep_nav_sizes() -> None:
-  """Once per process, and so on every drive and provisioning run: Jetlink may have replaced its index since the pick."""
+  """Once per process, since Jetlink may have replaced its index after the pick."""
   try:
     from openpilot.common.params import Params
     from openpilot.starpilot.models import jetlink_nav
     if jetlink_nav.picked(Params()) is not None:
       from openpilot.starpilot.models.manager import ROOT
       jetlink_nav.keep_sizes(ROOT)
-  except Exception:
+  except (OSError, RuntimeError, ValueError):
     _cloudlog().exception("jetlink: could not list the navigation model for Jetlink")
 
 

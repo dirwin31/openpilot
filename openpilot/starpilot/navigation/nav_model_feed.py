@@ -135,7 +135,7 @@ class ModelFeed:
     return decode(self.packet, now_ns)
 
   def age_ms(self, now_ns: int) -> int:
-    return (now_ns - HEADER.unpack_from(self.packet)[0]) // 1_000_000
+    return 0 if self.packet is None else (now_ns - HEADER.unpack_from(self.packet)[0]) // 1_000_000
 
   def report(self, now_ns: int, given: bool, age_ms: int) -> None:
     if self.applied is not None:
@@ -149,16 +149,13 @@ def joins_jetlink(model) -> bool:
   """Whether this is the model that starts as the small one and hands over to Jetlink's."""
   try:
     from jetlink.openpilot.joining import JoiningModelState
-  except Exception:
+  except ImportError:
     return False
   return isinstance(model, JoiningModelState)
 
 
 class JetlinkFeed(ModelFeed):
-  """The feed for a model on Jetlink, whose frame carries the navigation inputs (jetlink_nav_warp).
-
-  Which model runs a frame is settled inside run(), after fill(): it can hand over, or fall back to the small model,
-  which sees no map. So what a frame was given counts only once it ran, and the planner hears of it a frame later."""
+  """The feed for a model on Jetlink; run() settles which model drives, so a frame is reported one frame later."""
 
   def __init__(self, sock, applied=None):
     super().__init__(sock, applied)
@@ -174,7 +171,7 @@ class JetlinkFeed(ModelFeed):
   def map_given(self) -> bool:
     """Whether the outputs run() last returned came from a model that had the map."""
     warp = getattr(self.model, 'warp', None)
-    if not callable(getattr(warp, 'give', None)):
+    if warp is None or not callable(getattr(warp, 'give', None)):
       return False
     # a held frame returns the outputs of the one before it
     if not getattr(self.model, 'held', False):
@@ -196,7 +193,7 @@ class JetlinkFeed(ModelFeed):
     give = getattr(warp, 'give', None)
     if not callable(give):  # the small model is driving, or Jetlink's has no navigation inputs
       self.map_given = self.had_map = False
-      if self.warp is not None:  # it may not have sent what it was last given, and can come back at the next join
+      if self.warp is not None:  # drop a map it never sent
         self.warp.give(None, None)
         self.warp = None
       return
@@ -210,7 +207,7 @@ class JetlinkFeed(ModelFeed):
     if image is not None:
       self.age = self.age_ms(now_ns)
     elif self.had_map:
-      # The model hears a turn desire as it begins, and with a map it does not hear it: begin it again without one.
+      # The model masks turn desires while it has a map, so begin them again without one
       desire[list(TURN_DESIRES)] = 0.
     self.had_map = image is not None
 

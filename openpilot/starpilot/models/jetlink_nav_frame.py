@@ -1,20 +1,15 @@
-"""The frame a navigation-aware model takes over Jetlink: the camera images, then the route map and next maneuver.
-
-Jetlink sends a model as many bytes as its new_img input holds and never looks inside, so the navigation inputs ride
-behind the camera's. tools/jetlink_nav/wrap.py gives a model the matching input.
-"""
+"""The frame a navigation-aware model takes over Jetlink: the camera images, then the route map and next maneuver."""
 from __future__ import annotations
 
 import math
 
 import numpy as np
 
+from openpilot.starpilot.navigation.nav_model_feed import COMMANDS, SIZE as MAP_SIZE
+
 CAMERA_SHAPE = (2, 6, 128, 256)
 FRAME_SHAPE = (2, 6, 150, 256)  # the fewest whole rows with room for the rest
-MAP_SIZE = 256
-COMMANDS = 46
 DESIRES = 8
-TURN_DESIRES = (1, 2, 5, 6)  # turn left/right and keep left/right: the map gives these instead
 
 CAMERA_BYTES = math.prod(CAMERA_SHAPE)
 FRAME_BYTES = math.prod(FRAME_SHAPE)
@@ -25,12 +20,12 @@ VALID_AT = DISTANCE_AT + 2
 END = VALID_AT + 1
 assert END <= FRAME_BYTES
 
-DISTANCE_STEPS = 2560  # per hundred meters, the vector's unit: 4 cm, up to 25.6
+DISTANCE_STEPS = 2560  # per hundred meters, the vector's unit
 DISTANCE_WEIGHTS = (256 / DISTANCE_STEPS, 1 / DISTANCE_STEPS)
 
 
 def write_nav(frame: np.ndarray, image: np.ndarray | None, vector: np.ndarray | None) -> None:
-  """Fill everything behind the camera images of `frame`, flat uint8; None for a map or maneuver there is none of."""
+  """Fill everything behind the camera images of `frame`, flat uint8."""
   tail = frame[MAP_AT:END]
   if image is None:
     tail[:COMMAND_AT - MAP_AT] = 0

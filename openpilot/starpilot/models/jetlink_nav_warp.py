@@ -1,4 +1,4 @@
-"""The warp Jetlink sends a navigation-aware model from: the small model's camera images with the route map behind them."""
+"""Jetlink's warp for a navigation-aware model: the small model's camera images, then the route map."""
 from __future__ import annotations
 
 import numpy as np
@@ -22,10 +22,10 @@ class NavWarp:
     self.output = memoryview(self._frame)
     self.sending = f"{camera.sending}, with the route map"
     self._next: tuple[np.ndarray | None, np.ndarray | None] = (None, None)
-    self.map_given = False  # the last frame started carried a map
+    self.map_given = False
 
   def give(self, image: np.ndarray | None, vector: np.ndarray | None) -> None:
-    """The route map and maneuver for the next frame, and only that one: a frame nobody gave any is sent without."""
+    """Set the route map and maneuver for the next frame only."""
     self._next = image, vector
 
   def start(self, frame: int, big_frame: int, tfm, big_tfm) -> None:
